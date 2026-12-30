@@ -14,15 +14,20 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "test": "bun test"
+    "test": "bun test",
+    "smoke": "bun run build && bun run tests/ui/smoke.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4",
     "@ai-sdk/openai": "^4",
+    "@tanstack/react-query": "^5.109.0",
     "@tanstack/react-router": "^1.172.1",
     "ai": "^7",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "shiki": "^4.8.3",
     "zod": "^4"
   },
   "devDependencies": {
@@ -32,6 +37,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "playwright": "^1.66.1",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   }

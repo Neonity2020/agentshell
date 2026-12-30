@@ -1,0 +1,128 @@
+import { expect, test } from 'bun:test'
+import { renderToStaticMarkup as render } from 'react-dom/server'
+import { AssistantMessage } from '../../src/components/chat/AssistantMessage'
+import { Composer, sendMode } from '../../src/components/chat/Composer'
+import { ApprovalBar, ToolGroup } from '../../src/components/chat/Tools'
+import { ActivityLine, ConnectionBanner, ContextMeter } from '../../src/components/layout/Status'
+import { initialState, type ToolItem } from '../../src/lib/reducer'
+import { state } from '../lib/fixture'
+
+test('Composer shortcuts leave newlines and IME confirmation alone', () => {
+  const enter = { key: 'Enter', keyCode: 13, isComposing: false, shiftKey: false, ctrlKey: false, metaKey: false }
+  expect(sendMode(enter)).toBe('steer')
+  expect(sendMode({ ...enter, ctrlKey: true })).toBe('queue')
+  expect(sendMode({ ...enter, metaKey: true })).toBe('queue')
+  expect(sendMode({ ...enter, shiftKey: true })).toBeUndefined()
+  expect(sendMode({ ...enter, isComposing: true })).toBeUndefined()
+  expect(sendMode({ ...enter, keyCode: 229 })).toBeUndefined()
+  expect(sendMode({ ...enter, key: 'Space' })).toBeUndefined()
+})
+
+test('Composer swaps Send for Stop and permits attachment-only re-submission', () => {
+  const props = {
+    draft: { text: '', images: [] },
+    disabled: false,
+    sending: false,
+    onChange: () => {},
+    onSend: () => {},
+    children: null,
+  }
+  const idle = render(<Composer {...props} />)
+  expect(idle).toContain('aria-label="Send"')
+  expect(idle).toContain('disabled')
+  const busy = render(<Composer {...props} onStop={() => {}} />)
+  expect(busy).toContain('aria-label="Stop"')
+  expect(busy).not.toContain('disabled')
+  const draft = { text: '', images: [{ path: 'attachments/a.png', mediaType: 'image/png' }] }
+  expect(render(<Composer {...props} draft={draft} />)).not.toContain('disabled')
+  expect(render(<Composer {...props} draft={draft} disabled />)).toMatch(/class="attachment"[^>]*disabled/)
+})
+
+test('ToolGroup expands live commands and gives a collapsed failure count with exit status', () => {
+  const tool: ToolItem = {
+    name: 'bash',
+    title: 'Run tests',
+    callId: '1',
+    input: { command: 'bun test' },
+    startedAt: 1,
+    status: 'error',
+    output: 'failed',
+    exitCode: 2,
+  }
+  const group = {
+    id: 'tools',
+    at: 1,
+    items: [tool, { ...tool, callId: '2', status: 'ok', exitCode: 0 } satisfies ToolItem],
+  }
+  const live = render(<ToolGroup group={{ ...group, kind: 'tools', live: true }} />)
+  expect(live).toContain('Running… Run tests')
+  expect(live).toContain('open=')
+  const done = render(<ToolGroup group={{ ...group, kind: 'tools', live: false }} />)
+  expect(done).toContain('Ran 2 commands')
+  expect(done).toContain('1 failed')
+  expect(done).toContain('exit 2')
+  expect(done).not.toContain('class="tools" open')
+})
+
+test('ApprovalBar shows full arguments and an opt-in session permission', () => {
+  const request = { name: 'bash', input: { command: 'echo "<html>"' }, callId: 'a', description: 'Print markup', at: 1 }
+  const html = render(<ApprovalBar request={request} disabled={false} decide={() => {}} />)
+  expect(html).toContain('Print markup')
+  expect(html).toContain('&lt;html&gt;')
+  expect(html).toContain('without a sandbox')
+  expect(html).toContain('Always allow this tool in this session')
+  expect(html).not.toContain('checked')
+  expect(html).toContain('>Deny<')
+  expect(html).toContain('>Allow<')
+})
+
+test('connection and activity indicators disappear when live and idle', () => {
+  expect(render(<ConnectionBanner connection="live" />)).toBe('')
+  expect(render(<ConnectionBanner connection="reconnecting" />)).toContain('Connection interrupted')
+  expect(render(<ActivityLine ui={initialState} />)).toBe('')
+  const busy = { ...state, busy: true, stopping: true }
+  expect(render(<ActivityLine ui={{ ...initialState, state: busy }} />)).toContain('Stopping')
+})
+
+test('GFM and code remain readable without executing HTML or loading model-supplied images', () => {
+  const text = [
+    '~~old~~ [docs](https://example.org) [local](./notes.md)',
+    '![caption](https://example.org/pixel.png)',
+    '<script>bad()</script>',
+    '```js\n1 < 2\n```',
+  ].join('\n\n')
+  const html = render(<AssistantMessage item={{ kind: 'assistant', at: 1, id: 'a', text }} />)
+  expect(html).toContain('<del>old</del>')
+  expect(html).toContain('target="_blank" rel="noreferrer"')
+  expect(html).toContain('1 &lt; 2')
+  expect(html).toContain('Wrap')
+  expect(html).toContain('Copy')
+  expect(html).not.toContain('<script')
+  expect(html).not.toContain('<img')
+  expect(html).not.toContain('href="./')
+})
+
+test('reasoning starts collapsed and shows the duration from the event timestamps', () => {
+  const html = render(
+    <AssistantMessage
+      item={{ kind: 'assistant', id: 'r', at: 123, reasoning: 'plan', reasoningMs: 1234, text: 'ok' }}
+    />,
+  )
+  expect(html).toContain('<details class="reasoning"><summary>Thinking · 1.2s</summary>')
+  expect(html).toContain('<div>plan</div>')
+})
+
+test('ContextMeter shows real token counts, percentage, compacted range and failure state', () => {
+  const active = { ...state, context: { usedTokens: 30000, windowTokens: 200000 } }
+  const html = render(
+    <ContextMeter
+      state={active}
+      compaction={{ type: 'compaction', seq: 5, at: 20, beforeTokens: 151000, afterTokens: 30000 }}
+    />,
+  )
+  expect(html).toContain('aria-label="Context usage"')
+  expect(html).toContain('value="30000"')
+  expect(html).toContain('15%')
+  expect(html).toContain('151K → 30K')
+  expect(render(<ContextMeter state={{ ...state, compactionFailed: true }} />)).toContain('Compaction failed')
+})

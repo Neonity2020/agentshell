@@ -1,40 +1,131 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
-import { apiFetch } from '../lib/api'
-import type { PingResponse } from '../shared/protocol'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useRef, useState } from 'react'
+import { Composer } from '../components/chat/Composer'
+import { Icon } from '../components/layout/Icon'
+import { Header, Toasts } from '../components/layout/Status'
+import { Terminal } from '../components/layout/Terminal'
+import { errorMessage } from '../lib/api'
+import { folder } from '../lib/format'
+import { createSession, type Draft, emptyDraft, useSessions } from '../lib/session'
 
-type Status = 'connecting' | 'live' | 'down'
+function ProjectPicker({ cwd, select, projects }: { cwd: string; select(path: string): void; projects: string[] }) {
+  const picker = useRef<HTMLDetailsElement>(null)
+  function choose(path: string) {
+    select(path.trim())
+    if (picker.current) picker.current.open = false
+    picker.current?.querySelector('summary')?.focus()
+  }
+  return (
+    <details
+      className="picker"
+      ref={picker}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') choose(cwd)
+      }}
+    >
+      <summary aria-label="Choose project" title={cwd || 'Use the server working directory'}>
+        <Icon name="folder" />
+        <span>{cwd ? folder(cwd) : 'Server directory'}</span>
+        <Icon name="down" size={14} />
+      </summary>
+      <div className="picker-menu">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            const path = new FormData(event.currentTarget).get('path')
+            if (typeof path === 'string') choose(path)
+          }}
+        >
+          <input key={cwd} name="path" aria-label="Project path" placeholder="/path/to/project" defaultValue={cwd} />
+          <button type="submit">Use path</button>
+        </form>
+        {['', ...projects].map((path) => (
+          <button type="button" key={path} onClick={() => choose(path)} title={path}>
+            <Icon name="folder" />
+            <span>{path || 'Server directory'}</span>
+            {path === cwd && <Icon name="check" />}
+          </button>
+        ))}
+      </div>
+    </details>
+  )
+}
+
+const prompts = [
+  {
+    icon: 'code',
+    title: 'Explore codebase',
+    text: 'Explain how this project is organized and where to start reading.',
+  },
+  { icon: 'branch', title: 'Review changes', text: 'Review the current changes and flag any bugs or missing tests.' },
+  { icon: 'bug', title: 'Fix a bug', text: 'Help me track down and fix this bug: ' },
+] satisfies { icon: 'code' | 'branch' | 'bug'; title: string; text: string }[]
 
 function Index() {
-  const [status, setStatus] = useState<Status>('connecting')
-  const [version, setVersion] = useState<string | null>(null)
+  const navigate = useNavigate()
+  const [cwd, setCwd] = useState('')
+  const [draft, setDraft] = useState(emptyDraft)
+  const [sending, setSending] = useState(false)
+  const [toast, setToast] = useState('')
+  const { data, error, isLoading, refetch } = useSessions()
+  const projects = Array.from(new Set(data?.map((session) => session.cwd)))
 
-  useEffect(() => {
-    let cancelled = false
-    apiFetch<PingResponse>('/api/ping')
-      .then((res) => {
-        if (cancelled) return
-        setVersion(res.version)
-        setStatus('live')
-      })
-      .catch(() => {
-        if (!cancelled) setStatus('down')
-      })
-    return () => {
-      cancelled = true
+  async function start(message: Draft) {
+    setSending(true)
+    try {
+      const sessionId = await createSession(cwd, message)
+      await navigate({ to: '/s/$sessionId', params: { sessionId } })
+    } catch (error) {
+      setToast(errorMessage(error))
+    } finally {
+      setSending(false)
     }
-  }, [])
+  }
 
   return (
-    <section className="welcome">
-      <h1>AgentShell</h1>
-      <p className="muted">A local-first coding agent workbench.</p>
-      <p className="muted" data-status={status}>
-        {status === 'connecting' && 'Connecting to the local server…'}
-        {status === 'live' && `Connected to the local server (version ${version ?? '?'})`}
-        {status === 'down' && 'The local server did not answer. Start it with `bun run dev` and open the printed URL.'}
-      </p>
-    </section>
+    <>
+      <Header title="New session" connection={error ? 'closed' : isLoading ? 'connecting' : 'live'} />
+      <div className="welcome">
+        <section className="column">
+          <div className="art">
+            <Terminal />
+          </div>
+          <h1>What are we building?</h1>
+          <Composer draft={draft} onChange={setDraft} onSend={start} disabled={!!error} sending={sending}>
+            <ProjectPicker cwd={cwd} select={setCwd} projects={projects} />
+          </Composer>
+          {error ? (
+            <p className="notice" role="alert">
+              {errorMessage(error)}{' '}
+              <button type="button" onClick={() => refetch()}>
+                Retry
+              </button>
+            </p>
+          ) : (
+            <div className="prompts">
+              {prompts.map((prompt) => (
+                <button
+                  type="button"
+                  key={prompt.icon}
+                  disabled={sending}
+                  onClick={() => {
+                    setDraft({ ...draft, text: draft.text ? `${draft.text}\n${prompt.text}` : prompt.text })
+                    document.querySelector('textarea')?.focus()
+                  }}
+                >
+                  <Icon name={prompt.icon} />
+                  {prompt.title}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+      <Toasts message={toast} dismiss={setToast} />
+    </>
   )
 }
 

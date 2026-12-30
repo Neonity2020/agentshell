@@ -1,6 +1,6 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.7 · 状态：M0–M4 已完成，M5 进行中
+> 版本：v1.7 · 状态：M0–M5 已完成，M6 按需
 >
 > **v1.7**：M5 按 §11 打磨流式显示、滚动、会话导航、图片输入、主题和 diff。沿用现有事件名与路径。
 > 最近会话搜索和粘贴图片按 §11 在本阶段完成，M6 不重复安排。
@@ -1215,15 +1215,19 @@ const fake = scriptedProvider([
 浏览器验证了压缩提示与刷新回放、逐文件 diff、撤销确认与取消、票据、纯文本 HTML、图片和工具完整输出。
 临时 Git 仓库的 HEAD 和原索引保持不变。未调用真实模型。
 
-### M5 — 交互打磨（约 2 天）
-- [ ] `pacer.ts` 按 §11.4 接入 + 单测；`reduced-motion`、选中断流、flush 规则。
-- [ ] 贴底滚动 + `stuck` + 「New content」按钮（§11.5）。
-- [ ] `ToolGroup` 摘要文案（`Ran N commands · M failed` / `Running…`）、`ReasoningBlock` 折叠、turn 结束汇总行。
-- [ ] 队列条（queued/followups + 撤回）、`giveBack` 回填输入框、`Esc` 停止、快捷键表。
-- [ ] 会话侧栏（列表、切换、删除、按 cwd 分组）、标题自动生成（首条消息前 60 字）。
-- [ ] 主题变量 + dark/light 切换；`aria-live`、焦点管理（发消息后焦点留在输入框）。
-- [ ] `changes` 面板完善（逐文件 diff、split/wrap、Undo 按钮）。
-- [ ] **DoD**：§14.2 `lib/pacer`/`lib/stream`/UI 组件 行全绿；E2E 刷新一致性用例绿。
+### M5 — 交互打磨（已完成，2026-12-30）
+- [x] `pacer.ts` 按 §11.4 接入和单测，支持减少动态效果、选中文字时立即显示和块结束时刷新。
+- [x] 贴底滚动、上翻后恢复阅读位置和「New content」按钮（§11.5）。
+- [x] `ToolGroup` 摘要文案（`Ran N commands · M failed` / `Running…`）、`ReasoningBlock` 折叠、turn 结束汇总行。
+- [x] 队列条、撤回、`giveBack` 回填、`Esc` 停止和快捷键表。支持粘贴、拖放和重发图片。
+- [x] 会话侧栏按 cwd 分组，支持搜索、切换、删除，标题取首条消息前 60 字。
+- [x] 深色、浅色和跟随系统的主题，`aria-live` 和发送后输入框焦点恢复。
+- [x] `changes` 面板支持逐文件 diff、分栏、换行和撤销。
+- [x] **DoD**：§14.2 的 `lib/pacer`、`lib/stream`、UI 组件测试及 E2E 刷新一致性用例全部通过。
+
+本地通过 lint、生产构建、类型检查、165 项测试和 Playwright Chromium 冒烟测试。
+浏览器覆盖流式输出期间刷新、断线重连、上翻后刷新、排队请求返回前中断、带图草稿回填与重发。
+测试使用临时目录、回环 HTTP 和 FakeProvider，未调用真实模型。
 
 ### M6 — 可选增强（按需）
 - [ ] 桌面壳（Electron）：`desktop/main.js` 只做 `spawn(bun, [server, '--background'])` → 读 READY 行 → `loadURL(url)`；每 60s `GET /api/ping`，连续 2 次失败或版本变化且空闲时重启；`preload.js` 暴露 `pickFolder / notify / attention / platform`；草稿 `localStorage` 兜底即可。

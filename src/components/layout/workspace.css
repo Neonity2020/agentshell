@@ -1,0 +1,170 @@
+.workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.chat-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.panel-toggle {
+  font-size: 13px;
+}
+.panel-toggle[aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--surface);
+}
+.changes-panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--rail);
+  border-left: 1px solid var(--border);
+  width: clamp(340px, 36%, 680px);
+  font-size: 13px;
+}
+.panel-tabs,
+.changes-toolbar,
+.files-form {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+}
+.panel-tabs {
+  padding: 10px var(--pad);
+  border-bottom: 1px solid var(--border);
+}
+.files-form button {
+  color: var(--accent);
+}
+.panel-tabs button:where(:last-child) {
+  margin-left: auto;
+}
+.panel-tabs button:where([aria-pressed="true"]) {
+  background: var(--raised);
+  color: var(--fg);
+}
+.panel-scroll {
+  overflow: auto;
+  padding: var(--pad);
+}
+.changes-toolbar {
+  color: var(--muted);
+  margin-bottom: var(--gap);
+  font-size: 12px;
+}
+.changes-toolbar > span {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.changes-toolbar button {
+  white-space: nowrap;
+}
+.changed-file {
+  border-top: 1px solid var(--border);
+}
+.changed-file > button:first-child {
+  width: 100%;
+  padding: 10px var(--gap);
+  color: var(--fg);
+  font-size: 12px;
+}
+.changed-file > button[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.changed-file :where(button) span:where(:nth-child(2)) {
+  text-align: left;
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+.changed-file [data-kind] {
+  color: var(--accent);
+  font-family: var(--mono);
+}
+.added,
+.changed-file [data-kind="added"] {
+  color: var(--ok);
+}
+.removed,
+.changed-file [data-kind="deleted"] {
+  color: var(--danger);
+}
+.hunk {
+  color: var(--violet);
+}
+.changes-panel pre {
+  background: var(--bg);
+  font-size: 12px;
+  border-radius: 7px;
+}
+.diff {
+  max-height: 60dvh;
+}
+.file-link {
+  color: var(--accent);
+  text-decoration: underline;
+  display: inline;
+  padding: 0;
+  text-align: left;
+  word-break: break-word;
+}
+.changed-file .file-link {
+  margin: var(--gap);
+  font-size: 12px;
+}
+.files-form {
+  margin-bottom: var(--pad);
+}
+
+.panel-scroll img {
+  max-width: 100%;
+}
+.toast {
+  z-index: 4;
+}
+@container (max-width: 820px) {
+  .workspace {
+    position: relative;
+  }
+  .changes-panel {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(430px, 100%);
+    z-index: 1;
+    box-shadow: -4px 6px 24px var(--shadow);
+  }
+}
+.changes-toolbar [aria-pressed="true"] {
+  background: var(--raised);
+  color: var(--fg);
+}
+.diff.split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(max-content, 1fr));
+  padding-inline: 0;
+}
+.diff.split.wrap {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.diff.split .full {
+  grid-column: 1 / -1;
+  padding: 0 var(--gap);
+}
+.diff .pair {
+  display: contents;
+}
+.diff .pair > span {
+  padding: 0 var(--gap);
+}
+.diff .pair > span + span {
+  border-left: 1px solid var(--edge);
+}
+.diff .added {
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+.diff .removed {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}

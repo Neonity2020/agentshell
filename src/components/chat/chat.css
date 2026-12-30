@@ -1,0 +1,292 @@
+.conversation {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+.transcript {
+  overflow-anchor: none;
+  height: 100%;
+  overflow: auto;
+  font-size: 15px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.transcript .column {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 32px 0;
+}
+.user-message {
+  align-self: flex-end;
+  background: var(--raised);
+  color: var(--fg);
+  max-width: 85%;
+  white-space: pre-wrap;
+  border-radius: 16px 16px 4px 16px;
+  padding: 10px var(--pad);
+}
+.assistant > :first-child,
+.assistant > :where(details) + p {
+  margin-top: 0;
+}
+.assistant > :last-child {
+  margin-bottom: 0;
+}
+.assistant a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.assistant blockquote {
+  border-left: 3px solid var(--edge);
+  padding-left: var(--pad);
+  color: var(--muted);
+  margin: 0;
+}
+.assistant table {
+  display: block;
+  overflow: auto;
+  border-collapse: collapse;
+}
+.assistant td,
+.assistant th {
+  padding: 4px 10px;
+  border: 1px solid var(--edge);
+}
+.assistant h1,
+.assistant h2,
+.assistant h3 {
+  font-size: 1.18em;
+  line-height: 1.4;
+}
+.assistant :not(pre) > code {
+  padding: 0.1em 0.28em;
+  border-radius: 4px;
+  background: var(--raised);
+  font: 0.9em var(--mono);
+}
+pre {
+  margin: 0;
+  padding: 12px var(--pad);
+  overflow: auto;
+  font: 13px / 1.6 var(--mono);
+  background: var(--rail);
+}
+.code-block {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.code-block > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px var(--gap) 3px var(--pad);
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--muted);
+}
+.code-block > :where(div) span {
+  margin-right: auto;
+}
+.code-block button[aria-pressed="true"] {
+  color: var(--accent);
+}
+.wrap,
+.approval pre,
+.tool pre,
+.reasoning div {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reasoning {
+  color: var(--muted);
+  margin-bottom: 12px;
+  font-size: 14px;
+}
+.reasoning summary,
+.tool summary {
+  padding: 0;
+  display: list-item;
+  list-style: revert;
+  font-size: 13px;
+}
+.reasoning div {
+  margin-top: var(--gap);
+  padding-left: var(--pad);
+  border-left: 1px solid var(--edge);
+}
+.cursor {
+  display: inline-block;
+  height: 1em;
+  width: 6px;
+  background: var(--accent-fill);
+}
+.tools {
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  background: var(--surface);
+}
+.tools > summary {
+  padding: 10px 14px;
+}
+.tools > summary svg:last-child {
+  margin-left: auto;
+}
+.tools[open] > summary svg:last-child {
+  transform: rotate(180deg);
+}
+.tools > :where(summary) span:where(:first-of-type) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tool {
+  border-top: 1px solid var(--border);
+  padding: 12px var(--pad);
+}
+.tool-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--gap);
+  margin-bottom: 4px;
+}
+.tool-title span {
+  margin-right: auto;
+}
+.tool-title small {
+  white-space: nowrap;
+  font-size: 12px;
+}
+.tool[data-status="ok"] small:first-of-type {
+  color: var(--ok);
+}
+.tool:is([data-status="error"], [data-status="denied"]) small:first-of-type {
+  color: var(--danger);
+}
+.tool pre,
+.approval pre {
+  border-radius: 6px;
+  margin-top: var(--gap);
+  max-height: 30vh;
+}
+.tool details {
+  margin-top: var(--gap);
+}
+.divider {
+  color: var(--muted);
+  display: flex;
+  gap: var(--pad);
+  align-items: center;
+  font-size: 12px;
+}
+.divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.jump {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 1px solid var(--edge);
+  border-radius: 20px;
+  padding: 6px 14px;
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--shadow) 20%, transparent);
+  background: var(--raised);
+  color: var(--fg);
+}
+.dock {
+  max-height: 70%;
+  overflow: auto;
+  padding: var(--gap) 0 var(--pad);
+}
+.dock .composer {
+  box-shadow: none;
+}
+.hint {
+  display: block;
+  margin-top: var(--gap);
+  text-align: center;
+  font-size: 12px;
+}
+.activity,
+.queue > div {
+  padding: var(--gap);
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  color: var(--muted);
+  font-size: 13px;
+}
+.queue {
+  overflow: auto;
+  max-height: 120px;
+}
+.queue > div {
+  padding-block: 1px;
+}
+.queue button {
+  margin-left: auto;
+}
+.retry {
+  color: var(--accent);
+  margin-bottom: var(--gap);
+}
+.approval {
+  font-size: 13px;
+  margin-bottom: var(--gap);
+  padding: var(--pad);
+  background: var(--surface);
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  overflow-wrap: anywhere;
+}
+.approval strong {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  color: var(--accent);
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+.approval pre {
+  max-height: min(170px, 22vh);
+}
+.approval p {
+  color: var(--muted);
+  margin: var(--gap) 0 0;
+}
+.actions,
+.actions label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap);
+}
+.actions {
+  margin-top: 12px;
+}
+.actions label {
+  font-size: 12px;
+  margin-right: auto;
+  color: var(--muted);
+  cursor: pointer;
+}
+.actions input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.actions button {
+  padding: 6px 14px;
+  background: var(--bg);
+  color: var(--fg);
+}
+.actions .primary {
+  font-weight: 620;
+  color: var(--shadow);
+  background: var(--accent-fill);
+}

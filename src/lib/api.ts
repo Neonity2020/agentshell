@@ -1,4 +1,5 @@
-import type { ErrorBody } from '../shared/protocol'
+import type { z } from 'zod'
+import { errorBodySchema } from '../shared/protocol'
 import { bootstrapToken } from './token'
 
 let token: string | null = null
@@ -30,29 +31,35 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function apiRequest(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   if (token !== null) headers.set('authorization', `Bearer ${token}`)
-  if (init.body !== undefined && init.body !== null && !headers.has('content-type')) {
-    headers.set('content-type', 'application/json')
+  if (init.body != null && !headers.has('content-type')) headers.set('content-type', 'application/json')
+  const res = await fetch(path, { ...init, headers, mode: 'same-origin', redirect: 'error' })
+  if (res.ok) return res
+  const body = errorBodySchema.safeParse(await res.json().catch(() => null))
+  if (body.success) {
+    const { code, message } = body.data.error
+    throw new ApiError(res.status, code, message)
   }
-  const res = await fetch(path, { ...init, headers })
-  if (!res.ok) throw await toApiError(res)
-  // The caller names the shape it expects; only the server's routes produce these bodies.
-  return (await res.json()) as T
+  throw new ApiError(res.status, 'internal', `Request failed (HTTP ${res.status}).`)
 }
 
-async function toApiError(res: Response): Promise<ApiError> {
-  let code = 'internal'
-  let message = `${res.status} ${res.statusText}`
-  try {
-    const body = (await res.json()) as Partial<ErrorBody>
-    if (body.error !== undefined) {
-      code = body.error.code
-      message = body.error.message
-    }
-  } catch {
-    // A proxy or a crash answers with something that is not our error shape; the status line is all we have.
+export async function apiFetch<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {
+  const res = await apiRequest(path, init)
+  const result = schema.safeParse(await res.json().catch(() => null))
+  if (!result.success) throw new ApiError(res.status, 'internal', 'Invalid server response.')
+  return result.data
+}
+
+export function post<T>(path: string, schema: z.ZodType<T>, body: unknown = {}) {
+  return apiFetch(path, schema, { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function errorMessage(error: unknown) {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return 'Open the latest link printed by the AgentShell server to reconnect.'
+    return error.message
   }
-  return new ApiError(res.status, code, message)
+  return 'Cannot reach the local server. Check that AgentShell is running.'
 }
