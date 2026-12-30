@@ -36,7 +36,7 @@ async function firstLine(stream: ReadableStream<Uint8Array>, timeoutMs: number):
 // and a server that answers on the published port. stderr is inherited so a startup error shows in the test output.
 test('the server announces itself and writes server.json', async () => {
   const home = await mkdtemp(join(tmpdir(), 'agentshell-home-'))
-  const token = 'integration-token-0123456789abcdef'
+  const token = crypto.randomUUID()
   const proc = Bun.spawn(['bun', 'run', 'src/server/main.ts'], {
     cwd: PROJECT_ROOT,
     env: {

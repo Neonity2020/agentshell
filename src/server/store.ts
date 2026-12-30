@@ -1,10 +1,35 @@
 import { randomBytes } from 'node:crypto'
-import { appendFileSync } from 'node:fs'
-import { mkdir, readFile, realpath } from 'node:fs/promises'
-import { join } from 'node:path'
-import { type JournalFields, type Message, type SessionMeta, transcriptSchema } from '../shared/protocol'
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  type Stats,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
+import { z } from 'zod'
+import { closeOpenToolCalls } from '../agent/loop'
+import {
+  type JournalFields,
+  type JournalRecord,
+  journalSchema,
+  type Message,
+  messageSchema,
+  type SessionMeta,
+  type SessionState,
+  sessionIdSchema,
+  sessionMetaSchema,
+  transcriptSchema,
+  turnStatus,
+} from '../shared/protocol'
 import { createRedactor } from './auth'
 import { writeFileAtomic } from './fs'
+import { ApiError } from './http'
 
 function sessionId(now: Date) {
   const two = (n: number) => String(n).padStart(2, '0')
@@ -13,49 +38,271 @@ function sessionId(now: Date) {
   return `${date}-${time}-${randomBytes(3).toString('hex')}`
 }
 
+const metadata = z.object({
+  turn: z.int().nonnegative(),
+  seq: z.int().nonnegative(),
+  status: z.union([turnStatus, z.literal('running')]),
+  lastContextTokens: z.number(),
+  totalCostUsd: z.number().default(0),
+  lastError: z.string().optional(),
+  usage: z
+    .object({ inputTokens: z.number(), outputTokens: z.number(), cachedTokens: z.number(), costUsd: z.number() })
+    .optional(),
+})
+export type StoredState = z.infer<typeof metadata>
+const owner = z.object({ pid: z.int().positive(), startedAt: z.number() })
+const changed = () => new ApiError('history_changed', 'The session changed on disk. Reopen it.')
+const busy = () => new ApiError('session_busy', 'Another process owns this session.')
+function readJson(path: string): unknown {
+  return JSON.parse(readFileSync(path, 'utf8'))
+}
+
+function acquire(path: string) {
+  const lock = JSON.stringify({ pid: process.pid, startedAt: Date.now() })
+  const create = () => writeFileSync(path, lock, { mode: 0o600, flag: 'wx' })
+  try {
+    create()
+  } catch (err) {
+    if (!(err instanceof Error && 'code' in err && err.code === 'EEXIST')) throw err
+    // Only one contender may remove a stale lock. Recheck its owner after taking the guard.
+    const guard = `${path}.reap`
+    try {
+      writeFileSync(guard, lock, { mode: 0o600, flag: 'wx' })
+    } catch {
+      throw busy()
+    }
+    try {
+      const { pid } = owner.parse(readJson(path))
+      try {
+        process.kill(pid, 0)
+        throw busy()
+      } catch (cause) {
+        if (!(cause instanceof Error && 'code' in cause && cause.code === 'ESRCH')) throw busy()
+      }
+      unlinkSync(path)
+      create()
+    } catch {
+      throw busy()
+    } finally {
+      unlinkSync(guard)
+    }
+  }
+  return lock
+}
+
+export function sessionDir(home: string, id: string) {
+  if (!sessionIdSchema.safeParse(id).success) {
+    if (/[\\/\0]|\.\./.test(id)) throw new ApiError('bad_request', 'Invalid session ID.')
+    throw new ApiError('not_found', 'Session not found.')
+  }
+  return join(home, 'sessions', id)
+}
+
+export function readMetadata(dir: string, id: string) {
+  if (!existsSync(join(dir, 'session.json'))) throw new ApiError('not_found', 'Session not found.')
+  try {
+    if (!lstatSync(dir).isDirectory() || !lstatSync(join(dir, '.state')).isDirectory()) throw changed()
+    const meta = sessionMetaSchema.parse(readJson(join(dir, 'session.json')))
+    if (meta.id !== id || !isAbsolute(meta.cwd)) throw changed()
+    const file = join(dir, '.state', 'meta.json')
+    const state = metadata.parse(
+      existsSync(file) ? readJson(file) : { turn: 0, seq: 0, status: 'done', lastContextTokens: 0 },
+    )
+    return { meta, state }
+  } catch {
+    throw changed()
+  }
+}
+
 export class SessionStore {
   readonly transcript: Message[] = []
+  readonly allowedTools = new Set<string>()
   private saved = '[]'
   private savedCount = 0
+  private lock?: string
+  private needsNewline = false
+  private readonly journal: string
+  private readonly lockPath: string
+  private readonly identity: Stats
   private constructor(
     readonly home: string,
     readonly dir: string,
     readonly meta: SessionMeta,
-    private readonly redact: (value: string) => string,
-  ) {}
+    readonly redact: (value: string) => string,
+    public state: StoredState,
+  ) {
+    this.journal = join(dir, 'journal.jsonl')
+    this.lockPath = join(dir, '.state', 'server.lock')
+    this.identity = lstatSync(this.journal)
+    if (!this.identity.isFile()) throw changed()
+  }
 
   static async create(
     home: string,
-    options: Pick<SessionMeta, 'cwd' | 'model' | 'approvalMode'>,
+    options: Pick<SessionMeta, 'cwd' | 'model' | 'approvalMode'> & { title?: string },
     redact = createRedactor(),
   ) {
     const now = new Date()
     const id = sessionId(now)
-    const cwd = await realpath(options.cwd)
-    const dir = join(home, 'sessions', id)
+    const cwd = await realpath(options.cwd).catch(() => null)
+    if (!cwd || !(await stat(cwd)).isDirectory()) throw new ApiError('bad_request', 'Expected a working directory.')
+    const dir = sessionDir(home, id)
     await mkdir(join(home, 'sessions'), { recursive: true, mode: 0o700 })
     await mkdir(dir, { mode: 0o700 })
-    const store = new SessionStore(
-      home,
-      dir,
-      {
-        ...options,
-        id,
-        cwd,
-        title: '',
-        createdAt: now.getTime(),
-        updatedAt: now.getTime(),
-      },
-      redact,
-    )
+    const meta = {
+      ...options,
+      id,
+      cwd,
+      title: redact(options.title ?? ''),
+      createdAt: now.getTime(),
+      updatedAt: now.getTime(),
+    }
     await Promise.all([
       mkdir(join(dir, 'outputs'), { mode: 0o700 }),
       mkdir(join(dir, 'attachments'), { mode: 0o700 }),
+      mkdir(join(dir, '.state'), { mode: 0o700 }),
       writeFileAtomic(join(dir, 'transcript.json'), '[]'),
-      writeFileAtomic(join(dir, 'session.json'), JSON.stringify(store.meta)),
       writeFileAtomic(join(dir, 'journal.jsonl'), ''),
     ])
-    return store
+    const store = new SessionStore(home, dir, meta, redact, {
+      turn: 0,
+      seq: 0,
+      status: 'done',
+      lastContextTokens: 0,
+      totalCostUsd: 0,
+    })
+    store.lock = acquire(store.lockPath)
+    try {
+      store.saveState(store.state)
+      return store
+    } catch (err) {
+      store.release()
+      throw err
+    }
+  }
+
+  static load(home: string, id: string, redact = createRedactor(), readOnly = false) {
+    const dir = sessionDir(home, id)
+    const { meta, state } = readMetadata(dir, id)
+    if (!existsSync(join(dir, 'journal.jsonl'))) throw changed()
+    const store = new SessionStore(home, dir, meta, redact, state)
+    if (!readOnly) store.lock = acquire(store.lockPath)
+    try {
+      if (!readOnly) {
+        // The previous writer may have completed a turn between lookup and acquisition.
+        const current = readMetadata(dir, id)
+        Object.assign(meta, current.meta)
+        Object.assign(state, current.state)
+      }
+      const records = store.records()
+      if (!state.usage || state.status === 'running') state.usage = totalUsage(records, state.totalCostUsd)
+      if (readOnly) return store
+      for (const r of records) {
+        if (r.kind === 'approval' && r.remember && r.decision === 'allow') store.allowedTools.add(r.tool)
+      }
+      const data = readFileSync(join(dir, 'transcript.json'), 'utf8')
+      const messages = z.array(messageSchema).parse(JSON.parse(data))
+      const recovering = state.status === 'running'
+      const missing = recovering
+        ? closeOpenToolCalls(messages, 'interrupted', 'Tool call interrupted by a restart.')
+        : []
+      store.transcript.push(...transcriptSchema.parse(messages))
+      store.saved = missing.length ? JSON.stringify(messages) : data
+      store.savedCount = messages.length
+      if (recovering) {
+        const { turn } = state
+        const current = records.filter((r) => r.turn === turn)
+        const end = current.find((r) => r.kind === 'turn_end')
+        if (missing.length) store.replace('transcript.json', messages)
+        if (!end) {
+          const at = Date.now()
+          const results = current.filter((r) => r.kind === 'tool_result')
+          const pending = new Map(current.filter((r) => r.kind === 'tool_call').map((r) => [r.callId, r.tool]))
+          for (const r of missing) pending.set(r.callId, r.name)
+          for (const r of results) pending.delete(r.callId)
+          for (const [callId, tool] of pending)
+            store.append(turn, at, 'tool_result', {
+              callId,
+              tool,
+              status: 'interrupted',
+              isError: true,
+              durationMs: 0,
+              output: 'Tool call interrupted by a restart.',
+            })
+          store.append(turn, at, 'interrupt', {})
+          store.append(turn, at, 'turn_end', {
+            status: 'interrupted',
+            durationMs: 0,
+            commands: results.length + pending.size,
+            failures: results.filter((r) => r.isError).length + pending.size,
+          })
+        }
+        store.saveState({ ...state, status: end?.status ?? 'interrupted', lastError: end?.error })
+      }
+      return store
+    } catch (err) {
+      store.release()
+      if (err instanceof ApiError) throw err
+      throw changed()
+    }
+  }
+
+  check(writer = false) {
+    if (writer || this.lock) this.requireWriter()
+    try {
+      const current = lstatSync(this.journal)
+      if (
+        current.ino !== this.identity.ino ||
+        current.dev !== this.identity.dev ||
+        !existsSync(join(this.dir, 'session.json'))
+      )
+        throw changed()
+    } catch {
+      throw changed()
+    }
+  }
+
+  private requireWriter() {
+    if (!this.lock) throw busy()
+    if (!existsSync(this.lockPath) || readFileSync(this.lockPath, 'utf8') !== this.lock) throw changed()
+  }
+
+  release() {
+    if (this.lock && existsSync(this.lockPath) && readFileSync(this.lockPath, 'utf8') === this.lock)
+      unlinkSync(this.lockPath)
+    this.lock = undefined
+  }
+
+  trash() {
+    this.check(true)
+    const trash = join(this.home, 'trash')
+    mkdirSync(trash, { recursive: true, mode: 0o700 })
+    const dest = join(trash, this.meta.id)
+    if (existsSync(dest)) throw new ApiError('conflict', 'A trashed session already has that ID.')
+    renameSync(this.dir, dest)
+    this.lock = undefined
+    unlinkSync(join(dest, '.state', 'server.lock'))
+  }
+
+  records(): JournalRecord[] {
+    this.check()
+    const data = readFileSync(this.journal, 'utf8')
+    this.needsNewline = !!data && !data.endsWith('\n')
+    const records: JournalRecord[] = []
+    for (const line of data.split('\n')) {
+      if (!line) continue
+      try {
+        records.push(journalSchema.parse(JSON.parse(line)))
+      } catch {
+        console.warn('[agentshell] Skipping an incomplete journal record.')
+      }
+    }
+    this.check()
+    return records
+  }
+
+  rollback() {
+    this.transcript.splice(0, this.transcript.length, ...transcriptSchema.parse(JSON.parse(this.saved)))
   }
 
   async reload() {
@@ -74,6 +321,7 @@ export class SessionStore {
   }
 
   async persist() {
+    this.check(true)
     await this.reload()
     const data = JSON.stringify(transcriptSchema.parse(this.transcript))
     if (data === this.saved) return
@@ -83,7 +331,12 @@ export class SessionStore {
     this.savedCount = this.transcript.length
   }
 
-  append<K extends keyof JournalFields>(turn: number, ts: number, kind: K, fields: JournalFields[K]) {
+  validateMessage(text: string, images: string[]) {
+    // Include the longest envelope the queued entry can acquire before it is delivered.
+    this.line(Number.MAX_SAFE_INTEGER, Date.now(), 'user', { text, images, queued: false, queueId: '0'.repeat(36) })
+  }
+
+  private line<K extends keyof JournalFields>(turn: number, ts: number, kind: K, fields: JournalFields[K]) {
     const record = { ts, turn, kind, ...fields }
     const { redact } = this
     const line = `${JSON.stringify(record, function (key, value: unknown) {
@@ -91,13 +344,42 @@ export class SessionStore {
       if (this === record && ['kind', 'status', 'decision'].includes(key)) return value
       return typeof value === 'string' ? redact(value) : value
     })}\n`
-    if (Buffer.byteLength(line) >= 1024 * 1024) throw new Error('Session record exceeds the journal size limit.')
-    appendFileSync(join(this.dir, 'journal.jsonl'), line, { mode: 0o600 })
+    if (Buffer.byteLength(line) >= 1024 * 1024)
+      throw new ApiError('bad_request', 'Session record exceeds the journal size limit.')
+    return line
   }
 
-  async saveState(state: { turn: number; seq: number; status: string; lastContextTokens: number; lastError?: string }) {
-    this.meta.updatedAt = Date.now()
-    await writeFileAtomic(join(this.dir, 'session.json'), JSON.stringify(this.meta))
-    await writeFileAtomic(join(this.dir, '.state', 'meta.json'), JSON.stringify({ ...state, totalCostUsd: 0 }))
+  append<K extends keyof JournalFields>(turn: number, ts: number, kind: K, fields: JournalFields[K]) {
+    this.check(true)
+    const line = this.line(turn, ts, kind, fields)
+    appendFileSync(this.journal, this.needsNewline ? `\n${line}` : line, { mode: 0o600, flag: 'a' })
+    this.needsNewline = false
   }
+
+  // Metadata must be durable before a synchronous turn_end listener can start the next turn.
+  replace(name: '.state/meta.json' | 'session.json' | 'transcript.json' | 'snapshots.json', value: unknown) {
+    this.requireWriter()
+    const path = join(this.dir, name)
+    const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`
+    writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
+    renameSync(tmp, path)
+  }
+
+  saveState(state: StoredState) {
+    this.meta.updatedAt = Date.now()
+    this.replace('.state/meta.json', state)
+    this.replace('session.json', this.meta)
+    this.state = state
+  }
+}
+
+function totalUsage(records: JournalRecord[], costUsd: number): SessionState['usage'] {
+  const usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd }
+  for (const r of records) {
+    if (r.kind !== 'turn_end' || !r.usage) continue
+    usage.inputTokens += r.usage.inputTokens
+    usage.outputTokens += r.usage.outputTokens
+    usage.cachedTokens += r.usage.cachedTokens ?? 0
+  }
+  return usage
 }

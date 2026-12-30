@@ -1,3 +1,4 @@
+import type { SessionController } from './controller'
 export const PING_MS = 15_000
 
 export interface SseFrame {
@@ -25,4 +26,39 @@ export function sseHeaders(): Headers {
     connection: 'close',
     'x-accel-buffering': 'no',
   })
+}
+
+export async function eventStream(req: Request, session: SessionController, after: number) {
+  const cancel = new AbortController()
+  const signal = AbortSignal.any([req.signal, cancel.signal])
+  const events = session.events(after, signal)
+  // A stale snapshot must fail with 409 before the response headers are committed.
+  const first = await events.next()
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      function push(data: string) {
+        clearTimeout(timer)
+        if (signal.aborted) return
+        controller.enqueue(encoder.encode(data))
+        timer = setTimeout(() => push(ssePing()), PING_MS)
+      }
+      try {
+        let next = first
+        while (!next.done && !signal.aborted) {
+          push(encodeSse({ id: next.value.seq, data: next.value }))
+          next = await events.next()
+        }
+        if (!cancel.signal.aborted) controller.close()
+      } finally {
+        clearTimeout(timer)
+        await events.return(undefined)
+      }
+    },
+    cancel() {
+      cancel.abort()
+    },
+  })
+  return new Response(stream, { headers: sseHeaders() })
 }

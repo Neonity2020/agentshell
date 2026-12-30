@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { error } from './http'
 
 /** Paths that answer without a bearer token. Keep this list short on purpose. */
@@ -13,6 +13,7 @@ export function createRedactor(...apiKeyEnvs: string[]) {
     .sort((a, b) => b.length - a.length)
   return (text: string) => {
     let safe = text.replace(/([?&](?:token|ticket|api[_-]?key)=)[^&#\s"]+/gi, '$1[redacted]')
+    safe = safe.replace(/[\w-]{43}\.\d{13}(?!\d)/g, '[redacted]')
     for (const secret of secrets) safe = safe.replaceAll(secret, '[redacted]')
     return safe
   }
@@ -36,7 +37,19 @@ export function createAuth(opts: AuthOptions) {
   let hosts = new Set<string>()
   let origins = new Set<string>()
 
+  const sign = (scope: string, expiresAt: number) =>
+    `${createHmac('sha256', opts.token).update(`${scope}|${expiresAt}`).digest('base64url')}.${expiresAt}`
   return {
+    issue(scope: string) {
+      const expiresAt = Date.now() + 300_000
+      return { ticket: sign(scope, expiresAt), expiresAt }
+    },
+
+    verify(scope: string, ticket: string) {
+      const expiresAt = Number(ticket.split('.')[1])
+      return Number.isSafeInteger(expiresAt) && expiresAt > Date.now() && safeEqual(ticket, sign(scope, expiresAt))
+    },
+
     setPort(port: number): void {
       hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`])
       origins = new Set([

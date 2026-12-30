@@ -1,7 +1,10 @@
 import { randomBytes } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import pkg from '../../package.json'
+import { type AgentConfig, configSchema } from '../agent/provider'
+import { approvalModeSchema, type ModelRef } from '../shared/protocol'
 
 export const PROJECT_ROOT = resolve(import.meta.dir, '..', '..')
 
@@ -81,4 +84,24 @@ export function loadConfig(
       staticSetting === '-' ? null : isAbsolute(staticSetting) ? staticSetting : resolve(PROJECT_ROOT, staticSetting),
     extraOrigins: parseOrigins(env.AGENTSHELL_EXTRA_ORIGINS),
   }
+}
+
+export function agentSettings(home: string) {
+  const path = join(home, 'config.json')
+  try {
+    const config = configSchema.parse(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {})
+    return {
+      ...config,
+      defaultModel: config.defaultModel ?? { provider: 'anthropic', id: 'claude-sonnet-4-6' },
+      approvalMode: config.approvalMode ?? approvalModeSchema.parse(process.env.AGENTSHELL_APPROVAL ?? 'ask'),
+    }
+  } catch {
+    throw new ConfigError('Invalid AgentShell configuration.')
+  }
+}
+
+export function contextWindowFor({ contextWindow }: AgentConfig, model: ModelRef) {
+  return typeof contextWindow === 'number'
+    ? contextWindow
+    : (contextWindow?.[`${model.provider}/${model.id}`] ?? contextWindow?.default ?? 200000)
 }

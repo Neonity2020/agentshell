@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { Hub } from '../../src/server/hub'
 import { transcriptSchema } from '../../src/shared/protocol'
 import { fixture } from './fixture'
 
@@ -82,6 +83,7 @@ test('headless CLI prints only final answer to stdout and journals complete fact
   expect(err).toContain('[ok] write')
   expect(readFileSync(join(f.cwd, 'result'), 'utf8')).toBe('written')
   const dir = sessionDir(f.home)
+  expect(existsSync(join(sessionDir(f.home), '.state', 'server.lock'))).toBe(false)
   const transcript = transcriptSchema.parse(JSON.parse(readFileSync(join(dir, 'transcript.json'), 'utf8')))
   expect(transcript).toHaveLength(4)
   expect(transcript[1]?.parts[0]).toMatchObject({ providerData: { demo: { nested: 'opaque' } } })
@@ -102,9 +104,21 @@ test('headless CLI prints only final answer to stdout and journals complete fact
     'tool_result',
     'model_call',
     'assistant',
+    'changes',
     'turn_end',
   ])
   expect(JSON.parse(readFileSync(join(dir, '.state', 'meta.json'), 'utf8'))).toMatchObject({ turn: 1, status: 'done' })
+  const hub = new Hub(f.home, crypto.randomUUID(), f.provider)
+  try {
+    const [session] = hub.list({ limit: 1, archived: '0' })
+    if (!session) throw new Error('Missing CLI session.')
+    const opened = hub.open(session.id)
+    expect(opened.state).toMatchObject({ turn: 1, undoAvailable: true, model: { provider: 'fake', id: 'custom' } })
+    expect(opened.history.at(-1)).toMatchObject({ type: 'turn_end', status: 'done' })
+    expect(JSON.stringify(opened.history)).not.toContain('opaque')
+  } finally {
+    await hub.close()
+  }
 })
 
 test('noninteractive approval defaults to denial, even if stdin contains yes', async () => {
@@ -193,8 +207,22 @@ test('SIGINT exits 130 and leaves a paired transcript during a running tool', as
     }
   }
   expect(await proc.exited).toBe(130)
+  expect(existsSync(join(sessionDir(f.home), '.state', 'server.lock'))).toBe(false)
   const transcript = transcriptSchema.parse(
     JSON.parse(readFileSync(join(sessionDir(f.home), 'transcript.json'), 'utf8')),
   )
   expect(transcript.at(-1)?.parts[0]).toMatchObject({ type: 'tool_result', status: 'interrupted' })
+})
+test('without git the CLI still completes the turn and explains why snapshots are unavailable', async () => {
+  using f = fixture()
+  const proc = Bun.spawn([process.execPath, '-e', driver, '--', '-p', 'task', '--cwd', f.cwd], {
+    cwd: join(import.meta.dir, '../..'),
+    env: { ...process.env, PATH: f.cwd, AGENTSHELL_HOME: f.home, SCRIPT: JSON.stringify([{ text: 'ok' }]) },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  expect(await proc.exited).toBe(0)
+  expect(await new Response(proc.stdout).text()).toBe('ok\n')
+  expect(await new Response(proc.stderr).text()).toContain('Snapshots disabled')
+  expect(existsSync(join(sessionDir(f.home), 'snapshots.json'))).toBe(false)
 })

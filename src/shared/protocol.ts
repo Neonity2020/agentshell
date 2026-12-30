@@ -32,12 +32,13 @@ export interface ModelInfo extends ModelRef {
 }
 export const approvalModeSchema = z.enum(['ask', 'auto'])
 export type ApprovalMode = z.infer<typeof approvalModeSchema>
-export interface Usage {
-  inputTokens: number
-  outputTokens: number
-  cachedTokens?: number
-  cacheWriteTokens?: number
-}
+const usageSchema = z.object({
+  inputTokens: z.number(),
+  outputTokens: z.number(),
+  cachedTokens: z.number().optional(),
+  cacheWriteTokens: z.number().optional(),
+})
+export type Usage = z.infer<typeof usageSchema>
 
 const providerData = z.record(z.string(), z.record(z.string(), z.unknown()))
 export type ProviderData = z.infer<typeof providerData>
@@ -85,23 +86,67 @@ export const transcriptSchema = z.array(messageSchema).superRefine((messages, ct
   if (pending.length) ctx.addIssue({ code: 'custom', message: 'Unanswered tool calls' })
 })
 
-export interface SessionMeta {
-  id: string
-  title: string
-  cwd: string
-  createdAt: number
-  updatedAt: number
-  model: ModelRef
-  approvalMode: ApprovalMode
-  archived?: boolean
-  pinned?: boolean
+export const sessionIdSchema = z.string().regex(/^\d{8}-\d{6}-[a-f0-9]{6}$/)
+export const pathParam = z
+  .string()
+  .min(1)
+  .refine((s) => !s.includes('\0'))
+export const createSessionSchema = z.strictObject({
+  cwd: pathParam.optional(),
+  title: z.string().trim().optional(),
+  model: modelRefSchema.optional(),
+})
+export const sessionMetaSchema = z.object({
+  id: sessionIdSchema,
+  title: z.string(),
+  cwd: pathParam,
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  model: modelRefSchema,
+  approvalMode: approvalModeSchema,
+  archived: z.boolean().optional(),
+  pinned: z.boolean().optional(),
+})
+export type SessionMeta = z.infer<typeof sessionMetaSchema>
+const count = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().nonnegative())
+export const listSessionsSchema = z.strictObject({
+  limit: count.default(50),
+  archived: z.enum(['0', '1']).default('0'),
+})
+export const historySchema = z.strictObject({ history: z.literal('recent').optional() })
+export const eventsSchema = z.strictObject({ after: count })
+const mediaType = z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const imageInput = z.union([
+  z.strictObject({ mediaType, dataBase64: z.base64().min(1) }),
+  z.strictObject({ mediaType, path: z.string().regex(/^attachments\/[\w.-]+\.(png|jpe?g|gif|webp)$/) }),
+])
+export type ImageInput = z.infer<typeof imageInput>
+export const sendMessageSchema = z
+  .strictObject({
+    text: z.string(),
+    images: z.array(imageInput).optional(),
+    mode: z.enum(['steer', 'queue']).optional(),
+  })
+  .refine((m) => m.text.trim() || m.images?.length)
+export const approvalSchema = z.strictObject({
+  decision: z.enum(['allow', 'deny']),
+  remember: z.boolean().optional(),
+})
+export const ticketSchema = z.strictObject({ scope: pathParam })
+export const fileSchema = z.strictObject({ path: pathParam, ticket: z.string().optional() })
+export const diffSchema = z.strictObject({ path: pathParam })
+export const emptyBodySchema = z.strictObject({})
+export interface SendResult {
+  queued: boolean
+  queueId?: string
 }
-export interface FileChange {
-  path: string
-  status: 'added' | 'modified' | 'deleted'
-  additions: number
-  deletions: number
-}
+const fileChange = z.object({
+  path: z.string(),
+  status: z.enum(['added', 'modified', 'deleted']),
+  additions: z.int().nonnegative(),
+  deletions: z.int().nonnegative(),
+})
+export type FileChange = z.infer<typeof fileChange>
 export interface QueuedMessage {
   queueId: string
   text: string
@@ -124,6 +169,7 @@ export interface ApprovalRequest {
 export interface SessionState extends SessionMeta {
   busy: boolean
   stopping: boolean
+  undoAvailable: boolean
   turn: number
   phase: 'idle' | 'thinking' | 'running_tool' | 'awaiting_approval' | 'retrying'
   usage: { inputTokens: number; outputTokens: number; cachedTokens: number; costUsd: number }
@@ -148,34 +194,61 @@ export interface SessionOpen {
   seq: number
   history: WireEvent[]
 }
-export type TurnEndStatus = 'done' | 'error' | 'interrupted' | 'max_steps'
-export interface JournalFields {
-  user: { text: string; images?: string[]; queued?: boolean; queueId?: string }
-  assistant: { text: string }
-  reasoning: { text: string }
-  model_call: Usage & { model: ModelRef; costUsd?: number; latencyMs: number; status: 'ok' | 'error' | 'aborted' }
-  tool_call: { callId: string; tool: string; args: unknown }
-  tool_result: {
-    callId: string
-    tool: string
-    output: string
-    isError: boolean
-    status: ToolResultStatus
-    exitCode?: number
-    durationMs: number
-    truncated?: boolean
-    outputPath?: string
-  }
-  approval: { callId: string; tool: string; decision: 'allow' | 'deny'; remember?: boolean }
-  changes: { commit: string | null; files: FileChange[] }
-  compaction: { beforeTokens: number; afterTokens: number }
-  interrupt: Record<never, never>
-  turn_end: { status: TurnEndStatus; durationMs: number; commands: number; failures: number; usage?: Usage }
-  error: { message: string; code?: string }
+export const turnStatus = z.enum(['done', 'error', 'interrupted', 'max_steps'])
+export type TurnEndStatus = z.infer<typeof turnStatus>
+const record = z.object({ ts: z.number(), turn: z.int().nonnegative() })
+const tool = { callId: z.string(), tool: z.string() }
+export const journalSchema = z.discriminatedUnion('kind', [
+  record.extend({
+    kind: z.literal('user'),
+    text: z.string(),
+    images: z.array(z.string()).optional(),
+    queued: z.boolean().optional(),
+    queueId: z.string().optional(),
+  }),
+  record.extend({ kind: z.literal('assistant'), text: z.string() }),
+  record.extend({ kind: z.literal('reasoning'), text: z.string() }),
+  record.extend({
+    kind: z.literal('model_call'),
+    ...usageSchema.shape,
+    model: modelRefSchema,
+    costUsd: z.number().optional(),
+    latencyMs: z.number(),
+    status: z.enum(['ok', 'error', 'aborted']),
+    usedTokens: z.number().optional(),
+    windowTokens: z.number().optional(),
+  }),
+  record.extend({ kind: z.literal('tool_call'), ...tool, args: z.unknown() }),
+  record.extend({
+    kind: z.literal('tool_result'),
+    ...tool,
+    output: z.string(),
+    isError: z.boolean(),
+    status: resultStatus,
+    exitCode: z.number().optional(),
+    durationMs: z.number(),
+    truncated: z.boolean().optional(),
+    outputPath: z.string().optional(),
+  }),
+  record.extend({ kind: z.literal('approval'), ...tool, ...approvalSchema.shape }),
+  record.extend({ kind: z.literal('changes'), commit: z.string().nullable(), files: z.array(fileChange) }),
+  record.extend({ kind: z.literal('compaction'), beforeTokens: z.number(), afterTokens: z.number() }),
+  record.extend({ kind: z.literal('interrupt') }),
+  record.extend({
+    kind: z.literal('turn_end'),
+    status: turnStatus,
+    durationMs: z.number(),
+    commands: z.number(),
+    failures: z.number(),
+    usage: usageSchema.optional(),
+    error: z.string().optional(),
+  }),
+  record.extend({ kind: z.literal('error'), message: z.string(), code: z.string().optional() }),
+])
+export type JournalRecord = z.infer<typeof journalSchema>
+export type JournalFields = {
+  [R in JournalRecord as R['kind']]: Omit<R, 'kind' | 'ts' | 'turn'>
 }
-export type JournalRecord = {
-  [K in keyof JournalFields]: { ts: number; turn: number; kind: K } & JournalFields[K]
-}[keyof JournalFields]
 export type LoopEvent = { at: number } & (
   | { type: 'user'; text: string; images?: number; queued?: boolean; queueId?: string; n?: number }
   | { type: 'model_call'; turn: number }
@@ -212,13 +285,16 @@ export type LoopEvent = { at: number } & (
       giveBack?: QueuedEntry[]
     }
 )
-export type WireEvent = { seq: number; at: number } & (
+export type SessionEvent = { at: number } & (
   | LoopEvent
-  | { type: 'hello'; resumed: boolean; state: SessionState; snapshot?: SessionOpen }
   | { type: 'queue_changed' | 'state'; state: SessionState }
   | { type: 'unqueued'; queueId: string; state: SessionState }
   | { type: 'returned'; returnId: string; texts: string[]; images?: number }
   | { type: 'changes'; commit: string | null; files: FileChange[] }
   | { type: 'title'; title: string }
   | { type: 'deleted' }
+)
+export type WireEvent = { seq: number } & (
+  | SessionEvent
+  | { type: 'hello'; at: number; resumed: boolean; state: SessionState; snapshot?: SessionOpen }
 )

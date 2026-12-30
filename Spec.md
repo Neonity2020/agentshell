@@ -1,6 +1,8 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.3 · 状态：M0、M1 已完成，M2 待实施
+> 版本：v1.4 · 状态：M0–M2 已完成，M3 待实施
+>
+> **v1.4**：按 §16 M2 的接口范围和 §14.2 服务端验收要求，M2 交付接口 1–15，含私有快照、撤销与文件票据。M4 继续完成面板、设置和引擎增强。测试只用本地回环 HTTP 和离线模型替身。
 >
 > **v1.3**：明确 M1 工具上下文、落盘时机与 CLI 入口。CLI 先接入本地会话写入，M2 补齐 HTTP、锁、回放和订阅，M4 加入 git 快照。
 > 本文档是新项目的唯一事实来源。人和 coding agent 都以它为准：类型、接口、事件名、文件布局、验收标准都在这里定义。实现与本文冲突时，先改本文再改代码。
@@ -189,6 +191,7 @@ agentshell/
 │   │   ├── store.ts               # 会话目录读写、journal 追加、history 回放
 │   │   ├── replay.ts              # journal 记录 → wire 事件
 │   │   ├── auth.ts                # token / ticket / Host / Origin 校验
+│   │   ├── paths.ts               # 文件预览和会话图片校验
 │   │   ├── sse.ts                 # SSE 帧编码
 │   │   └── routes/                # API 路由注册：index.ts + 每组一个文件（§9）
 │   ├── cli.ts                     # headless + REPL
@@ -261,7 +264,8 @@ $AGENTSHELL_HOME/sessions/<id>/
 ├── attachments/        # 用户发送的图片：<uuid>.<ext>
 ├── outputs/            # 工具完整输出：<callId>.txt
 └── .state/
-    ├── meta.json       # {turn, status, seq, lastContextTokens, totalCostUsd, lastError?}
+    ├── meta.json       # {turn, status, seq, lastContextTokens, totalCostUsd, usage?, lastError?}
+    ├── git-index       # 会话专用的私有 Git 索引，避免多个会话互相覆盖暂存状态
     └── server.lock     # 一个进程持有会话写的文件锁（O_EXCL，内含 pid；陈旧的锁启动时清理）
 ```
 
@@ -318,14 +322,14 @@ export type Part =
 | `user` | `text`, `images?: string[]`, `queued?: boolean`, `queueId?` | 用户消息**送达** transcript 时记录一次（`queued:true` 表示它此前进过队列；`queueId` 便于与实时事件对应） |
 | `assistant` | `text` | 一次模型调用的完整文本输出（可为空串） |
 | `reasoning` | `text` | 推理摘要（若有）；`providerData` 不进 journal |
-| `model_call` | `model`, `inputTokens`, `outputTokens`, `cachedTokens?`, `cacheWriteTokens?`, `costUsd?`, `latencyMs`, `status`（`ok` \| `error` \| `aborted`） | 每次模型调用一条 |
+| `model_call` | `model`, `inputTokens`, `outputTokens`, `cachedTokens?`, `cacheWriteTokens?`, `costUsd?`, `latencyMs`, `usedTokens?`, `windowTokens?`, `status`（`ok` \| `error` \| `aborted`） | 每次模型调用一条 |
 | `tool_call` | `callId`, `tool`, `args` | 工具调用被接受（参数校验通过、审批通过后） |
 | `tool_result` | `callId`, `tool`, `output`, `isError`, `status`（`ok` \| `error` \| `denied` \| `interrupted` \| `invalid_input` \| `step_limit`）, `exitCode?`, `durationMs`, `truncated?`, `outputPath?` | `output` 是模型看到的那份（已截断）；合成结果（denied / interrupted / …）也记，`durationMs` 为 0 |
 | `approval` | `callId`, `tool`, `decision`（`allow` \| `deny`）, `remember?` | |
 | `changes` | `commit`, `files: FileChange[]` | turn 结束时相对 checkpoint 的改动摘要 |
 | `compaction` | `beforeTokens`, `afterTokens` | 上下文压缩发生 |
 | `interrupt` | — | 用户中断 |
-| `turn_end` | `status`, `durationMs`, `commands`, `failures`, `usage?` | turn 结束（回放 `turn_end` 事件与汇总行靠它） |
+| `turn_end` | `status`, `durationMs`, `commands`, `failures`, `usage?` | turn 结束（回放 `turn_end` 事件与汇总行靠它；可附带脱敏后的 `error`） |
 | `error` | `message`, `code?` | 非致命错误（重试耗尽前的最后一次失败、快照失败等） |
 
 `FileChange = { path: string; status: 'added' | 'modified' | 'deleted'; additions: number; deletions: number }`。
@@ -336,6 +340,7 @@ export type Part =
 2. 只记录「事实」；瞬时的文本增量（delta）不进 journal——一次模型调用的文本在 `assistant` 记录里一次性落盘。
 3. `replay.ts` 把 journal 记录映射成与实时完全同构的 wire 事件（§9.3），历史回放与实时流共用 `applyEvent`。
 4. journal 和 CLI 输出在写出前统一脱敏，包括已配置的凭据值、URL 里的 token / ticket 及工具参数中的嵌套认证字段。模型的原始消息与 `providerData` 保留在 transcript 中。
+5. 用户消息（含附件引用）若无法放进单行 journal，入队前返回 400。运行中无法写入时，保留上次完整的 transcript，通知在线订阅者 `error` 与 `turn_end`，让输入框恢复可用。
 
 ---
 
@@ -465,13 +470,14 @@ interface RunTurnInput {
     turn?: number; readRegistry?: Map<string, string>; home?: string
     retryMax?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void>
     persist?: () => Promise<void>; beforeModel?: () => Promise<void>
-    onModelCall?: (usage: Usage, status: 'ok' | 'error' | 'aborted', latencyMs: number) => void
+    allowedTools?: ReadonlySet<string>
+    onModelCall?: (usage: Usage, status: 'ok' | 'error' | 'aborted', latencyMs: number, usedTokens?: number) => void
   }
 }
 ```
 
 控制器注入会话级读取记录、turn 号与持久化回调。调用前检查外部修改并落盘；有工具的 assistant 消息与对应结果一起提交，
-等待审批和执行中保留上一个完整版本。中断、错误与步数用尽时先补齐结果再落盘。完整压缩调用与恢复流程在 M4 接入。
+等待审批和执行中保留上一个完整版本。中断、错误与步数用尽时先补齐结果再落盘。M2 在取得写锁后恢复未结束的 turn，完整压缩调用在 M4 接入。
 引擎在请求首条 user 消息前加环境块，原始用户输入单独保留，journal 不重复记录环境块。
 
 **算法**
@@ -595,7 +601,7 @@ git: {branch or "not a git repository"}
 - 事件：开始重试前 `{type:'retry', attempt, delayMs, reason}`；恢复后发 `{type:'retry_end'}`。
 - 不可重试（401/403/400 上下文超限）或重试用尽：`turn_end {status:'error', error: string}`，并且 `state.phase='idle'`、`busy=false`，用户消息可重新发送（原文保留在输入框或由 UI 提供「重试」）。`error` 的 message 必须是人类可读的一句话，原始 body 写 `journal` 的 `error` 记录。
 - **reasoning 元数据被拒**（HTTP 400 且错误文本提到 reasoning / thinking / signature / encrypted）：把 transcript 中全部 `reasoning` part 的 `providerData` 丢弃（文本保留给 UI），journal 记一条 `error`，重试本次调用一次；仍失败 → 按 `error` 结束。这是切换模型后旧 provider 的元数据不被接受时的退路，正常情况不会走到。
-- 进程崩溃恢复：启动时若 `.state/meta.json` 的 `status === 'running'`，调用 `closeOpenToolCalls(transcript, 'interrupted', "Tool call interrupted by a restart.")`，turn 以 `interrupted` 结束并写 journal。此时队列已随进程丢失，没有 `giveBack`。
+- 进程崩溃恢复：首次取得会话写锁时若 `.state/meta.json` 的 `status === 'running'`，调用 `closeOpenToolCalls(transcript, 'interrupted', "Tool call interrupted by a restart.")`，turn 以 `interrupted` 结束并写 journal。此时队列已随进程丢失，没有 `giveBack`。
 
 ---
 
@@ -644,12 +650,13 @@ class SessionController {
   state(): SessionState                                         // §9.2
   open(historyOpts?): SessionOpen                               // §9.5
   events(after: number, signal?: AbortSignal): AsyncIterable<WireEvent>  // §9.3（给 SSE handler 用；after 必填）
-  send(text: string, images?: UploadImage[], mode?: 'steer' | 'queue'): void
+  send(text: string, images?: QueuedEntry['images'], mode?: 'steer' | 'queue'): { queued: boolean; queueId?: string }
+  unqueue(queueId: string): SessionState
   interrupt(): void
   approve(callId: string, decision: 'allow' | 'deny', remember?: boolean): void
   undo(): Promise<{ restored: string[]; removed: string[] }>
   changes(): Promise<{ files: FileChange[]; commit: string | null }>
-  destroy(): void                    // 取消运行中的 turn（等它结束），移出 Hub 缓存
+  destroy(): Promise<void>           // 取消运行中的 turn（等它结束），移出 Hub 缓存
 }
 ```
 
@@ -672,6 +679,7 @@ export interface SessionState {
   updatedAt: number
   busy: boolean
   stopping: boolean
+  undoAvailable: boolean
   turn: number                      // 已完成的 turn 数
   phase: 'idle' | 'thinking' | 'running_tool' | 'awaiting_approval' | 'retrying'
   model: ModelRef
@@ -707,7 +715,7 @@ export interface QueuedEntry { queueId: string; text: string; images: { path: st
 |---|---|---|---|
 | `hello` | `resumed: boolean`, `state: SessionState`, `snapshot?: SessionOpen` | 每条 SSE 连接的第一条。信封里的 `seq` 就是 helloSeq（订阅瞬间的控制器位置）；hello 不占编号、不进 ring | 否 |
 | `user` | `text`, `images?: number`, `queued?: boolean`, `queueId?`, `n?: number` | 用户消息送达 transcript（`n` = turn 号；曾入队的带 `queueId`，与之前的入队回显对应）；或入队回显（`queued:true`） | 是（`user`，仅在送达时记一条） |
-| `model_call` | `turn` | 模型请求开始 | 否（journal 里是完成态；回放时由 `model_call` 记录派生 `context`） |
+| `model_call` | `turn` | 模型请求开始 | 否（journal 里是完成态；回放时由 `model_call` 成功记录派生 `context`） |
 | `text` | `delta` | 助手文本增量 | 否（回放时 `assistant` 记录 → 一条 `text`，`delta`=全文，且带 `replay:true`） |
 | `reasoning` | `delta` | 推理增量 | 否（同上，`reasoning` 记录） |
 | `block_end` | — | 当前文本/推理块结束 | 否 |
@@ -792,6 +800,8 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 
 **通用规则**
 
+- 上传只接受非空的 PNG、JPEG、WebP、GIF 的 base64，单张最多 4MB。复用图片时只允许本会话附件目录下相符类型的普通文件。
+- 会话状态目录和服务凭据不对其它会话开放，即使 home 位于工作目录或临时目录中。票据仅授权签发时指定的会话和文件路径。
 - 请求体上限 10MB；`Content-Type: application/json` 才解析 JSON。
 - 非 GET 请求若带 `Origin` 头，必须是本站来源（§12.1）；不带 `Origin` 的本地脚本/curl 凭 token 放行。
 - `:id` 不存在 → 404 `not_found`；路径穿越尝试 → 400 `bad_request`。
@@ -805,7 +815,8 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 2. 从磁盘读 `session.json`，从 `journal.jsonl` 回放 `history`（虚拟 seq 从 1 开始递增；返回最近 1000 条事件）。
 3. 从 `meta.json` 取 `turn`、`usage`、`contextUsed`、`lastError`。
 4. 取（或创建）`SessionController`：若本地已有，直接返回其 `state()` 与 `seq`；若没有且没有别的进程持锁，加载 transcript + journal，建控制器。
-5. 返回 `{session, state, seq, history}`。
+5. 返回 `{session, state, seq, history}`。正在输出的文本和推理按订阅位置补在 history 末尾，避免刷新时丢失尚未写入 journal 的前缀。外部进程持锁时只读打开，不订阅也不写入。
+6. 重启后首次取得写锁时处理 §7.6 的未结束 turn。旧版 M1 无 `usage` 时按历史汇总，无 checkpoint 时在下次发送前建立基线。
 
 ### 9.6 Settings（`config.json` 的可编辑视图）
 
@@ -843,7 +854,7 @@ interface Checkpoint { turn: number; commit: string; at: number }
   2. `git --git-dir=D --work-tree=W commit -q -m "turn N" --allow-empty`
   3. `git rev-parse HEAD` → `commit`
   4. 写 `snapshots.json`（`[{turn, commit, at}]`，只保留本会话的）
-- 失败（没装 git、权限等）：快照禁用，会话继续可用——`state` 里 `undoAvailable:false`，`/changes` 返回空，UI 隐藏撤销按钮。日志里写明原因，不要静默。
+- 失败（没装 git、权限等）：快照禁用，会话继续可用——`state` 里 `undoAvailable:false`，`/changes` 返回空，UI 隐藏撤销按钮。重启后仅可撤销有对应 checkpoint 的最近一轮，不能回退到更早一轮的基线。日志里写明原因，不要静默。
 
 ### 10.3 Undo 与 Changes 语义
 
@@ -851,7 +862,7 @@ interface Checkpoint { turn: number; commit: string; at: number }
 - **Undo**：把工作区恢复到 `base` checkpoint：
   - `restored`：`git checkout <base> -- .` 覆盖/恢复被修改和删除的文件；
   - `removed`：文件存在但不在 `<base>` 且未被 `.gitignore` 忽略的（`git ls-files --others --exclude-standard` 与 `<base>` 的 `git ls-tree -r --name-only` 做差）→ 删除；空目录顺手删。
-  - Undo 后写一条 `changes` 记录（`files: []`，`commit: <base>`），并让 UI 刷新。
+  - 私有索引已暂存新增文件时，使用等价的 `git restore --source=<base> --staged --worktree -- .` 同步索引和工作树。忙碌时拒绝撤销。Undo 后写一条 `changes` 记录（`files: []`，`commit: <base>`），并让 UI 刷新。
 - **分支/rewind 不在 v1**（列出为 M6 可选）。
 
 ---
@@ -887,8 +898,8 @@ interface StreamOptions {
 1. `GET /api/sessions/:id/events?after=<lastSeq>`，请求头 `Accept: text/event-stream` + `Authorization: Bearer <token>`。
 2. 解析器：按 `\n` 缓冲；空行结束一帧；`id:` 行记 id；`data:` 行拼 payload；`:` 开头是注释（心跳）忽略；`data` 跨多行时用 `\n` 连接。必须对半帧/多字节 UTF-8 边界正确（用 `TextDecoder({stream:true})`）。
 3. 断线（fetch reject、流 EOF 且非主动 abort、HTTP 5xx）：`onStatus('reconnecting')`，指数退避 `500ms → 1s → 2s → … 上限 10s`，带上次 `lastSeq` 重连。
-4. 收到 `hello`（`hello.seq` 就是服务器此刻的位置；客户端的 `lastSeq` 立即对齐到它）：
-   - `resumed:true` → 继续应用后续事件，它们都是 `lastSeq` 之后的；
+4. 收到 `hello`（`hello.seq` 就是服务器此刻的位置；补发完成前不能用它覆盖客户端的 `lastSeq`）：
+   - `resumed:true` → 按序应用补发和实时事件，每条应用成功才推进 `lastSeq`，补发中断时从实际进度续传；
    - `resumed:false` → `dispatch({type:'reset', snapshot: hello.snapshot})`，由 `applySnapshot(snapshot)` 重建整个 `UiState`（这是 action 不是 wire 事件），`lastSeq = snapshot.seq`，然后应用后续事件。
    - 服务器不发不带 `snapshot` 的 `resumed:false`，客户端不需要再自己去 `GET` 一次。
 5. HTTP 409 `history_changed` → 同上，回到第 4 步的整页重建。
@@ -1117,13 +1128,17 @@ const fake = scriptedProvider([
 本地验收通过 lint、构建、类型检查和 96 项测试。真实模型仅在临时空目录手动运行一次，返回预期文本，未调用工具。
 离线测试另用 Anthropic SDK 验证了读取文件后第二次请求中的推理签名和工具结果。
 
-### M2 — 会话服务：store / controller / SSE / API（约 2 天）
-- [ ] `store.ts`（会话目录、原子写、journal、锁）、`replay.ts`、`controller.ts`、`sse.ts`、`auth.ts`、`hub.ts`。
-- [ ] §9.4 的接口 1–13 全部实现并有集成测试（真实 HTTP + 临时 home + FakeProvider）。
-- [ ] `after` 重连、`snapshot` 重置、`history_changed`、`hello` 顺序、以 helloSeq 为界的拼接、队列在 turn 结束时的去向，全部有测试。
-- [ ] 打开流程：`GET open` → `events?after=seq` → 收到 `hello`；controller 懒加载；跨进程锁。
-- [ ] 删除会话移入 trash；`deleted` 广播。
-- [ ] **DoD**：集成测试覆盖 §14.2 的 `controller` 与 `server` 两行全部用例；`bun run start` 打印 READY 行并能用 curl 走通全流程。
+### M2 — 会话服务：store / controller / SSE / API（已完成，2026-12-30）
+- [x] `store.ts`（会话目录、原子写、journal、锁）、`replay.ts`、`controller.ts`、`sse.ts`、`auth.ts`、`hub.ts`。
+- [x] §9.4 的接口 1–15 全部实现并有集成测试（真实 HTTP + 临时 home + FakeProvider）。
+- [x] `after` 重连、`snapshot` 重置、`history_changed`、`hello` 顺序、以 helloSeq 为界的拼接、队列在 turn 结束时的去向，全部有测试。
+- [x] 打开流程：`GET open` → `events?after=seq` → 收到 `hello`；controller 懒加载；跨进程锁。
+- [x] 删除会话移入 trash；`deleted` 广播。
+- [x] **DoD**：集成测试覆盖 §14.2 的 `controller` 与 `server` 两行全部用例；`bun run start` 打印 READY 行并能用 curl 走通全流程。
+
+本地通过 lint、生产构建、类型检查和 120 项测试。生产冒烟在临时 home 和工作区用 `bun run start` 启动，
+经 `curl` 和本地 OpenAI 兼容替身验证创建、打开、SSE、审批写文件、回放、diff、撤销、删除和 SIGTERM 退出。
+24 帧 SSE 顺序连续，空闲 15 秒收到心跳。没有调用真实模型。
 
 ### M3 — Web UI：对话可用（约 2–3 天）
 - [ ] `lib/stream.ts`、`lib/reducer.ts`、`lib/api.ts` 完成并有单测。
@@ -1137,8 +1152,8 @@ const fake = scriptedProvider([
 - [ ] `compaction`（阈值、摘要调用、事件 + divider、journal）；测试。
 - [ ] 重试/退避/`retry`/`retry_end`/`turn_end.error`；崩溃恢复（补 tool_result）；测试。
 - [ ] 缓存断点（Anthropic）与提示缓存测试（请求体断言）。
-- [ ] `snapshot.ts`：每 turn checkpoint、`changes`、`undo`、`diff`；接口 11–13；`ChangesPanel` 最小可用；不改用户 `.git` 的断言测试。
-- [ ] tickets（接口 14）+ `file` 接口（15）+ 路径沙箱测试；`/settings` 页 + 接口 16–18。
+- [ ] `ChangesPanel` 最小可用，接入 M2 的快照接口 11–13，回归验证用户 `.git` 不变。
+- [ ] 接入 M2 的票据与文件预览（接口 14–15）；`/settings` 页 + 接口 16–18。
 - [ ] **DoD**：§14.2 `context`/`store`/`snapshot` 行全绿；`file` 越界/HTML 不执行 测试绿。
 
 ### M5 — 交互打磨（约 2 天）

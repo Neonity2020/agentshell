@@ -4,12 +4,13 @@ import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
-import { configSchema, createProvider } from './agent/provider'
+import { createProvider } from './agent/provider'
 import type { Provider } from './agent/types'
 import { createRedactor } from './server/auth'
+import { agentSettings, contextWindowFor } from './server/config'
 import { SessionController } from './server/controller'
 import { SessionStore } from './server/store'
-import { approvalModeSchema, modelRefSchema, type WireEvent } from './shared/protocol'
+import { modelRefSchema, type WireEvent } from './shared/protocol'
 
 const usage = 'Usage: bun run cli -- [-p "task"] [--cwd DIR] [--model provider/id]'
 const flags = z.strictObject({
@@ -35,18 +36,15 @@ async function settings(argv: string[]) {
       .min(1)
       .parse(process.env.AGENTSHELL_HOME ?? join(homedir(), '.agentshell')),
   )
-  const file = Bun.file(join(home, 'config.json'))
-  const config = configSchema.parse((await file.exists()) ? await file.json() : {})
+  const config = agentSettings(home)
   const cwd = await realpath(args.cwd)
   if (!(await stat(cwd)).isDirectory()) throw new Error('Expected a directory')
   const ref = args.model
   const model = ref
     ? modelRefSchema.parse({ provider: ref.slice(0, ref.indexOf('/')), id: ref.slice(ref.indexOf('/') + 1) })
-    : (config.defaultModel ?? { provider: 'anthropic', id: 'claude-sonnet-4-6' })
-  const approvalMode = config.approvalMode ?? approvalModeSchema.parse(process.env.AGENTSHELL_APPROVAL ?? 'ask')
-  const window = config.contextWindow
-  const contextWindow =
-    typeof window === 'number' ? window : (window?.[`${model.provider}/${model.id}`] ?? window?.default ?? 200000)
+    : config.defaultModel
+  const approvalMode = config.approvalMode
+  const contextWindow = contextWindowFor(config, model)
   return { home, cwd, approvalMode, model, contextWindow, providers: config.providers, prompt: args.prompt }
 }
 
@@ -90,6 +88,7 @@ export async function runCli(argv: string[], provider?: Provider): Promise<numbe
     }
   }
   let controller: SessionController | undefined
+  let store: SessionStore | undefined
   function interrupt() {
     if (controller?.busy) {
       controller.interrupt()
@@ -97,7 +96,7 @@ export async function runCli(argv: string[], provider?: Provider): Promise<numbe
     } else rl?.close()
   }
   try {
-    const store = await SessionStore.create(home, { cwd, model, approvalMode }, redact)
+    store = await SessionStore.create(home, { cwd, model, approvalMode }, redact)
     controller = new SessionController(store, {
       provider: provider ?? createProvider({ model, sessionDir: store.dir, providers }),
       contextWindow,
@@ -118,6 +117,7 @@ export async function runCli(argv: string[], provider?: Provider): Promise<numbe
         }
       },
     })
+    await controller.checkpoint()
     // readline consumes piped lines immediately, so attach the iterator before the next await.
     if (terminal || prompt === undefined)
       rl = createInterface({ input: process.stdin, output: process.stderr, terminal })
@@ -153,6 +153,7 @@ export async function runCli(argv: string[], provider?: Provider): Promise<numbe
     )
     return 1
   } finally {
+    store?.release()
     process.off('SIGINT', interrupt)
     rl?.close()
   }

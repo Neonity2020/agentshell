@@ -6,12 +6,18 @@ import pkg from '../../package.json'
 import { type App, createApp } from '../../src/server/app'
 import type { ErrorBody } from '../../src/shared/protocol'
 
-const TOKEN = 'test-token-0123456789abcdef0123456789'
+const TOKEN = crypto.randomUUID()
 const PORT = 45671
 const BEARER = { authorization: `Bearer ${TOKEN}` }
 
 function makeApp(staticDir: string | null = null, bind = true): App {
-  const app = createApp({ token: TOKEN, version: pkg.version, extraOrigins: ['http://localhost:5173'], staticDir })
+  const app = createApp({
+    home: tmp,
+    token: TOKEN,
+    version: pkg.version,
+    extraOrigins: ['http://localhost:5173'],
+    staticDir,
+  })
   if (bind) app.setPort(PORT)
   return app
 }
@@ -114,7 +120,7 @@ describe('host and origin checks', () => {
       { ...BEARER, origin: 'http://localhost:5173' },
       BEARER,
     ]) {
-      const res = await call(app, '/api/sessions', { method: 'POST', body: '{}' }, headers)
+      const res = await call(app, '/api/unknown', { method: 'POST', body: '{}' }, headers)
       expect(res.status).toBe(404)
     }
   })

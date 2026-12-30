@@ -1,11 +1,18 @@
+import type { createAuth } from '../auth'
+import type { Hub } from '../hub'
 import type { Router } from '../router'
+import { registerFileRoutes } from './files'
 import { registerPingRoutes } from './ping'
+import { registerSessionRoutes } from './sessions'
 
 export interface RouteDeps {
   version: string
+  hub: Hub
+  auth: ReturnType<typeof createAuth>
 }
 
-/** Every HTTP route of the server is registered here, and only here. */
 export function registerRoutes(router: Router, deps: RouteDeps): void {
   registerPingRoutes(router, deps)
+  registerSessionRoutes(router, deps)
+  registerFileRoutes(router, deps)
 }

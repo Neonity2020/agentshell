@@ -171,14 +171,15 @@ async function* modelStep(
       await deps.beforeModel?.()
       continue
     }
-    deps.onModelCall?.(usage, 'ok', now() - started)
     addUsage(total, usage)
     transcript.push({ role: 'assistant', parts, at: started })
+    const usedTokens = usage.inputTokens ? usage.inputTokens + usage.outputTokens : estimateTokens(transcript)
+    deps.onModelCall?.(usage, 'ok', now() - started, usedTokens)
     if (attempt) yield { type: 'retry_end', at: now() }
     yield { type: 'block_end', at: now() }
     yield {
       type: 'context',
-      usedTokens: usage.inputTokens ? usage.inputTokens + usage.outputTokens : estimateTokens(transcript),
+      usedTokens,
       windowTokens: deps.contextWindow,
       at: now(),
     }
@@ -280,7 +281,7 @@ async function* runBatch(
         ? value.description
         : undefined
     const req = { name, callId, input: value, description }
-    if (approvalMode === 'ask' && !tool.readOnly) {
+    if (approvalMode === 'ask' && !tool.readOnly && !input.deps.allowedTools?.has(name)) {
       yield { type: 'approval_request', ...req, at: now() }
       signal.throwIfAborted()
       const allowed = await abortable(requestApproval(req), signal)

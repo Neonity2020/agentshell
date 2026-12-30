@@ -2,9 +2,9 @@ import { expect, test } from 'bun:test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { MAX_STEPS } from '../../src/agent/loop'
-import { ProviderError } from '../../src/agent/types'
+import { type ModelStreamEvent, ProviderError } from '../../src/agent/types'
 import { createRedactor } from '../../src/server/auth'
-import { SessionController } from '../../src/server/controller'
+import { RING_MAX, SessionController } from '../../src/server/controller'
 import { SessionStore } from '../../src/server/store'
 import { transcriptSchema, type WireEvent } from '../../src/shared/protocol'
 import { fixture } from '../agent/fixture'
@@ -202,4 +202,115 @@ test('journal filters provider credentials, query tickets and structured auth fi
     if (original === undefined) delete process.env[name]
     else process.env[name] = original
   }
+})
+test('hello never consumes seq and a new turn during replay stays strictly after the captured boundary', async () => {
+  using f = fixture([{ text: 'first' }, { text: 'second' }])
+  const { session, events } = await controller(f)
+  session.send('one')
+  await session.settled
+  const seq = session.seq
+  const stream = session.events(seq - 3)
+  const hello = await stream.next()
+  expect(hello.value).toMatchObject({ type: 'hello', resumed: true, seq })
+  expect(session.seq).toBe(seq)
+  session.send('two')
+  await session.settled
+  const expected = events.slice(seq - 3)
+  for (const event of expected) expect((await stream.next()).value).toEqual(event)
+  await stream.return(undefined)
+  const stop = new AbortController()
+  const current = session.events(session.seq, stop.signal)
+  expect((await current.next()).value).toMatchObject({ type: 'hello', seq: session.seq, resumed: true })
+  const pending = current.next()
+  stop.abort()
+  expect((await pending).done).toBe(true)
+  expect(events.some((e) => e.type === 'hello')).toBe(false)
+})
+
+test('overflow, future cursor and exact ring boundary choose the right source without losing partial text', async () => {
+  using f = fixture([
+    {
+      events: [
+        ...Array.from({ length: RING_MAX + 5 }, () => ({ type: 'text_delta', text: 'a' }) satisfies ModelStreamEvent),
+        { type: 'done', stopReason: 'end_turn' },
+      ],
+    },
+  ])
+  const { session } = await controller(f)
+  session.send('one')
+  await session.settled
+  const boundary = session.seq - RING_MAX
+  expect(boundary).toBeGreaterThan(0)
+  for (const after of [boundary - 1, session.seq + 1]) {
+    const stream = session.events(after)
+    const hello = (await stream.next()).value
+    expect(hello).toMatchObject({ type: 'hello', resumed: false, seq: session.seq, snapshot: { seq: session.seq } })
+    if (hello && hello.type === 'hello')
+      expect(hello.snapshot?.history.find((e) => e.type === 'text')).toMatchObject({ delta: 'a'.repeat(RING_MAX + 5) })
+    await stream.return(undefined)
+  }
+  const stream = session.events(boundary)
+  expect((await stream.next()).value).toMatchObject({ type: 'hello', resumed: true, seq: session.seq })
+  expect((await stream.next()).value).toMatchObject({ type: 'text', seq: boundary + 1 })
+  await stream.return(undefined)
+})
+
+test('history replays all durable live facts with local sequence numbers and no provider metadata', async () => {
+  using f = fixture([
+    {
+      text: 'before',
+      reasoning: 'think',
+      providerData: { fake: { signature: 'opaque' } },
+      toolCalls,
+      usage: { inputTokens: 5, outputTokens: 3 },
+    },
+    { text: 'after' },
+  ])
+  const { session, events } = await controller(f)
+  session.send('run')
+  await session.settled
+  const { history, seq } = session.open()
+  const facts = events.filter((e) => !['title', 'queue_changed', 'block_end', 'model_call'].includes(e.type))
+  const payload = ({ seq, at, ...event }: WireEvent) => {
+    expect(at).toBeGreaterThan(0)
+    expect(seq).toBeGreaterThan(0)
+    if (event.type === 'text' || event.type === 'reasoning') return { ...event, replay: true }
+    return event
+  }
+  expect(history.map(payload)).toEqual(facts.map(payload))
+  expect(history.map((e) => e.seq)).toEqual(history.map((_, i) => i + 1))
+  expect(seq).toBeGreaterThan(history.length)
+  expect(JSON.stringify(history)).not.toContain('opaque')
+})
+
+test('unqueue from an idle failed turn persists its sequence before reopen', async () => {
+  using f = fixture([{ error: new Error('failed') }])
+  const { session, store } = await controller(f)
+  session.send('go')
+  const { queueId } = session.send('cancel me', [], 'queue')
+  await session.settled
+  expect(session.state()).toMatchObject({ busy: false, phase: 'idle', lastError: 'failed', followups: [{ queueId }] })
+  if (!queueId) throw new Error('Missing queue ID.')
+  expect(session.unqueue(queueId).followups).toHaveLength(0)
+  expect(store.state.seq).toBe(session.seq)
+  expect(store.state.status).toBe('error')
+})
+test('a failed journal write still ends the stream turn and discards the uncommitted step before retry', async () => {
+  using f = fixture([{ text: 'cannot save' }, { text: 'saved' }])
+  const { session, store, events } = await controller(f)
+  const append = store.append.bind(store)
+  store.append = (turn, at, kind, fields) => {
+    if (kind === 'assistant') throw new Error('write unavailable')
+    append(turn, at, kind, fields)
+  }
+  session.send('first')
+  expect(await session.settled).toBe('error')
+  expect(events.at(-1)).toMatchObject({ type: 'turn_end', status: 'error' })
+  expect(session.state()).toMatchObject({ phase: 'idle', busy: false })
+  expect(session.open().history.some((event) => event.type === 'text')).toBe(false)
+  store.append = append
+  session.send('try again')
+  expect(await session.settled).toBe('done')
+  expect(f.provider.requests[1]?.messages.some((message) => message.role === 'assistant')).toBe(false)
+  expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1))
 })

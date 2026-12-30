@@ -115,6 +115,7 @@ export interface RunTurnInput {
     sleep?: (ms: number, signal: AbortSignal) => Promise<void>
     persist?: () => Promise<void>
     beforeModel?: () => Promise<void>
-    onModelCall?: (usage: Usage, status: 'ok' | 'error' | 'aborted', latencyMs: number) => void
+    allowedTools?: ReadonlySet<string>
+    onModelCall?: (usage: Usage, status: 'ok' | 'error' | 'aborted', latencyMs: number, usedTokens?: number) => void
   }
 }

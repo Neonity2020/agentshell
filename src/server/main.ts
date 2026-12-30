@@ -11,7 +11,7 @@ await mkdir(config.home, { recursive: true, mode: 0o700 })
 const app = createApp(config)
 let server: ReturnType<typeof Bun.serve>
 try {
-  server = Bun.serve({ hostname: config.host, port: config.port, fetch: app.fetch })
+  server = Bun.serve({ hostname: config.host, port: config.port, idleTimeout: 60, fetch: app.fetch })
 } catch (err) {
   // A taken port is the common case (another instance, a stale daemon): say so instead of a stack trace.
   console.error(`[agentshell] could not listen on ${config.host}:${config.port}:`, err)
@@ -42,10 +42,11 @@ console.log(formatReady({ origin, token: config.token, port, pid: process.pid, v
 console.error(`[agentshell] listening on ${origin} (pid ${process.pid}, home ${config.home})`)
 
 let closing = false
-function shutdown(): void {
+async function shutdown() {
   if (closing) return
   closing = true
-  server.stop()
+  void server.stop(true)
+  await app.close()
   process.exit(0)
 }
 process.on('SIGINT', shutdown)
