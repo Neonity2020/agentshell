@@ -1,9 +1,10 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.1 · 状态：M0 已完成，M1 起待实施
+> 版本：v1.2 · 状态：M0 已完成，M1 起待实施
 > 本文档是新项目的唯一事实来源。人和 coding agent 都以它为准：类型、接口、事件名、文件布局、验收标准都在这里定义。实现与本文冲突时，先改本文再改代码。
 >
-> **v1.1（2026-12-30）**：按评审 A1 把进程模型改为 **Vite SPA + `Bun.serve` 自管监听**（不再使用 TanStack Start）。随之更新：§3、§4.1–4.3、§11.1、§12.1、§16 M0、§17。其余评审项（A2–A6、B 系列）尚未落入本文。
+> **v1.2（2026-12-30）**：落入评审 A2–A6——transcript 的 `providerData` 透传（§6.3、§7.1、§7.6）；`tool_call`/`tool_result` 配对不变式与中断补结果（§5、§6.3、§7.2、§7.3、§7.6）；压缩切点规则（§7.4）；SSE `hello`/`seq` 续传改为"以 helloSeq 为界拼接"（§9.1、§9.3、§9.4、§11.2）；steer 在 turn 结束时的去向与 `QueuedEntry`（§5、§7.2、§7.3、§9.1、§9.2、§11.3）。
+> **v1.1（2026-12-30）**：按评审 A1 把进程模型改为 **Vite SPA + `Bun.serve` 自管监听**（不再使用 TanStack Start）。随之更新：§3、§4.1–4.3、§11.1、§12.1、§16 M0、§17。评审的 B 系列尚未落入本文。
 
 ---
 
@@ -59,7 +60,7 @@
 | 数据请求缓存 | TanStack Query | 仅用于会话列表 / 设置等非流式数据；对话流不走 Query |
 | 模型接入 | `ai` (Vercel AI SDK) ^7 作为 **provider 适配层** | 只在 `src/agent/provider/` 里出现；引擎与 UI 不 import `ai` |
 | 校验 | zod ^4 | 所有外部边界（HTTP body、工具入参、设置）都用 zod；工具 schema 用 `z.toJSONSchema()` 发给模型 |
-| 样式 | CSS 变量 + 原生 CSS（Tailwind v4 可选） | 色板/间距必须定义为 CSS 变量，支持 `[data-theme="dark"|"light"]` |
+| 样式 | CSS 变量 + 原生 CSS（Tailwind v4 可选） | 色板/间距必须定义为 CSS 变量，支持 `[data-theme="dark"\|"light"]` |
 | Markdown | `react-markdown` + `remark-gfm` + 代码高亮（`shiki`，按需加载） | 禁止 `dangerouslySetInnerHTML` 渲染模型输出 |
 | 测试 | `bun:test` + 真浏览器 E2E（Playwright，M5 起） | 单测绝不调用真实模型 API |
 | Lint / Format | `biome`（lint + format） | 行宽 120；`tsc --noEmit` 必须 0 错 |
@@ -217,8 +218,10 @@ agentshell/
 | **Wire event / Event** | 服务器经 SSE 推给 UI 的事件（带 `seq`），见 §9.3 |
 | **State** | 会话当前状态快照（busy、队列、用量、待审批……），见 §9.2 |
 | **Checkpoint** | 每个 turn 开始时对工作目录做的 git 快照（§10） |
-| **Steer** | 模型正忙时发的消息，在下一个模型 step 前插入 transcript |
+| **Steer** | 模型正忙时发的消息，在下一个模型 step 前插入 transcript；turn 结束时仍未送达的 steer 按结束状态处理（§7.3） |
 | **Follow-up（queue）** | 模型正忙时发的消息，等当前 turn 结束后作为新 turn 发出 |
+| **配对不变式** | transcript 中每个 `tool_call` 都有同 `callId` 的 `tool_result`，任何时刻落盘的 transcript 都满足它（§6.3） |
+| **helloSeq** | SSE 订阅瞬间的控制器 `seq`；补发段与实时段以它为界首尾相接（§9.3） |
 | **Approval** | 工具执行前的用户放行（`approvalMode: 'ask'` 时） |
 
 ---
@@ -283,17 +286,22 @@ export interface Message {
   parts: Part[]
   at?: number                                  // epoch ms
 }
+/** provider 私有的不透明数据：以 provider 命名空间为键（anthropic / openai / google），与 AI SDK 的 providerOptions 同构。 */
+export type ProviderData = Record<string, Record<string, unknown>>
 export type Part =
   | { type: 'text'; text: string }
-  | { type: 'reasoning'; text: string }                       // 只用于展示，不回灌；发送时按 provider 规则处理
-  | { type: 'image'; path: string; mediaType: string }        // path 相对会话目录（attachments/…）
-  | { type: 'tool_call'; callId: string; name: string; input: unknown }
-  | { type: 'tool_result'; callId: string; name: string; output: string; isError: boolean }
+  | { type: 'reasoning'; text: string; providerData?: ProviderData }   // text 给人看；providerData 原样回传给模型
+  | { type: 'image'; path: string; mediaType: string }                  // path 相对会话目录（attachments/…）
+  | { type: 'tool_call'; callId: string; name: string; input: unknown; providerData?: ProviderData }
+  | { type: 'tool_result'; callId: string; name: string; output: string; isError: boolean
+      status?: ToolResultStatus; providerData?: ProviderData }           // ToolResultStatus 见 §7.1
 ```
 
 规则：
 
 - 一条 `assistant` 消息 = 该次模型调用的全部 `reasoning` + `text` + `tool_call` parts；`tool_result` 放在紧随其后的 `user` 消息里（Anthropic 风格），provider 适配器负责转成各家格式（OpenAI 变成 `role:"tool"` 消息）。
+- **配对不变式**：每个 `tool_call` part，在紧随其后的 `user` 消息里恰有一个同 `callId` 的 `tool_result`，顺序与 `tool_call` 一致；**任何时刻落盘的 transcript 都满足它**。没有真正执行的工具调用也必须有结果（`isError: true`，`status` 说明原因）：用户拒绝 `denied`、用户中断 `interrupted`、参数无效 `invalid_input`、步数上限 `step_limit`、崩溃后恢复 `interrupted`。引擎用一个函数 `closeOpenToolCalls(transcript, status, reason)` 完成这件事；中断、步数上限、崩溃恢复三条路径都走它（§7.2、§7.3、§7.6），并有测试断言"任何出口落盘的 transcript 无悬空 tool_call"。
+- **`providerData` 是引擎看不透的东西**：thinking 签名（Anthropic）、encrypted reasoning（OpenAI Responses）、thought signature（Gemini，挂在 tool_call 上）都靠它回传，缺了模型会拒绝请求（Anthropic 的规则：*"The final assistant turn of the request has to start with a thinking block"*）。引擎只做两件事——**原样保存、原样交给 provider**——绝不解释、过滤或改写；适配器把它原样放进 AI SDK 的 `providerOptions`（AI SDK 只读本 provider 的命名空间，切换模型后旧命名空间自然被忽略）。`providerData` 只存在于 `transcript.json`：不进 journal、不上 wire，UI 不需要它。
 - `transcript.json` 是**模型记忆的完整快照**。每次模型调用前后都要落盘（调用前写"干净"版本，失败时能回滚到 `.state/` 里上一份良好的副本）。
 - 模型调用前，若 transcript 在磁盘上被外部改动过（比对 mtime/hash），以磁盘为准重新加载（保留该能力；v1 不做模型自编辑 transcript 的专门 UI）。
 
@@ -303,12 +311,12 @@ export type Part =
 
 | kind | 字段 | 说明 |
 |---|---|---|
-| `user` | `text`, `images?: string[]`, `queued?: boolean` | 用户消息（`queued:true` 表示当时进了队列，后来才真正送达） |
+| `user` | `text`, `images?: string[]`, `queued?: boolean`, `queueId?` | 用户消息**送达** transcript 时记录一次（`queued:true` 表示它此前进过队列；`queueId` 便于与实时事件对应） |
 | `assistant` | `text` | 一次模型调用的完整文本输出（可为空串） |
-| `reasoning` | `text` | 推理摘要（若有） |
+| `reasoning` | `text` | 推理摘要（若有）；`providerData` 不进 journal |
 | `model_call` | `model`, `inputTokens`, `outputTokens`, `cachedTokens?`, `cacheWriteTokens?`, `costUsd?`, `latencyMs`, `status`（`ok` \| `error` \| `aborted`） | 每次模型调用一条 |
 | `tool_call` | `callId`, `tool`, `args` | 工具调用被接受（参数校验通过、审批通过后） |
-| `tool_result` | `callId`, `tool`, `output`, `isError`, `exitCode?`, `durationMs`, `truncated?`, `outputPath?` | `output` 是模型看到的那份（已截断） |
+| `tool_result` | `callId`, `tool`, `output`, `isError`, `status`（`ok` \| `error` \| `denied` \| `interrupted` \| `invalid_input` \| `step_limit`）, `exitCode?`, `durationMs`, `truncated?`, `outputPath?` | `output` 是模型看到的那份（已截断）；合成结果（denied / interrupted / …）也记，`durationMs` 为 0 |
 | `approval` | `callId`, `tool`, `decision`（`allow` \| `deny`）, `remember?` | |
 | `changes` | `commit`, `files: FileChange[]` | turn 结束时相对 checkpoint 的改动摘要 |
 | `compaction` | `beforeTokens`, `afterTokens` | 上下文压缩发生 |
@@ -352,6 +360,7 @@ export interface ToolDef<I = unknown> {
 export interface ToolResult {
   output: string                             // 给模型看的文本（已截断）
   isError?: boolean
+  status?: ToolResultStatus                  // 缺省由 isError 推出（error / ok）；合成结果必填
   exitCode?: number
   durationMs?: number
   outputPath?: string                        // 完整输出文件（相对会话目录）
@@ -376,10 +385,14 @@ export interface ModelRequest {
   cacheHints?: { system?: boolean; tools?: boolean; messagesAt?: number[] }
 }
 
+/** 一个 tool_call 的结局。ok/error 来自真正的执行；其余是引擎合成的结果（§6.3 配对不变式）。 */
+export type ToolResultStatus = 'ok' | 'error' | 'denied' | 'interrupted' | 'invalid_input' | 'step_limit'
+
 export type ModelStreamEvent =
   | { type: 'text_delta'; text: string }
   | { type: 'reasoning_delta'; text: string }
-  | { type: 'tool_call'; callId: string; name: string; input: unknown }   // 参数拼接完成后一次性发出
+  | { type: 'reasoning_end'; providerData?: ProviderData }              // 一段推理结束；签名等元数据随此事件交出
+  | { type: 'tool_call'; callId: string; name: string; input: unknown; providerData?: ProviderData }   // 参数拼接完成后一次性发出
   | { type: 'usage'; usage: Usage }
   | { type: 'done'; stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' }
 
@@ -394,7 +407,7 @@ export class ProviderError extends Error {
 }
 ```
 
-`src/agent/provider/ai-sdk.ts` 用 `ai@7` 的 `streamText({ model, system, messages, tools, abortSignal })` 消费 `fullStream`，逐项映射成 `ModelStreamEvent`；工具入参由 `ai` 的 schema 校验失败时按「工具参数无效」返回给模型而不是抛错。provider 配置来自 `$AGENTSHELL_HOME/config.json`：
+`src/agent/provider/ai-sdk.ts` 用 `ai@7` 的 `streamText({ model, system, messages, tools, abortSignal })` 消费 `fullStream`，逐项映射成 `ModelStreamEvent`；工具入参由 `ai` 的 schema 校验失败时按「工具参数无效」返回给模型而不是抛错。消息转换的方向同样只有一条：适配器把 `Message[]` 转成 AI SDK 的 `ModelMessage[]`，`reasoning` / `tool_call` / `tool_result` part 上的 `providerData` **原样**放进对应的 `providerOptions`（不解释、不过滤）；`fullStream` 里完整推理块的 `providerMetadata` 映射为 `reasoning_end`，工具调用的映射为 `tool_call.providerData`。provider 配置来自 `$AGENTSHELL_HOME/config.json`：
 
 ```jsonc
 // config.json
@@ -427,7 +440,7 @@ interface RunTurnInput {
   tools: ToolDef[]
   approvalMode: 'ask' | 'auto'
   signal: AbortSignal
-  takeSteers: () => string[]             // 取走待插入的 steer 消息（可为空）
+  takeSteers: () => QueuedEntry[]           // 取走待插入的 steer（§9.2；带图片引用；可为空）
   requestApproval: (req) => Promise<boolean>
   deps: { contextWindow: number; outputDir: string; maxSteps: number; now: () => number }
 }
@@ -438,45 +451,62 @@ interface RunTurnInput {
 ```
 1. 追加用户消息到 transcript；yield {type:'user', text, images}
 2. for step in 1..MAX_STEPS (默认 50):
-   a. for text of takeSteers(): 追加用户消息；yield {type:'user', text, queued:false, at}
+   a. for m of takeSteers(): 追加用户消息（text + images）；
+        yield {type:'user', text: m.text, images: m.images.length, queued:false, queueId: m.queueId, at: m.at}
    b. if estimatedTokens(transcript) > COMPACT_THRESHOLD * contextWindow:
-        summary = compact(older messages)     // §7.4；本身是一次模型调用
-        yield {type:'compaction', beforeTokens, afterTokens}
+        cut = compactionCut(transcript, turnStart)   // §7.4：只在合法切点切；返回 null 则本次不压缩
+        if cut !== null: transcript = [summaryUser(compact(transcript[:cut])), ...transcript[cut:]]
+                        yield {type:'compaction', beforeTokens, afterTokens}
    c. yield {type:'model_call', turn}
-      stream = provider.stream({ system, messages, tools, signal, cacheHints })
+      stream = provider.stream({ system, messages: transcript, tools, signal, cacheHints })
       for ev of stream:
-        - text_delta → yield {type:'text', delta}
+        - text_delta      → yield {type:'text', delta}
         - reasoning_delta → yield {type:'reasoning', delta}
-        - tool_call → 收集（暂不 yield，等本轮流结束统一发）
-        - usage → 记录
-        - done → 记录 stopReason
-      （流中途 signal.abort → 把已收到的部分作为 assistant 落盘，yield interrupt，跳 8）
-      （ProviderError: retryable && attempt < 3 → yield {type:'retry'}，退避后重试本次调用；否则 yield error，跳 8）
-   d. 把本轮 assistant 消息（text + reasoning + tool_calls）追加到 transcript；yield {type:'text', ...}`完成`、`{type:'block_end'}`
+        - reasoning_end   → 把 providerData 记到当前这段 reasoning part 上
+        - tool_call       → 收集（暂不 yield，等本轮流结束统一发）
+        - usage           → 记录
+        - done            → 记录 stopReason
+      （流中途 signal.abort → 把已收到的部分作为 assistant 消息落盘；转到 END）
+      （ProviderError 且 retryable && attempt < retryMax → yield {type:'retry'}，退避后重试本次调用；
+        不可重试或重试用尽 → yield error；转到 END）
+   d. 把本轮 assistant 消息（text + reasoning + tool_calls，连同 providerData）追加到 transcript；
+      yield {type:'block_end'}
    e. yield {type:'context', usedTokens, windowTokens}
-   f. if no tool calls: 正常结束 → 跳 9
-   g. 对 tool calls 分组执行：
+   f. if no tool calls: 正常结束 → 转到 END
+   g. if step === MAX_STEPS: 本步的工具调用一律不执行，每个补一条
+        tool_result(isError, status:'step_limit', "Step limit reached (MAX_STEPS); this tool was not run.")
+        → 转到 END（status = max_steps）
+   h. 对 tool calls 分组执行：
         - readOnly 工具：并发（上限 4），结果按原顺序追加
         - 非 readOnly：串行
       每个调用：
-        i.   schema 校验失败 → tool_result(isError, "Invalid input: …")，yield tool_end；不执行
+        i.   schema 校验失败 → tool_result(isError, status:'invalid_input', "Invalid input: …")，
+             yield tool_end；不执行
         ii.  approvalMode === 'ask' && !tool.readOnly → yield {type:'approval_request'}；
              await requestApproval()（可被 abort）；yield {type:'approval_result'}；
-             deny → tool_result(isError, "Error: the user denied this action.") → 追加
+             deny → tool_result(isError, status:'denied', "Error: the user denied this action.")
         iii. yield {type:'tool_start', callId, name, input, description?}
-        iv.  执行：成功 → yield tool_end(ok)；抛错 → 转成 tool_result(isError)
-        v.   追加 tool_result 消息
-3. 达到 MAX_STEPS → yield turn_end {status:'max_steps'}
-4. turn_end {status: 'done'|'error'|'interrupted'|'max_steps', summary?, usage}
+        iv.  执行：成功 → tool_result(status:'ok')；抛错 → tool_result(isError, status:'error')
+        v.   追加 tool_result part（与 tool_call 同序）；yield {type:'tool_end', …, status}
+      （ii 或 iv 期间 signal.abort → 该调用补 tool_result(isError, status:'interrupted')；转到 END）
+END（唯一出口，所有路径都经过）:
+      closeOpenToolCalls(transcript, status, reason)   // §6.3 配对不变式：任何未出结果的 tool_call 都补上
+      yield turn_end {status: 'done'|'error'|'interrupted'|'max_steps', summary?, error?, usage}
+      // giveBack 由 Controller 在转发这条事件时按 §7.3 填上；loop 本身不碰队列
 ```
 
 **并行执行规则**：同一批 tool calls 里，连续的 `readOnly` 调用可并发，遇到非 readOnly 则成为批次边界；任何情况下 transcript 里的 `tool_result` 顺序必须与 `tool_call` 顺序一致。
 
 ### 7.3 中断（interrupt）
 
-- `Controller.interrupt()` → `agent.abortController.abort()`。
-- 正在流式输出的模型调用：保留已输出的部分，`stopReason` 标 `aborted`，本轮不执行未开始的工具调用；已开始的 bash 工具被 `SIGKILL` 整个进程组。
-- 未执行的 steer / follow-up 消息不丢：turn 以 `status:'interrupted'` 结束时，把 `followups` 放在 `turn_end.giveBack` 里让 UI 放回输入框，并用 `returned` 事件确认。
+- `Controller.interrupt()` → `agent.abortController.abort()`，并置 `state.stopping = true`（经 `queue_changed` 推给 UI）。
+- 正在流式输出的模型调用：保留已输出的部分作为 assistant 消息落盘（含已完整到达的 tool_call 及其 `providerData`），`stopReason` 标 `aborted`；已开始的 bash 工具被 `SIGKILL` 整个进程组。
+- 任何未出结果的 tool_call——未开始的、等待审批的、正在执行的——都由 `closeOpenToolCalls(transcript, 'interrupted', …)` 补上 `tool_result(isError)`，否则下一个 turn 的请求是非法的（§6.3 配对不变式）。对应的 `tool_end` 事件带 `status:'interrupted'`，UI 标为「已中断」而不是「失败」。
+- **队列的去向由 turn 的结束状态决定**（对每种状态都有定义，不只是中断）：
+  - `interrupted`：队列里**全部**消息（steer 与 follow-up，按到达顺序）退回输入框——两个队列清空，`turn_end.giveBack` 带上它们，并逐条发 `returned` 事件。用户打断是为了改主意，不替他自动发出任何东西。
+  - `done` / `max_steps`：剩余的 steer 转为 follow-up（与原 follow-up 合并，按到达顺序），随后按 §9.1「轮询派发」立刻作为新 turn 发出。
+  - `error`：剩余的 steer 同样转为 follow-up，但**不自动派发**——它们留在队列里可见、可撤回，等用户再次发送消息或点「重试」时一并处理（自动重发很可能再撞同一个错误）。
+- `giveBack` 由 Controller 在转发 loop 的 `turn_end` 时填上；loop 本身不碰队列。
 - 中断后会话立即可接受新消息（下一个 turn）。
 
 ### 7.4 上下文管理（`context.ts`）
@@ -485,9 +515,17 @@ interface RunTurnInput {
 |---|---|
 | **token 估算** | `estimateTokens(messages) = Σ ceil(chars/4) + 每张图 1500`；以 provider 返回的 usage 为准，在每次 `model_call` 后用真实值刷新 `state.context.usedTokens` |
 | **工具输出截断** | 模型看到的上限 **30,000 字符**：保留头 20,000 + 尾 9,500 + 一行 `[… N chars truncated; full output: outputs/<callId>.txt …]`；原文完整写入 `outputs/<callId>.txt` |
-| **压缩 compaction** | 在模型 step 开始时，若 `usedTokens > 0.7 × contextWindow`：保留最近 4 条消息（且至少保留当前 turn 的 user 消息），把更早的消息交给同一个 provider 的便宜模型（配置 `compactionModel`，缺省 = 当前模型）生成 ≤ 2000 字摘要，替换为一条 `user` 消息：`[Summary of earlier conversation]\n…`。写 journal `compaction`，yield `compaction` 事件。压缩失败（模型报错）→ 不压缩，继续（并在 `state` 里标记）。 |
+| **压缩 compaction** | 在模型 step 开始时，若 `usedTokens > 0.7 × contextWindow`：按下面的切点规则选 `cut`，把 `transcript[:cut]` 交给同一个 provider 的便宜模型（配置 `compactionModel`，缺省 = 当前模型）生成 ≤ 2000 字摘要，替换为一条 `user` 消息 `[Summary of earlier conversation]\n…`；transcript 变为 `[summary, ...transcript[cut:]]` 并整体改写落盘（v1 不可撤销；完整历史仍在 journal 里供 UI 回放）。写 journal `compaction`，yield `compaction` 事件。摘要调用失败（模型报错）→ 不压缩，继续（并在 `state` 里标记）。 |
 | **提示缓存** | `cacheHints`：Anthropic 适配器在 tools 末尾、system 末尾、最后一条消息加 `cache_control: {type:'ephemeral'}`。系统提示里**禁止**出现时间戳 / 随机数（保持前缀稳定）；环境块（含日期）放在第一条 user 消息里。 |
 | **预算** | 可选 `maxCostUsd`（会话级设置，缺省无）：超出后在下一个 step 前停止，`turn_end.status = 'budget'`… v1 仅记录与警告，不强制停。 |
+
+**压缩切点规则**（`compactionCut(transcript, turnStart): number | null`，纯函数，必须单测；`turnStart` 是当前 turn 首条 user 消息的下标）
+
+1. 保留最近 `KEEP = 4` 条消息：`cut ≤ transcript.length − KEEP`，且 `cut ≥ 1`（至少摘要一条才有意义）。
+2. 切点只能落在 **step 边界**：`transcript[cut]` 必须是一条 **assistant 消息**，或一条**不含 `tool_result` 的 user 消息**。这样被摘要掉的部分以完整的「assistant(tool_calls) → user(tool_results)」配对结束，保留下来的部分以一条能独立开头的消息开始——配对不变式（§6.3）在两侧都成立。摘要本身是 user 消息，其后紧跟 assistant 消息或 user 文本消息都合法（连续两条 user 消息 Anthropic 会合并）。
+3. 取满足 1、2 的**最大** `cut`——丢得最少。没有合法切点（transcript 太短，或候选范围内只有同一 step 的配对）→ 返回 `null`，本次不压缩；若下一次模型调用因此上下文超限，按 §7.6 以 `error` 结束。
+4. 保留段**原样不动**，包括每条消息的 `providerData`；被摘要段连同其 `providerData` 一起丢弃。最后一条 assistant 消息永远在保留段内——它的 reasoning 与 tool_call 结果必须完整回传（§6.3）。
+5. 若当前 turn 的首条 user 消息（下标 `turnStart`）落在被摘要段里（`cut > turnStart`），摘要消息必须在摘要正文之后**原文**附上它：`Current request (verbatim):\n…`——模型的任务不能只剩一段转述。
 
 ### 7.5 系统提示与首条消息（`prompt.ts`）
 
@@ -527,7 +565,8 @@ git: {branch or "not a git repository"}
 - 退避：`delay = min(30_000, 1000 * 2^attempt) + jitter(0..500ms)`；尊重 `Retry-After`；最多 3 次（`retryMax`）。
 - 事件：开始重试前 `{type:'retry', attempt, delayMs, reason}`；恢复后发 `{type:'retry_end'}`。
 - 不可重试（401/403/400 上下文超限）或重试用尽：`turn_end {status:'error', error: string}`，并且 `state.phase='idle'`、`busy=false`，用户消息可重新发送（原文保留在输入框或由 UI 提供「重试」）。`error` 的 message 必须是人类可读的一句话，原始 body 写 `journal` 的 `error` 记录。
-- 进程崩溃恢复：启动时若 `.state/meta.json` 的 `status === 'running'`，把 transcript 里缺结果的 tool_call 补一条 `tool_result(isError, "Tool call interrupted by a restart.")`，turn 以 `interrupted` 结束并写 journal。
+- **reasoning 元数据被拒**（HTTP 400 且错误文本提到 reasoning / thinking / signature / encrypted）：把 transcript 中全部 `reasoning` part 的 `providerData` 丢弃（文本保留给 UI），journal 记一条 `error`，重试本次调用一次；仍失败 → 按 `error` 结束。这是切换模型后旧 provider 的元数据不被接受时的退路，正常情况不会走到。
+- 进程崩溃恢复：启动时若 `.state/meta.json` 的 `status === 'running'`，调用 `closeOpenToolCalls(transcript, 'interrupted', "Tool call interrupted by a restart.")`，turn 以 `interrupted` 结束并写 journal。此时队列已随进程丢失，没有 `giveBack`。
 
 ---
 
@@ -573,7 +612,7 @@ class SessionController {
 
   state(): SessionState                                         // §9.2
   open(historyOpts?): SessionOpen                               // §9.5
-  events(after?: number, signal?: AbortSignal): AsyncIterable<WireEvent>  // §9.3（给 SSE handler 用）
+  events(after: number, signal?: AbortSignal): AsyncIterable<WireEvent>  // §9.3（给 SSE handler 用；after 必填）
   send(text: string, images?: UploadImage[], mode?: 'steer' | 'queue'): void
   interrupt(): void
   approve(callId: string, decision: 'allow' | 'deny', remember?: boolean): void
@@ -584,10 +623,10 @@ class SessionController {
 ```
 
 - **单写锁**：会话目录由创建它的进程独占，靠 `.state/server.lock`（内容 `{pid, startedAt}`；pid 死掉则视为陈旧锁接管）。拿不到锁 → `409 session_busy`（只读打开仍允许）。
-- **seq 与缓冲**：`emit(event)` 做：加 `seq` 和 `at`（epoch ms）→ push 进 `ring`（容量 `RING_MAX = 2000` 条）→ 通知所有订阅者 queue。seq 在 turn 结束时写回 `.state/meta.json`，进程重启后从 `meta.seq` 继续（重启前的事件无法重放增量，见 §9.3）。
-- **订阅原语**（`events(after)`）：在锁内一次性完成「登记订阅者 + 读 `seq` + 读 ring/journal 补差」，保证不漏、不重（见 §9.3 的顺序不变式）。
+- **seq 与缓冲**：`emit(event)` 在控制器锁内一次完成四件事：加 `seq`（严格递增）和 `at`（epoch ms）→ 若是「事实型」事件则写 journal → push 进 `ring`（容量 `RING_MAX = 2000` 条）→ 通知所有订阅者。journal、ring、订阅者看到的是同一个单调序列。`seq` 写回 `.state/meta.json` 的时机：turn 结束时写一次；turn 之外的 `emit` 立即写。进程重启后从 `meta.seq` 继续（重启前的事件无法重放增量，见 §9.3）。`hello` **不是** emit 出来的事件：不占编号、不进 ring、不写 journal。
+- **订阅原语**（`events(after)`）：在同一个锁内完成「登记订阅者 → 读 `seq`（helloSeq）→ 读 ring 快照，或 `open()` 快照」，锁外先发 `hello`，再按 §9.3 的拼接规则发补发事件与实时事件。
 - **发送**：`send` 在 `busy` 时看 `mode`：`steer` 进 `queued`（下一个 step 前 `takeSteers()` 取走，随后发 `user{queued:false}` 带原 `queueId`）；`queue` 进 `followups`（等 turn 结束）。两者都立即发 `queue_changed{state}`。空闲时直接开新 turn（忽略 mode）。关于 `text` 为空但带图片的合法情况要支持。
-- **轮询派发**：一个 turn 结束后，如果 `followups` 非空，立刻作为新 turn 发出（`setImmediate`）。
+- **轮询派发**：一个 turn 结束后，先按 §7.3 处理队列——`interrupted` → `giveBack`；`done` / `max_steps` → 剩余 steer 转为 follow-up，若 `followups` 非空立刻作为新 turn 发出（`setImmediate`）；`error` → 转为 follow-up 但不派发。
 - **事件落 journal**：Controller 的 `emit` 只对 `LoopEvent` 的「事实型」事件写 journal，见 §9.3 事件表的「是否进 journal」列（`text` 增量不写 journal，只在 `assistant` 记录里写最终全文）。
 
 ### 9.2 状态快照 `SessionState`
@@ -621,6 +660,8 @@ export interface SessionState {
 }
 export interface QueuedMessage { queueId: string; text: string; images?: number; at: number }
 export interface ApprovalRequest { callId: string; name: string; input: unknown; description?: string; at: number }
+/** 控制器内部的队列项，保留图片引用；SessionState 里的 QueuedMessage 是它的投影（images 只报数量）。 */
+export interface QueuedEntry { queueId: string; text: string; images: { path: string; mediaType: string }[]; at: number }
 ```
 
 `state()` 必须在 O(1) 内存读取内完成（不要每次扫盘）。
@@ -633,15 +674,15 @@ export interface ApprovalRequest { callId: string; name: string; input: unknown;
 
 | type | 额外字段 | 何时 | 是否进 journal（回放） |
 |---|---|---|---|
-| `hello` | `resumed: boolean`, `state: SessionState`, `snapshot?: SessionOpen`, `seq` | 每条 SSE 连接的第一条 | 否 |
-| `user` | `text`, `images?: number`, `queued?: boolean`, `queueId?`, `n?: number` | 用户消息送达 transcript（`n` = turn 号）；或入队回显（`queued:true`） | 是（`user`） |
+| `hello` | `resumed: boolean`, `state: SessionState`, `snapshot?: SessionOpen` | 每条 SSE 连接的第一条。信封里的 `seq` 就是 helloSeq（订阅瞬间的控制器位置）；hello 不占编号、不进 ring | 否 |
+| `user` | `text`, `images?: number`, `queued?: boolean`, `queueId?`, `n?: number` | 用户消息送达 transcript（`n` = turn 号；曾入队的带 `queueId`，与之前的入队回显对应）；或入队回显（`queued:true`） | 是（`user`，仅在送达时记一条） |
 | `model_call` | `turn` | 模型请求开始 | 否（journal 里是完成态；回放时由 `model_call` 记录派生 `context`） |
 | `text` | `delta` | 助手文本增量 | 否（回放时 `assistant` 记录 → 一条 `text`，`delta`=全文，且带 `replay:true`） |
 | `reasoning` | `delta` | 推理增量 | 否（同上，`reasoning` 记录） |
 | `block_end` | — | 当前文本/推理块结束 | 否 |
 | `tool_start` | `callId`, `name`, `input`, `description?`, `editsContext?` | 工具开始执行（审批通过之后） | 是（`tool_call`） |
 | `tool_output` | `callId`, `delta` | 运行中命令的实时输出 | 否 |
-| `tool_end` | `callId`, `name`, `output`, `isError`, `exitCode?`, `durationMs?`, `outputPath?`, `status?` | 工具结束 | 是（`tool_result`） |
+| `tool_end` | `callId`, `name`, `output`, `isError`, `status: ToolResultStatus`, `exitCode?`, `durationMs?`, `outputPath?` | 工具结束（合成结果——denied / interrupted / invalid_input / step_limit——也发） | 是（`tool_result`） |
 | `approval_request` | `callId`, `name`, `input`, `description?` | 需要用户放行 | 否 |
 | `approval_result` | `callId`, `decision` | 放行结果 | 是（`approval`） |
 | `retry` | `attempt`, `delayMs`, `reason` | 将重试模型调用 | 否 |
@@ -655,7 +696,7 @@ export interface ApprovalRequest { callId: string; name: string; input: unknown;
 | `title` | `title` | 会话标题变化 | 派生 |
 | `state` | `state: SessionState` | 设置/模型变更后的整状态推送 | 否 |
 | `error` | `message`, `code?` | 非致命错误通知 | 是（`error`） |
-| `turn_end` | `status: 'done' \| 'error' \| 'interrupted' \| 'max_steps'`, `summary?`, `error?`, `usage`, `durationMs`, `commands`, `failures`, `giveBack?: string[]` | turn 结束（`giveBack` 仅 `interrupted` 时） | 是（`turn_end`） |
+| `turn_end` | `status: 'done' \| 'error' \| 'interrupted' \| 'max_steps'`, `summary?`, `error?`, `usage`, `durationMs`, `commands`, `failures`, `giveBack?: QueuedEntry[]` | turn 结束（`giveBack` 仅 `interrupted` 时：退回输入框的 steer 与 follow-up，按到达顺序） | 是（`turn_end`） |
 | `deleted` | — | 会话被删除 | 否 |
 
 （`turn_end` 的 `commands` / `failures` 由控制器统计：本 turn 的 `tool_end` 数量与 `isError` 数量。）
@@ -665,11 +706,12 @@ export interface ApprovalRequest { callId: string; name: string; input: unknown;
 1. 实时事件：`seq` 严格递增，进程重启后从 `meta.seq` 继续；`ring` 只保存**本进程**发出的事件。
 2. 历史回放：`open().history` 里的事件由 journal 记录映射而来，`seq` 是**虚拟序号**（从 1 起、在 history 内部严格递增），只用于 React key / 去重，**不参与** `after` 续传。
 3. `SessionOpen.seq` 是控制器当前的实时位置。UI 应用完 `history` 后把 `lastSeq` 设为 `SessionOpen.seq`，并以 `after=lastSeq` 订阅实时流；此后 `lastSeq` 随每个实时事件的 `seq` 前进。
-4. `events(after)` 的行为：
-   - `after === undefined` → 发 `hello{resumed:false, state}`，然后只推实时事件（新打开的页面已经通过 `open()` 拿到了历史）。
-   - `after` 被 ring 覆盖（`ring` 非空且 `after >= ring[0].seq - 1`）→ `hello{resumed:true, state}` + `ring` 中所有 `seq > after` 的事件（按序）+ 实时。
-   - 其他情况（`after` 早于 ring、或进程刚重启 ring 为空、或 `after > controller.seq`）→ `hello{resumed:false, state, snapshot: open()}`，由 UI 整页重建。若此时 `open()` 也无法给出一致快照（会话被并发删除/修改）→ `409 history_changed`。
-5. 去重：`hello` 先于任何补发事件；补发阶段丢弃任何 `seq <= hello.seq` 的事件（它们已含在 `hello.state` 或 `snapshot` 里）。
+4. `events(after)` 的行为。登记订阅者、读取 `seq`（记为 **helloSeq**）、读取补发来源，三步在同一个锁内完成；锁外先发 `hello`，再按下面的规则拼接：
+   - **ring 覆盖**（`ring` 非空且 `after ≥ ring[0].seq − 1`）→ `hello{resumed:true, state}`，然后 ring 中 `after < seq ≤ helloSeq` 的事件（按序），然后 `seq > helloSeq` 的实时事件。
+   - **其他一切**——`after > helloSeq`（客户端比服务器新：服务器重启后 seq 回退，或会话被替换）、gap 早于 ring、或 ring 为空——→ `hello{resumed:false, state, snapshot: open()}`，然后 `seq > helloSeq` 的实时事件。UI 用 snapshot 整页重建。
+   - `snapshot.seq` 与 `helloSeq` 在同一个锁内读取，二者相等。`open()` 无法给出一致快照（会话正被并发删除/替换）→ `409 history_changed`。
+   - 没有 `after === undefined` 的路径：`after` 必填（§9.4）。不带它订阅天然有竞态——`open()` 与订阅之间发出的事件会丢。
+5. **拼接，而不是去重**：补发段的每个 seq 都 `≤ helloSeq`；实时段的每个 seq 都 `> helloSeq`（它们在锁释放后才分配）。两段以 `helloSeq` 为界首尾相接，不重不漏。任何基于 `seq <= helloSeq` 的过滤都是错的——那会把补发段整个滤掉。`resumed:false` 时同理：UI 先 `applySnapshot(snapshot)`，再应用随后的实时事件，不需要去重。
 
 **SSE 帧格式**（`sse.ts`）：
 
@@ -683,9 +725,9 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 - 每 15s 无事件时发送 `: ping\n\n`。
 - 响应头：`content-type: text/event-stream; charset=utf-8`、`cache-control: no-store`、`connection: close`、`x-accel-buffering: no`。
 - 客户端断开（`request.signal` abort）时在 `finally` 里注销订阅者。
-- 支持 `?after=<seq>` **或** `Last-Event-ID` 头（两者都提供以 query 为准）。
+- `after` 必填（query `?after=<seq>`）；缺失或不是整数 → 400 `bad_request`。不支持 `Last-Event-ID`：客户端用 fetch 自己发请求，用不上它。
 
-**顺序不变式**：SSE handler 必须先登记订阅者并捕获 `helloSeq`（在控制器锁内），再做任何补差读取；补差与实时之间以 `seq <= helloSeq` 去重。
+**顺序不变式**：`hello` 先于同一连接的任何其他事件。登记订阅者、读取 `helloSeq`、读取补发来源（ring 快照或 `open()` 快照）必须在同一个控制器锁内完成，而 `emit` 也在同一把锁内：晚于登记的 emit 都进了订阅者 queue 且 `seq > helloSeq`；早于读 seq 的 emit 都已在补发来源里且 `seq ≤ helloSeq`。
 
 ### 9.4 HTTP API
 
@@ -699,8 +741,8 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 | 2 | GET | `/api/sessions?limit=50&archived=0` | — | `{sessions: SessionSummary[]}` | 按 `updatedAt` 降序；`busy` 实时 |
 | 3 | POST | `/api/sessions` | `{cwd?: string, model?: ModelRef, title?: string}` | `201 {session: SessionSummary}` | 缺省 cwd 用服务启动目录；创建目录、写 session.json、建首个快照 |
 | 4 | GET | `/api/sessions/:id?history=recent` | — | `SessionOpen` | §9.5 |
-| 5 | GET | `/api/sessions/:id/events?after=` | — | `text/event-stream` | §9.3 |
-| 6 | POST | `/api/sessions/:id/messages` | `{text: string, images?: {mediaType,dataBase64}[], mode?: 'steer'\|'queue'}` | `202 {ok:true, queued: boolean, queueId?: string}` | 空闲时直接开 turn；`text` 与 `images` 至少一个非空 |
+| 5 | GET | `/api/sessions/:id/events?after=<seq>` | — | `text/event-stream` | §9.3；`after` 必填，缺失 → 400 |
+| 6 | POST | `/api/sessions/:id/messages` | `{text: string, images?: ImageInput[], mode?: 'steer'\|'queue'}` | `202 {ok:true, queued: boolean, queueId?: string}` | 空闲时直接开 turn；`text` 与 `images` 至少一个非空。`ImageInput = {mediaType, dataBase64}`（新上传）或 `{path, mediaType}`（引用本会话 `attachments/` 下已有文件：`giveBack` 回填后再发的场景） |
 | 7 | POST | `/api/sessions/:id/interrupt` | `{}` | `202 {ok:true}` | 幂等 |
 | 8 | POST | `/api/sessions/:id/approvals/:callId` | `{decision: 'allow'\|'deny', remember?: boolean}` | `200 {ok:true}` | 未知 callId → 404；`remember:true` 表示本会话此后自动放行同名工具 |
 | 9 | POST | `/api/sessions/:id/queue/:queueId/remove` | `{}` | `200 {state}` | 撤回排队消息（等同 UI 的 unqueue） |
@@ -802,7 +844,7 @@ TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`sr
 ```ts
 interface StreamOptions {
   sessionId: string
-  after?: number
+  after: number                       // 必填：客户端已应用到的位置（§9.3）
   onEvent(ev: WireEvent): void
   onStatus(s: 'connecting' | 'live' | 'reconnecting' | 'closed'): void
   signal: AbortSignal
@@ -814,10 +856,10 @@ interface StreamOptions {
 1. `GET /api/sessions/:id/events?after=<lastSeq>`，请求头 `Accept: text/event-stream` + `Authorization: Bearer <token>`。
 2. 解析器：按 `\n` 缓冲；空行结束一帧；`id:` 行记 id；`data:` 行拼 payload；`:` 开头是注释（心跳）忽略；`data` 跨多行时用 `\n` 连接。必须对半帧/多字节 UTF-8 边界正确（用 `TextDecoder({stream:true})`）。
 3. 断线（fetch reject、流 EOF 且非主动 abort、HTTP 5xx）：`onStatus('reconnecting')`，指数退避 `500ms → 1s → 2s → … 上限 10s`，带上次 `lastSeq` 重连。
-4. 收到 `hello`：
-   - `resumed:true` → 继续应用后续事件；
-   - `resumed:false` 且带 `snapshot` → `dispatch({type:'reset', snapshot})`，由 `applySnapshot(snapshot)` 重建整个 `UiState`（这是 action 不是 wire 事件）；
-   - `resumed:false` 且不带 snapshot 且不是第一次连接 → 重新 `GET /api/sessions/:id?history=recent` 再重连。
+4. 收到 `hello`（`hello.seq` 就是服务器此刻的位置；客户端的 `lastSeq` 立即对齐到它）：
+   - `resumed:true` → 继续应用后续事件，它们都是 `lastSeq` 之后的；
+   - `resumed:false` → `dispatch({type:'reset', snapshot: hello.snapshot})`，由 `applySnapshot(snapshot)` 重建整个 `UiState`（这是 action 不是 wire 事件），`lastSeq = snapshot.seq`，然后应用后续事件。
+   - 服务器不发不带 `snapshot` 的 `resumed:false`，客户端不需要再自己去 `GET` 一次。
 5. HTTP 409 `history_changed` → 同上，回到第 4 步的整页重建。
 6. 页面 `visibilitychange` 回到前台且 `lastSeq < state.seq`（别的标签页在操作）→ 直接按上述重连拿快照。
 7. 打开顺序（与 Freehand 一致）：先 `GET /api/sessions/:id?history=recent` → `applyEvent` 回放 `history`（`replaying=true`）→ 建 `EventSource` 等价的 fetch 流（`after = snapshot.seq`）→ 关键：**等 `hello` 到了再允许发送**（`sessionReady` promise），避免"服务器还不知道这个页面在看"的窗口期。
@@ -847,7 +889,7 @@ export type TimelineItem =
 
 export interface ToolItem {
   callId: string; name: string; title: string; input: unknown
-  status: 'running' | 'ok' | 'error' | 'awaiting_approval' | 'denied'
+  status: 'running' | 'ok' | 'error' | 'interrupted' | 'awaiting_approval' | 'denied'
   output: string; exitCode?: number; durationMs?: number
 }
 
@@ -858,10 +900,10 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 **折叠规则（核心的不变量）**
 
 - 连续的 `tool_start`…`tool_end` 归入同一个 `tools` item（`live:true` 时展开）；遇到 `user` / `text`（新助手文本）/ `turn_end` 就封口（`live:false`，默认折叠）。
-- `tool_end` 更新对应 `ToolItem.status`（`isError → 'error'`），把输出塞进 `output`。
+- `tool_end.status` 直接映射到 `ToolItem.status`：`invalid_input` 与 `step_limit` 显示为 `error`（output 里已有原因文字），`denied`、`interrupted` 各自显示；`isError → 'error'` 只是兜底。
 - `assistant` item 在第一个 `text` delta 时创建，`turn_end` 时 `streaming:false`；`reasoning` delta 存在该 item 的 `reasoning` 里（默认折叠一行）。
 - `approval_request` 同时设 `state.approval` 和在 `tools` 里把对应 item 标 `awaiting_approval`；`approval_result {decision:'allow'}` → `running`；`deny` → `denied` + output 写 `"Denied by user"`。
-- `turn_end.giveBack` 存在时，调用方把文本放回输入框（reducer 之外的一个 `onGiveBack` 副作用）。
+- 排队消息：`user{queued:true}` 以 `queued:true` 的 `user` item 进 timeline（在输入框上方的队列条里显示）；带同一 `queueId` 的 `user{queued:false}` 到达时把它改成已送达（**不是新增一条**）。`unqueued` 移除对应 item；`returned` 与 `turn_end.giveBack`（`QueuedEntry[]`，仅 `interrupted`）移除对应 item，并由调用方把消息按顺序放回输入框（reducer 之外的一个 `onGiveBack` 副作用，图片以 `attachments/` 引用回填，再发时走 §9.4 #6 的 `{path, mediaType}`）。
 - `hello.state` / `queue_changed.state` / `unqueued.state` / `state` 事件：直接替换 `state`。
 - `title` → 更新 `state.title`。
 
@@ -898,7 +940,7 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 | `ToolGroup` | `<details>`：摘要 `Ran N commands · M failed`（live 时 `Running…` + 最后一条的 `title`）；展开后是 `ToolCard` 列表；turn 结束后默认收起，用户手动展开的状态要记住（组件本地 state） |
 | `ToolCard` | 标题 = `title`（`bash` 的 `description`；其他工具 = `read path` 等一行摘要）；运行中显示耗时计时；失败显示 exit code；输出等宽字体、可折叠（超过 20 行默认收起）、`tool_output` 实时追加 |
 | `ApprovalBar` | `state.approval` 非空时出现在输入框上方：工具名 + `title` + 参数摘要（命令全文/路径/oldText→newText 摘要）+ Allow / Deny + "Always allow this tool in this session" 勾选 |
-| `Composer` | 自适应高度 textarea（最多 12 行）；`Enter` 发送（忙时 = steer）；`Mod+Enter` 排队（忙时 = follow-up，空闲 = 发送）；`Shift+Enter` 换行；忙时发送按钮变 Stop（`interrupt`）；显示 `queued` / `followups` 为输入框上方的小条（× 撤回 → `queue/:id/remove`）；`giveBack` 的文本追加回输入框；I/O 图片粘贴/拖拽（M5） |
+| `Composer` | 自适应高度 textarea（最多 12 行）；`Enter` 发送（忙时 = steer）；`Mod+Enter` 排队（忙时 = follow-up，空闲 = 发送）；`Shift+Enter` 换行；忙时发送按钮变 Stop（`interrupt`）；显示 `queued` / `followups` 为输入框上方的小条（× 撤回 → `queue/:id/remove`）；`giveBack` 的消息（文本与图片引用）追加回输入框；I/O 图片粘贴/拖拽（M5） |
 | `ActivityLine` | 输入框上方一行：`state.phase`（Thinking / Running a command / Waiting for approval / Retrying in 3s / Stopping…）+ 当前工具 `title` + 已耗时；`state.retry` 时显示倒计时 |
 | `ContextMeter` | `usedTokens / windowTokens` 进度条 + 百分比；`compaction` 事件触发时短暂高亮提示（`120K → 18K`） |
 | `ConnectionBanner` | `reconnecting` 时顶部一条「Connection interrupted — reconnecting…」；恢复后消失 |
@@ -967,18 +1009,18 @@ const fake = scriptedProvider([
 ]);
 ```
 
-- 支持多次 `stream()` 调用、延迟（可 `await` 一个外部 promise 以测试中断/steer 时序）、抛 `ProviderError({retryable:true})`。
+- 支持多次 `stream()` 调用、延迟（可 `await` 一个外部 promise 以测试中断/steer 时序）、抛 `ProviderError({retryable:true})`；能发出带 `providerData` 的 `reasoning_end` 与 `tool_call`，并记录每次收到的 `messages`，用于断言 `providerData` 原样透传。
 - 所有测试都不得访问网络；`fetch` 在测试里被替换（或 provider 只走 fake）。
 
 ### 14.2 必须的测试
 
 | 范围 | 用例 |
 |---|---|
-| `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；`maxSteps`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；abort 在流中 / 工具中 → `interrupted` + `giveBack`；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入、`queue` 等 turn 结束 |
+| `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；`maxSteps`：最后一步的 tool_call 不执行、补 `step_limit` 结果。**队列去向**：turn 以 `done`/`max_steps` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
 | `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |
-| `context` | 截断边界；`estimateTokens`；压缩触发阈值、保留最近消息、`compaction` 记录；缓存断点位置（Anthropic 适配器） |
+| `context` | 截断边界；`estimateTokens`；压缩触发阈值、`compaction` 记录；缓存断点位置（Anthropic 适配器）。**切点**：`compactionCut` 只返回 step 边界（assistant 消息，或不含 tool_result 的 user 消息）、保留最近 4 条、取最大合法切点、无切点返回 `null`；当前 turn 首条 user 消息被摘要时摘要里原文附上；压缩后的 transcript 仍满足配对不变式、保留段的 `providerData` 原样 |
 | `store/replay` | journal 追加/截断尾行容错；`journalToEvents` 与实时事件同构（同一 turn 实时收集 vs 回放，`deepEqual`）；`open()` 形状；原子写；锁 |
-| `controller` | seq 严格递增；ring 覆盖内 `after` 补发、不重不漏；ring 外 → `snapshot`；`hello` 先于补发事件；订阅先于补读（并发注入测试）；`send` idle/steer/queue；`interrupt` 幂等；`approve` 未知 callId 404；`unqueued`/`returned` |
+| `controller` | seq 严格递增；`hello` 不占 seq、不进 ring；ring 覆盖内 `after` 补发不重不漏，与实时段以 helloSeq 首尾相接；ring 外 / `after > helloSeq` → `snapshot`，且 `snapshot.seq === hello.seq`；登记订阅者与读取补发来源在同一锁内（并发注入测试）；`send` idle/steer/queue；turn 结束时队列的三种去向（`interrupted` → `giveBack` 并清空；`done` → 派发；`error` → 留队）；`interrupt` 幂等；`approve` 未知 callId 404；`unqueued`/`returned` |
 | `server`（集成） | 起真实 HTTP（端口 0，临时 `AGENTSHELL_HOME`，FakeProvider）：`ping` 免鉴权；无 token → 401；错误 Host → 403；错误 Origin → 403；POST 建会话 → GET open → SSE → POST message → 收到 `hello`/`user`/`model_call`/`text`/`turn_end`；断线带 `after` 重连不丢；`history_changed` 409 路径；`file` 越界 403；ticket 过期被拒；DELETE → `deleted` 事件；`changes`/`undo` 对临时 git 仓库 |
 | `snapshot` | 首次 checkpoint；每 turn checkpoint；无变化不产生新 commit；undo 恢复修改/删除/新增；不改用户仓库（断言用户 `.git` HEAD 不变） |
 | `lib/reducer` | 见 §11.3 |
@@ -1033,7 +1075,7 @@ const fake = scriptedProvider([
 
 ### M1 — 引擎 + 工具 + CLI（约 2 天）
 - [ ] `src/shared/protocol.ts`、`src/agent/types.ts` 按 §6/§7 定义完整。
-- [ ] `runTurn` 按 §7.2 实现，通过 `FakeProvider` 的全部 `loop` 测试（含 steer/queue/abort/retry/审批）。
+- [ ] `runTurn` 按 §7.2 实现，通过 `FakeProvider` 的全部 `loop` 测试（含 steer/queue/abort/retry/审批、配对不变式、`providerData` 透传）；`compactionCut` 通过 `context` 的切点测试。
 - [ ] 六个工具按 §8 实现并通过 `tools` 测试；截断 + `outputs/` 落盘。
 - [ ] 系统提示 + context 块（§7.5）；`prompt.test.ts` 快照测试。
 - [ ] `bun run cli -- -p "…" --cwd /tmp/x` 用真实模型手动冒烟通过（不进 CI）；FakeProvider 版 CLI 测试进 CI。
@@ -1042,7 +1084,7 @@ const fake = scriptedProvider([
 ### M2 — 会话服务：store / controller / SSE / API（约 2 天）
 - [ ] `store.ts`（会话目录、原子写、journal、锁）、`replay.ts`、`controller.ts`、`sse.ts`、`auth.ts`、`hub.ts`。
 - [ ] §9.4 的接口 1–13 全部实现并有集成测试（真实 HTTP + 临时 home + FakeProvider）。
-- [ ] `after` 重连、`snapshot` 重置、`history_changed`、`hello` 顺序、去重，全部有测试。
+- [ ] `after` 重连、`snapshot` 重置、`history_changed`、`hello` 顺序、以 helloSeq 为界的拼接、队列在 turn 结束时的去向，全部有测试。
 - [ ] 打开流程：`GET open` → `events?after=seq` → 收到 `hello`；controller 懒加载；跨进程锁。
 - [ ] 删除会话移入 trash；`deleted` 广播。
 - [ ] **DoD**：集成测试覆盖 §14.2 的 `controller` 与 `server` 两行全部用例；`bun run start` 打印 READY 行并能用 curl 走通全流程。
