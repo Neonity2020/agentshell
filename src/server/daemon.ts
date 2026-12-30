@@ -1,0 +1,96 @@
+import { join } from 'node:path'
+import { z } from 'zod'
+import { pingSchema } from '../shared/protocol'
+import type { ServerConfig } from './config'
+import { readPrivateJson } from './fs'
+import { ApiError } from './http'
+import { formatReady, loopbackHost, parseReady, serverIdentity, serverOrigin, serverToken } from './ready'
+import { acquireLock, releaseLock } from './store'
+
+const serverFile = serverIdentity.extend({
+  host: loopbackHost.default('127.0.0.1'),
+  token: serverToken,
+  startedAt: z.int().nonnegative(),
+})
+
+async function existingServer({ home, version }: ServerConfig) {
+  try {
+    const info = serverFile.parse(readPrivateJson(join(home, 'server.json')))
+    if (info.version !== version) return
+    process.kill(info.pid, 0)
+    const origin = serverOrigin(info.host, info.port)
+    // A recycled PID alone does not identify a server. Never send credentials to a stale port.
+    const ping = await fetch(`${origin}/api/ping`, { redirect: 'error', signal: AbortSignal.timeout(1500) })
+    if (ping.ok && pingSchema.parse(await ping.json()).version === version) return formatReady({ ...info, origin })
+  } catch {
+    // A missing, stale or unusable record is replaced only after a successful bind.
+    return
+  }
+}
+
+async function spawnServer() {
+  const ready = Promise.withResolvers<string | null>()
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, 'main.ts'), ...process.argv.slice(2)], {
+    detached: true,
+    stdio: ['ignore', 'ignore', 'ignore'],
+    ipc(line: unknown) {
+      ready.resolve(typeof line === 'string' && parseReady(line)?.pid === child.pid ? line : null)
+    },
+    onExit: () => ready.resolve(null),
+  })
+  const timeout = setTimeout(() => ready.resolve(null), 15_000)
+  const line = await ready.promise
+  clearTimeout(timeout)
+  if (!line) {
+    child.kill()
+    await child.exited
+    throw new Error('Background server did not become ready.')
+  }
+  child.disconnect()
+  child.unref()
+  return line
+}
+
+export async function launchBackground(config: ServerConfig) {
+  const path = join(config.home, 'startup.lock')
+  const deadline = Date.now() + 20_000
+  for (;;) {
+    let lock: string
+    try {
+      lock = acquireLock(path)
+    } catch (error) {
+      if (!(error instanceof ApiError && error.code === 'session_busy') || Date.now() >= deadline) throw error
+      await Bun.sleep(50)
+      continue
+    }
+    try {
+      return (await existingServer(config)) ?? (await spawnServer())
+    } finally {
+      releaseLock(path, lock)
+    }
+  }
+}
+
+export const IDLE_MS = 30 * 60_000
+
+export function watchIdle(active: () => boolean, shutdown: () => void, timeout = IDLE_MS) {
+  let since: number | undefined = performance.now()
+  const timer = setInterval(
+    () => {
+      if (active()) {
+        since = undefined
+        return
+      }
+      const now = performance.now()
+      since ??= now
+      if (now - since >= timeout) {
+        clearInterval(timer)
+        shutdown()
+      }
+    },
+    Math.min(1000, timeout),
+  )
+  return () => {
+    since = performance.now()
+  }
+}

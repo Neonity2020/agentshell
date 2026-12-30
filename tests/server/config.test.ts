@@ -8,7 +8,9 @@ describe('loadConfig', () => {
     const config = loadConfig({ AGENTSHELL_HOME: '/tmp/agentshell-home' }, [])
     expect(config.host).toBe('127.0.0.1')
     expect(config.port).toBe(0)
-    expect(config.token).toMatch(/^[0-9a-f]{64}$/)
+    expect(config.background).toBe(false)
+    expect(loadConfig({}, ['--background', '--port', '0']).background).toBe(true)
+    expect(/^[0-9a-f]{64}$/.test(config.token)).toBe(true)
     expect(config.version).toBe(pkg.version)
     expect(config.staticDir).toBe(`${PROJECT_ROOT}/dist`)
     expect(config.extraOrigins).toEqual([])
@@ -31,7 +33,8 @@ describe('loadConfig', () => {
 
   test('a token from the environment must not be trivially guessable', () => {
     expect(() => loadConfig({ AGENTSHELL_TOKEN: 'short' }, [])).toThrow(ConfigError)
-    expect(loadConfig({ AGENTSHELL_TOKEN: '0123456789abcdef0123456789' }, []).token).toBe('0123456789abcdef0123456789')
+    const token = crypto.randomUUID()
+    expect(loadConfig({ AGENTSHELL_TOKEN: token }, []).token === token).toBe(true)
   })
 
   test('the web root can be replaced or turned off; extra origins are a comma-separated list', () => {
@@ -45,46 +48,41 @@ describe('loadConfig', () => {
 })
 
 describe('READY line', () => {
+  const token = crypto.randomUUID()
+  const info = { origin: 'http://127.0.0.1:53123', token, port: 53123, pid: 1234, version: pkg.version }
   test('is one line of JSON after a fixed prefix, with the token in the URL once', () => {
-    const line = formatReady({
-      origin: 'http://127.0.0.1:53123',
-      token: 'abc',
-      port: 53123,
-      pid: 1234,
-      version: '0.1.0',
-    })
-    expect(line).toBe(
-      'AGENTSHELL_READY {"url":"http://127.0.0.1:53123/?token=abc","port":53123,"pid":1234,"version":"0.1.0"}',
-    )
+    const line = formatReady(info)
+    const expected = { url: `${info.origin}/?token=${token}`, port: 53123, pid: 1234, version: pkg.version }
+    expect(line === `AGENTSHELL_READY ${JSON.stringify(expected)}`).toBe(true)
     expect(line.includes('\n')).toBe(false)
   })
 
   test('brackets an IPv6 loopback host', () => {
-    const line = formatReady({ origin: 'http://[::1]:53123', token: 'abc', port: 53123, pid: 1, version: '0.1.0' })
-    expect(JSON.parse(line.slice('AGENTSHELL_READY '.length)).url).toBe('http://[::1]:53123/?token=abc')
+    const line = formatReady({ ...info, origin: 'http://[::1]:53123' })
+    expect(parseReady(line)?.url === `http://[::1]:53123/?token=${token}`).toBe(true)
   })
 
   test('round-trips through parseReady, with the token reachable from the URL', () => {
-    const line = formatReady({
-      origin: 'http://127.0.0.1:53123',
-      token: 'abc',
-      port: 53123,
-      pid: 1234,
-      version: '0.1.0',
-    })
-    const ready = parseReady(line)
-    expect(ready).toEqual({
-      url: 'http://127.0.0.1:53123/?token=abc',
-      port: 53123,
-      pid: 1234,
-      version: '0.1.0',
-    })
-    expect(new URL(ready?.url ?? '').searchParams.get('token')).toBe('abc')
+    const ready = parseReady(formatReady(info))
+    if (!ready) throw new Error('Invalid READY line.')
+    const { url, ...metadata } = ready
+    expect(metadata).toEqual({ port: 53123, pid: 1234, version: pkg.version })
+    expect(new URL(url).searchParams.get('token') === token).toBe(true)
   })
 
   test('is told apart from any other line a launcher may read', () => {
     expect(parseReady('[agentshell] listening on http://127.0.0.1:53123')).toBeNull()
     expect(parseReady('AGENTSHELL_READY not json')).toBeNull()
+    expect(parseReady('AGENTSHELL_READY {}')).toBeNull()
+    expect(parseReady(formatReady({ ...info, token: 'short' }))).toBeNull()
     expect(parseReady('')).toBeNull()
+  })
+
+  test('launchers reject a remote origin or inconsistent port and preserve escaped token characters', () => {
+    const token = `${crypto.randomUUID()}+&=%`
+    const line = formatReady({ origin: 'http://127.0.0.1:53123', token, port: 53123, pid: 1, version: pkg.version })
+    expect(new URL(parseReady(line)?.url ?? '').searchParams.get('token') === token).toBe(true)
+    expect(parseReady(line.replace('127.0.0.1', 'example.org')) === null).toBe(true)
+    expect(parseReady(line.replace(':53123/', ':53124/')) === null).toBe(true)
   })
 })

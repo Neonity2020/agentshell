@@ -61,7 +61,7 @@ function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, 'utf8'))
 }
 
-function acquire(path: string) {
+export function acquireLock(path: string) {
   const lock = JSON.stringify({ pid: process.pid, startedAt: Date.now() })
   const create = () => writeFileSync(path, lock, { mode: 0o600, flag: 'wx' })
   try {
@@ -92,6 +92,10 @@ function acquire(path: string) {
     }
   }
   return lock
+}
+
+export function releaseLock(path: string, lock: string) {
+  if (existsSync(path) && readFileSync(path, 'utf8') === lock) unlinkSync(path)
 }
 
 export function sessionDir(home: string, id: string) {
@@ -192,7 +196,7 @@ export class SessionStore {
       lastContextTokens: 0,
       totalCostUsd: 0,
     })
-    store.lock = acquire(store.lockPath)
+    store.lock = acquireLock(store.lockPath)
     try {
       store.saveState(store.state)
       return store
@@ -207,7 +211,7 @@ export class SessionStore {
     const { meta, state } = readMetadata(dir, id)
     if (!existsSync(join(dir, 'journal.jsonl'))) throw changed()
     const store = new SessionStore(home, dir, meta, redact, state)
-    if (!readOnly) store.lock = acquire(store.lockPath)
+    if (!readOnly) store.lock = acquireLock(store.lockPath)
     try {
       if (!readOnly) {
         // The previous writer may have completed a turn between lookup and acquisition.
@@ -301,8 +305,7 @@ export class SessionStore {
   }
 
   release() {
-    if (this.lock && existsSync(this.lockPath) && readFileSync(this.lockPath, 'utf8') === this.lock)
-      unlinkSync(this.lockPath)
+    if (this.lock) releaseLock(this.lockPath, this.lock)
     this.lock = undefined
   }
 

@@ -5,13 +5,12 @@ import { isAbsolute, join, resolve } from 'node:path'
 import pkg from '../../package.json'
 import { type AgentConfig, configSchema } from '../agent/provider'
 import { approvalModeSchema, type ModelRef } from '../shared/protocol'
+import { loopbackHost, serverToken } from './ready'
 
 export const PROJECT_ROOT = resolve(import.meta.dir, '..', '..')
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost'])
-const MIN_TOKEN_CHARS = 16
-
 export interface ServerConfig {
+  background: boolean
   /** $AGENTSHELL_HOME: every file the server writes lives under it. */
   home: string
   host: string
@@ -65,15 +64,16 @@ export function loadConfig(
 ): ServerConfig {
   const host = env.AGENTSHELL_HOST ?? '127.0.0.1'
   // Refusing to start is the point: the token model is only safe on an address no other machine can reach.
-  if (!LOOPBACK_HOSTS.has(host)) {
+  if (!loopbackHost.safeParse(host).success) {
     throw new ConfigError(`AGENTSHELL_HOST must be a loopback address (127.0.0.1, ::1 or localhost); got ${host}`)
   }
   const given = env.AGENTSHELL_TOKEN
-  if (given !== undefined && given.length < MIN_TOKEN_CHARS) {
-    throw new ConfigError(`AGENTSHELL_TOKEN must have at least ${MIN_TOKEN_CHARS} characters`)
+  if (given !== undefined && !serverToken.safeParse(given).success) {
+    throw new ConfigError('AGENTSHELL_TOKEN must have at least 16 characters')
   }
   const staticSetting = env.AGENTSHELL_STATIC_DIR ?? join(PROJECT_ROOT, 'dist')
   return {
+    background: argv.includes('--background'),
     home: env.AGENTSHELL_HOME ?? join(homedir(), '.agentshell'),
     host,
     port: parsePort(argv) ?? parseEnvPort(env.AGENTSHELL_PORT),

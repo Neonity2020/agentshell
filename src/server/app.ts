@@ -60,7 +60,7 @@ export function createApp(opts: AppOptions) {
     }
   }
 
-  return { fetch, setPort: auth.setPort, close: () => hub.close() }
+  return { fetch, setPort: auth.setPort, busy: () => hub.busy, close: () => hub.close() }
 }
 
 export type App = ReturnType<typeof createApp>

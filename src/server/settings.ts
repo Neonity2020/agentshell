@@ -1,4 +1,3 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { configSchema, createProvider, credentials } from '../agent/provider'
@@ -6,19 +5,12 @@ import type { Provider } from '../agent/types'
 import { type ModelInfo, type ModelRef, type Settings, type SettingsUpdate, settingsSchema } from '../shared/protocol'
 import { createRedactorWithValues } from './auth'
 import { agentSettings, ConfigError, contextWindowFor, readAgentConfig } from './config'
-import { writeFileAtomic } from './fs'
+import { readPrivateJson, writeFileAtomic } from './fs'
 import type { SessionStore } from './store'
 
 function readAuth(home: string): Record<string, string> {
   try {
-    const fd = openSync(join(home, 'auth.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    try {
-      const file = fstatSync(fd)
-      if (!file.isFile() || (file.mode & 0o7777) !== 0o600) throw new Error()
-      return z.record(z.string(), z.string().trim().min(1)).parse(JSON.parse(readFileSync(fd, 'utf8')))
-    } finally {
-      closeSync(fd)
-    }
+    return z.record(z.string(), z.string().trim().min(1)).parse(readPrivateJson(join(home, 'auth.json')))
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return {}
     throw new ConfigError('Expected a valid auth.json file with permissions 0600.')

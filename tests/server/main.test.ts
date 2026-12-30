@@ -1,17 +1,12 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pkg from '../../package.json'
 import { PROJECT_ROOT } from '../../src/server/config'
-import { READY_PREFIX } from '../../src/server/ready'
-
-interface Ready {
-  url: string
-  port: number
-  pid: number
-  version: string
-}
+import { parseReady } from '../../src/server/ready'
+import { fixture } from '../agent/fixture'
 
 async function firstLine(stream: ReadableStream<Uint8Array>, timeoutMs: number): Promise<string> {
   const reader = stream.getReader()
@@ -50,20 +45,16 @@ test('the server announces itself and writes server.json', async () => {
     stderr: 'inherit',
   })
   try {
-    const line = await firstLine(proc.stdout, 20_000)
-    expect(line.startsWith(READY_PREFIX)).toBe(true)
-    const ready = JSON.parse(line.slice(READY_PREFIX.length)) as Ready
+    const ready = parseReady(await firstLine(proc.stdout, 20_000))
+    if (!ready) throw new Error('Invalid READY line.')
     expect(ready.pid).toBe(proc.pid)
     expect(ready.version).toBe(pkg.version)
-    expect(ready.url).toBe(`http://127.0.0.1:${ready.port}/?token=${token}`)
+    expect(ready.url === `http://127.0.0.1:${ready.port}/?token=${token}`).toBe(true)
 
     const statePath = join(home, 'server.json')
-    expect(JSON.parse(await readFile(statePath, 'utf8'))).toMatchObject({
-      port: ready.port,
-      token,
-      pid: proc.pid,
-      version: pkg.version,
-    })
+    const { token: stored, ...metadata } = JSON.parse(await readFile(statePath, 'utf8'))
+    expect(stored === token).toBe(true)
+    expect(metadata).toMatchObject({ port: ready.port, pid: proc.pid, version: pkg.version })
     expect((await stat(statePath)).mode & 0o777).toBe(0o600)
     expect((await stat(home)).mode & 0o777).toBe(0o700)
 
@@ -74,5 +65,115 @@ test('the server announces itself and writes server.json', async () => {
     proc.kill('SIGTERM')
     await proc.exited
     await rm(home, { recursive: true, force: true })
+  }
+}, 30_000)
+
+function background(home: string, port = 0) {
+  return Bun.spawn([process.execPath, 'src/server/main.ts', '--background', '--port', String(port)], {
+    cwd: PROJECT_ROOT,
+    env: { PATH: process.env.PATH, AGENTSHELL_HOME: home, AGENTSHELL_STATIC_DIR: '-' },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+}
+
+test('concurrent background launchers return the same detached server and recover a stale record', async () => {
+  using f = fixture()
+  const record = join(f.home, 'server.json')
+  const lock = join(f.home, 'startup.lock')
+  await writeFile(record, '{', { mode: 0o600 })
+  const servers = new Set<number>()
+  async function launch() {
+    const proc = background(f.home)
+    const stdout = await new Response(proc.stdout).text()
+    const ready = parseReady(stdout.trim())
+    if (!ready) throw new Error('Missing READY line.')
+    servers.add(ready.pid)
+    expect(await proc.exited).toBe(0)
+    expect(stdout.trim().split('\n').length).toBe(1)
+    expect((await new Response(proc.stderr).text()).length).toBe(0)
+    expect(ready.pid).not.toBe(proc.pid)
+    return ready
+  }
+  try {
+    const [first, second] = await Promise.all([launch(), launch()])
+    expect(first.pid).toBe(second.pid)
+    expect(first.url === second.url).toBe(true)
+    expect(existsSync(lock)).toBe(false)
+    const { origin, searchParams } = new URL(first.url)
+    const headers = { authorization: `Bearer ${searchParams.get('token')}`, 'content-type': 'application/json' }
+    const created = await fetch(`${origin}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: f.cwd }),
+    })
+    expect(created.status).toBe(201)
+    const { session } = JSON.parse(await created.text())
+    const sessionLock = join(f.home, 'sessions', session.id, '.state', 'server.lock')
+    expect(existsSync(sessionLock)).toBe(true)
+    process.kill(first.pid, 'SIGTERM')
+    servers.delete(first.pid)
+    for (let i = 0; i < 100 && existsSync(sessionLock); i++) await Bun.sleep(20)
+    expect(existsSync(sessionLock)).toBe(false)
+    const restarted = await launch()
+    expect(restarted.pid).not.toBe(first.pid)
+    expect(restarted.url !== first.url).toBe(true)
+    expect((await stat(record)).mode & 0o777).toBe(0o600)
+  } finally {
+    for (const pid of servers) process.kill(pid, 'SIGTERM')
+  }
+}, 30_000)
+
+test('failed background bind exits without a READY line or startup lock', async () => {
+  using f = fixture()
+  const busy = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() })
+  try {
+    const proc = background(f.home, busy.port)
+    expect(await proc.exited).toBe(1)
+    expect((await new Response(proc.stdout).text()).length).toBe(0)
+    expect(await new Response(proc.stderr).text()).toContain('Could not start')
+    expect(existsSync(join(f.home, 'startup.lock'))).toBe(false)
+    expect(existsSync(join(f.home, 'server.json'))).toBe(false)
+  } finally {
+    await busy.stop(true)
+  }
+}, 30_000)
+
+test('reuse requires a private record and a direct, credential-free ping for the same version', async () => {
+  using f = fixture()
+  const path = join(f.home, 'server.json')
+  const probes: string[] = []
+  let sentAuth = false
+  const live = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url)
+      probes.push(url.pathname)
+      sentAuth ||= req.headers.has('authorization') || !!url.search
+      return url.pathname === '/api/ping'
+        ? Response.redirect(new URL('/other', url))
+        : Response.json({ ok: true, version: pkg.version })
+    },
+  })
+  try {
+    const record = { pid: process.pid, port: live.port, token: crypto.randomUUID(), startedAt: Date.now() }
+    for (const { version, mode } of [
+      { version: pkg.version, mode: 0o644 },
+      { version: 'old', mode: 0o600 },
+      { version: pkg.version, mode: 0o600 },
+    ]) {
+      const data = JSON.stringify({ ...record, version })
+      await writeFile(path, data, { mode: 0o600 })
+      await chmod(path, mode)
+      const proc = background(f.home, live.port)
+      expect(await proc.exited).toBe(1)
+      expect((await new Response(proc.stdout).text()).length).toBe(0)
+      expect((await readFile(path, 'utf8')) === data).toBe(true)
+    }
+    expect(probes).toEqual(['/api/ping'])
+    expect(sentAuth).toBe(false)
+  } finally {
+    await live.stop(true)
   }
 }, 30_000)

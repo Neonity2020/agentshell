@@ -20,10 +20,8 @@ export const errorBodySchema = z.object({ error: z.object({ code: errorCode, mes
 export type ErrorBody = z.infer<typeof errorBodySchema>
 
 /** GET /api/ping: the only unauthenticated route, and it reveals nothing but the version. */
-export interface PingResponse {
-  ok: true
-  version: string
-}
+export const pingSchema = z.object({ ok: z.literal(true), version: z.string().min(1) })
+export type PingResponse = z.infer<typeof pingSchema>
 
 const providerName = z
   .string()

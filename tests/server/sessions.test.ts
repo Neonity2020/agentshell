@@ -12,6 +12,7 @@ import {
 import { join } from 'node:path'
 import { createApp } from '../../src/server/app'
 import { createAuth } from '../../src/server/auth'
+import { IDLE_MS, watchIdle } from '../../src/server/daemon'
 import type { WireEvent } from '../../src/shared/protocol'
 import { fixture } from '../agent/fixture'
 
@@ -82,6 +83,7 @@ function serve(f: ReturnType<typeof fixture>, config: object = {}) {
   }
   return {
     base,
+    active: () => server.pendingRequests > 0 || app.busy(),
     request,
     put: (patch: unknown) =>
       request('/settings', {
@@ -103,6 +105,43 @@ function serve(f: ReturnType<typeof fixture>, config: object = {}) {
 async function data(response: Response) {
   return JSON.parse(await response.text())
 }
+
+test('idle shutdown waits for SSE disconnect and for work that outlives its page', async () => {
+  const gate = Promise.withResolvers<void>()
+  using f = fixture([{ text: 'Done.', wait: gate.promise }])
+  await using api = serve(f)
+  const path = await api.create()
+  const stream = await api.events(path, 0)
+  await stream.next()
+  expect(IDLE_MS).toBe(1_800_000)
+  let stopped = false
+  const activity = watchIdle(
+    api.active,
+    () => {
+      stopped = true
+    },
+    40,
+  )
+  try {
+    await Bun.sleep(120)
+    expect(stopped).toBe(false)
+    expect((await api.post(`${path}/messages`, { text: 'Finish this.' })).status).toBe(202)
+    await stream.until('text')
+    await stream.close()
+    await Bun.sleep(120)
+    expect(stopped).toBe(false)
+    gate.resolve()
+    for (let i = 0; i < 100 && api.active(); i++) await Bun.sleep(10)
+    expect(api.active()).toBe(false)
+    activity()
+    expect(stopped).toBe(false)
+    for (let i = 0; i < 100 && !stopped; i++) await Bun.sleep(10)
+    expect(stopped).toBe(true)
+    expect((await data(await api.request(path))).state.turn).toBe(1)
+  } finally {
+    gate.resolve()
+  }
+})
 
 test('loopback HTTP enforces the gateway, JSON schemas, URL parameters and message size bounds', async () => {
   using f = fixture()

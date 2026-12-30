@@ -1,6 +1,8 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.7 · 状态：M0–M5 已完成，M6 按需
+> 版本：v1.8 · 状态：M0–M5 和 M6 选定的后台服务、桌面壳、离线评测均已完成
+>
+> **v1.8**：M6 实现后台服务、Electron 桌面壳与十项离线评测。前台启动、开发启动器、HTTP 路径和 SSE 事件名保持不变。
 >
 > **v1.7**：M5 按 §11 打磨流式显示、滚动、会话导航、图片输入、主题和 diff。沿用现有事件名与路径。
 > 最近会话搜索和粘贴图片按 §11 在本阶段完成，M6 不重复安排。
@@ -112,6 +114,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",
+    "desktop": "bun run build && electron desktop/main.js",
+    "smoke:desktop": "bun run build && bun run tests/ui/desktop.ts",
     "eval": "bun run evals/run.ts"           // M6
   }
 }
@@ -158,7 +162,15 @@
 - 生产（`bun run build && bun run start`）：`src/server/main.ts` 读配置，`Bun.serve` 监听 `127.0.0.1:AGENTSHELL_PORT`（0 = 系统分配）。**同一进程**既服务 `dist/` 里的静态文件（带 hash 的 `/assets/*` 永久缓存；入口 `index.html` 一律 `no-store`；无扩展名路径回退到它，交给客户端路由），也服务 `/api/*`（SSE 在内）。监听成功后向 stdout 打印**一行**：
   `AGENTSHELL_READY {"url":"http://127.0.0.1:53123/?token=<token>","port":53123,"pid":1234,"version":"0.1.0"}`
   并把 `{port,token,pid,version,startedAt}` 写入 `$AGENTSHELL_HOME/server.json`（0600，原子写）。stdout 只给程序读（启动器、桌面壳、测试）；给人看的输出一律走 stderr。`SIGINT`/`SIGTERM` 停止监听并以 0 退出。
-- `--background`：detach 成守护进程（`--background` 时 parent 拿到 READY 行后立即退出）；应用退出后继续跑完进行中的 turn；空闲 30 分钟且无 SSE 连接时自行退出；新实例启动时若 `server.json` 里的进程仍存活且版本相同则直接复用（打印其 URL 后退出）。
+- `bun run start --background`：启动器在同一个 home 中串行检查和启动。子进程脱离终端，独立运行上面的 Bun 服务。
+  启动器收到 READY 后只向 stdout 转发一行并退出。启动失败时以非零状态退出，不输出启动链接。
+- READY 的 URL 按查询参数编码 token，外层启动器验证回环地址、端口一致且 token 满足启动配置的长度要求。
+  开发启动器转交给 Vite 页面时保留原有的 URL 编码。
+- 仅后台启动时检查复用。读取本用户的 0600 普通文件 `server.json`，校验 PID 存活、版本一致及回环地址的
+  `GET /api/ping` 响应，探测不带凭据、不跟随重定向。已有服务可用时返回原链接，不另起进程。
+  非默认监听地址额外写入 `host`，旧记录默认为 `127.0.0.1`。失效记录由新服务就绪后原子替换，不终止旧 PID。
+- 关闭页面后继续当前 turn。后台服务连续 30 分钟没有请求、SSE 连接或运行中的 turn 时退出，
+  重新收到请求或工作结束后重新计时。退出与前台使用相同的关停流程，释放会话锁。
 - **dev 模式**（`bun run dev` = `scripts/dev.ts`）：启动器同时拉起**两个子进程**——Bun 跑 `src/server/main.ts`（固定端口 `AGENTSHELL_DEV_PORT`，默认 7317），Vite 跑 `vite dev`（默认 5173）并把 `/api` 代理到它（`changeOrigin`，让 API 看到 `Host: 127.0.0.1:<apiPort>`；启动器把 Vite 的 origin 写进 `AGENTSHELL_EXTRA_ORIGINS`）。启动器读 API 的 READY 行，打印 `http://localhost:<webPort>/?token=<token>`。两个进程分离是有意的：Vite 的 HMR 和配置重启永远不会重置 agent 进程里的 `Hub`。也可分开跑 `bun run dev:api` 和 `bun run dev:web`。
 
 ### 4.3 目录结构（强制）
@@ -189,6 +201,7 @@ agentshell/
 │   │       ├── read.ts  write.ts  edit.ts  bash.ts  glob.ts  grep.ts
 │   ├── server/
 │   │   ├── main.ts                # 生产入口：读配置 → Bun.serve → READY 行 + server.json（§4.2）
+│   │   ├── daemon.ts              # 后台启动、已有实例复用和空闲计时
 │   │   ├── app.ts                 # 唯一的 fetch 处理器：Host → Origin → token → 路由 / 静态文件
 │   │   ├── settings.ts            # 设置合并、凭据读取、会话模型配置
 │   │   ├── config.ts              # 环境变量与 --port → ServerConfig（非 loopback 直接拒绝）
@@ -222,7 +235,8 @@ agentshell/
 ├── tests/
 │   ├── fake-provider.ts           # 脚本化 Provider（§14）
 │   ├── agent/  server/  lib/  ui/
-└── evals/                         # M6：固定任务 + 断言
+├── desktop/                       # M6：main.js + preload.js
+└── evals/                         # M6：run.ts + tasks.ts（固定任务与断言）
 ```
 
 ---
@@ -255,6 +269,7 @@ $AGENTSHELL_HOME/                      # 默认 ~/.agentshell，0700
 ├── config.json                        # 全局设置（§9.6）
 ├── auth.json                          # 可选：API key（0600）
 ├── server.json                        # 运行中服务 {port,token,pid,version,startedAt}（0600）
+├── startup.lock                       # 后台启动器互斥，READY 或启动失败后释放
 ├── sessions/
 │   └── <sessionId>/                   # 见 §6.2
 ├── snapshots/
@@ -911,6 +926,15 @@ interface Checkpoint { turn: number; commit: string; at: number }
 
 TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`src/routes/__root.tsx`、`index.tsx`、`s.$sessionId.tsx`、`settings.tsx`；路由树由 `@tanstack/router-plugin` 生成到 `src/routeTree.gen.ts`。API 不在这里——见 `src/server/routes/`。
 
+桌面模式通过 `bun run desktop` 启动，Electron 仅作开发依赖。主进程启动 `bun src/server/main.ts --background`，
+校验 READY 后加载页面。关闭桌面应用不终止服务。每 60 秒检查一次 ping 和原服务进程，连续两次失败或版本变化后，在空闲时
+重新启动或连接，不重发写请求。保留当前会话路径。按会话在桌面进程内存中暂存草稿文本，刷新和换端口重连后
+可恢复，发送成功后清除，退出应用后丢弃。等待发送结果时切走会话，成功后仍清除已发送的草稿，失败时保留。
+在发送结果返回前切回原会话时，等请求结束后再恢复草稿，迟到的结果不能清除新输入的内容。
+图片不跨刷新保留。不把正文、附件或凭据写入日志。
+窗口使用隔离上下文、沙箱和禁用 Node 的渲染进程。仅向本地应用主页面开放选目录、通知、请求注意、平台信息和草稿读写。
+欢迎页可使用系统目录选择器，窗口失焦时审批请求和任务完成可触发桌面提示。
+
 ### 11.2 客户端流与重连（`src/lib/stream.ts`）
 
 浏览器原生 `EventSource` 不能设 `Authorization` 头，因此**统一用 `fetch` + `ReadableStream` 手动解析 SSE**：
@@ -1120,12 +1144,18 @@ const fake = scriptedProvider([
 | `lib/pacer` | 见 §11.4（纯逻辑部分） |
 | `lib/stream` | SSE 解析：半帧、跨 chunk UTF-8、多行 data、心跳注释、重连退避（注入 timer）、snapshot 重置 |
 | UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner` |
+| 后台服务 | 临时 home 启动、并发复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁 |
+| 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
+| 离线评测 | 十项任务及汇总报告，单项准备、执行或断言失败后继续执行其余任务并返回非零退出码 |
 | E2E（M5 起，可选 CI 任务） | Playwright：起服务 → 新会话 → 发消息 → 文本出现 → 工具组出现 → 审批 → 完成；刷新后历史一致；断网重连 |
 
 ### 14.3 Eval（M6，可选但推荐）
 
 - `evals/` 下 10 个固定任务（小 fixture 仓库 + 一句任务描述 + 断言，如 `bun test` 通过 / 文件内容匹配）。
 - `bun run evals/run.ts` headless 跑每个任务，输出通过率、平均步数、平均费用、平均耗时。
+- `bun run eval` 运行同一入口。每个任务独享临时工作区和 home，脚本化 provider 驱动真实引擎和工具，
+  按任务断言工作区和执行结果，报告逐项结果和总体指标。任意失败退出码为 1。离线费用为零，结果不表示模型能力。
+- 步数按实际模型调用次数统计，耗时从执行 turn 到完成断言。覆盖六种工具、跨步结果回传、写入保护和长输出回读。
 
 ---
 
@@ -1229,11 +1259,19 @@ const fake = scriptedProvider([
 浏览器覆盖流式输出期间刷新、断线重连、上翻后刷新、排队请求返回前中断、带图草稿回填与重发。
 测试使用临时目录、回环 HTTP 和 FakeProvider，未调用真实模型。
 
-### M6 — 可选增强（按需）
-- [ ] 桌面壳（Electron）：`desktop/main.js` 只做 `spawn(bun, [server, '--background'])` → 读 READY 行 → `loadURL(url)`；每 60s `GET /api/ping`，连续 2 次失败或版本变化且空闲时重启；`preload.js` 暴露 `pickFolder / notify / attention / platform`；草稿 `localStorage` 兜底即可。
-- [ ] daemon 化：`--background` 守护、`server.json` 复用、空闲退出。
-- [ ] `evals/` 10 任务 + 报告。
-- [ ] 分支/rewind、MCP、`/compact` 手动命令。
+### M6 — 可选增强（v1.8 选定的三项已完成）
+- [x] 桌面壳（Electron）支持后台启动、READY 校验、空闲时重连、受限的 preload 接口与内存草稿（§11.1）。
+- [x] 后台服务支持 `--background` 启动、`server.json` 复用和空闲退出（§4.2）。
+- [x] `bun run eval` 运行 10 项离线任务，逐项报告结果并汇总通过率、步数、费用和耗时（§14.3）。
+
+分支/rewind、MCP 和 `/compact` 手动命令未纳入 v1.8。
+
+本地通过 lint、生产构建、类型检查、171 项测试和 Playwright Chromium、Electron 冒烟测试。
+桌面端验证了目录选择、发送期间切换会话、版本变化后等待空闲、连续两次探测失败后换端口恢复会话与草稿。
+重连没有重复发送消息，关闭窗口后后台服务仍可用。
+临时 home 下验证了 IPv4、IPv6 和 localhost 并发启动复用。断开 SSE 后任务继续完成，复用和重启均可回放。
+用加速时钟验证了 30 分钟空闲退出和会话锁释放。离线评测通过 10/10，平均 3.0 步，费用为零。
+注入准备错误和断言错误后，报告仍包含全部 10 项，进程以 1 退出。全程未调用真实模型。
 
 ---
 

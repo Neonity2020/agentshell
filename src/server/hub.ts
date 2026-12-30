@@ -35,6 +35,10 @@ export class Hub {
     }
   }
 
+  get busy() {
+    return this.sessions.values().some((session) => session.busy)
+  }
+
   list({ limit, archived }: z.infer<typeof listSessionsSchema>) {
     const dir = join(this.home, 'sessions')
     const sessions: SessionSummary[] = []

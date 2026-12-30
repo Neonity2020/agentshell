@@ -69,9 +69,14 @@ for (;;) {
       announced = true
       // The token travels inside the API's URL; the browser needs the same token on the Vite origin.
       const ready = parseReady(line)
-      const token = ready === null ? null : new URL(ready.url).searchParams.get('token')
+      if (!ready) {
+        console.error('[dev] Invalid server announcement.')
+        stop(1)
+        break
+      }
+      const query = new URL(ready.url).search
       process.stdout.write(
-        `\n  ➜ Web UI   http://localhost:${webPort}/?token=${token ?? ''}\n  ➜ API      http://127.0.0.1:${apiPort}\n\n`,
+        `\n  ➜ Web UI   http://localhost:${webPort}/${query}\n  ➜ API      http://127.0.0.1:${apiPort}\n\n`,
       )
     }
   }

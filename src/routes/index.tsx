@@ -6,14 +6,24 @@ import { Header, Toasts } from '../components/layout/Status'
 import { Terminal } from '../components/layout/Terminal'
 import { errorMessage } from '../lib/api'
 import { folder } from '../lib/format'
-import { createSession, type Draft, emptyDraft, useSessions } from '../lib/session'
+import { createSession, type Draft, useDraft, useSessions } from '../lib/session'
 
 function ProjectPicker({ cwd, select, projects }: { cwd: string; select(path: string): void; projects: string[] }) {
   const picker = useRef<HTMLDetailsElement>(null)
+  const [failure, setFailure] = useState(false)
   function choose(path: string) {
+    setFailure(false)
     select(path.trim())
     if (picker.current) picker.current.open = false
     picker.current?.querySelector('summary')?.focus()
+  }
+  async function browse() {
+    try {
+      const path = await window.agentShell?.pickFolder()
+      if (path) choose(path)
+    } catch {
+      setFailure(true)
+    }
   }
   return (
     <details
@@ -42,6 +52,12 @@ function ProjectPicker({ cwd, select, projects }: { cwd: string; select(path: st
           <input key={cwd} name="path" aria-label="Project path" placeholder="/path/to/project" defaultValue={cwd} />
           <button type="submit">Use path</button>
         </form>
+        {window.agentShell && (
+          <button type="button" onClick={browse}>
+            <Icon name="folder" /> Browse folders…
+          </button>
+        )}
+        {failure && <p role="alert">Could not open the folder picker. Enter a path above.</p>}
         {['', ...projects].map((path) => (
           <button type="button" key={path} onClick={() => choose(path)} title={path}>
             <Icon name="folder" />
@@ -67,7 +83,7 @@ const prompts = [
 function Index() {
   const navigate = useNavigate()
   const [cwd, setCwd] = useState('')
-  const [draft, setDraft] = useState(emptyDraft)
+  const { draft, setDraft } = useDraft('new')
   const [sending, setSending] = useState(false)
   const [toast, setToast] = useState('')
   const { data, error, isLoading, refetch } = useSessions()
@@ -78,6 +94,7 @@ function Index() {
     try {
       const sessionId = await createSession(cwd, message)
       await navigate({ to: '/s/$sessionId', params: { sessionId } })
+      window.agentShell?.saveDraft('new', '', message.text)
     } catch (error) {
       setToast(errorMessage(error))
     } finally {
