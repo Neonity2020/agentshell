@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    # v1 targets macOS and Linux only: the bash tool runs `bash -lc` and kills process groups, neither of which
+    # exists on Windows (Spec §8, review item B5).
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      # The build also generates src/routeTree.gen.ts, which the type check needs.
+      - run: bun run build
+      - run: bun run typecheck
+      - run: bun test

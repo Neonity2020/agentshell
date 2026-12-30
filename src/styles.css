@@ -1,0 +1,94 @@
+/* Every colour the UI uses is one of these variables (Spec §11.6), so a theme is just a second set of values. */
+:root {
+  --bg: #0f1115;
+  --fg: #e6e8ec;
+  --muted: #8b929e;
+  --border: #262a33;
+  --accent: #6ea8fe;
+  --danger: #f87171;
+  --ok: #34d399;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #ffffff;
+  --fg: #111827;
+  --muted: #6b7280;
+  --border: #e5e7eb;
+  --accent: #2563eb;
+  --danger: #dc2626;
+  --ok: #059669;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font:
+    15px / 1.5 system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.shell-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  height: 44px;
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.shell-main {
+  flex: 1;
+  overflow: auto;
+  padding: 24px;
+}
+
+.welcome h1 {
+  margin: 0 0 8px;
+}
+
+.welcome p[data-status="live"] {
+  color: var(--ok);
+}
+
+.welcome p[data-status="down"] {
+  color: var(--danger);
+}

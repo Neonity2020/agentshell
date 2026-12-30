@@ -1,0 +1,33 @@
+{
+  "name": "agentshell",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A local-first coding agent workbench: a TypeScript agent engine, a local Bun server, and a web UI.",
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",
+    "dev:api": "AGENTSHELL_PORT=${AGENTSHELL_DEV_PORT:-7317} bun run src/server/main.ts",
+    "dev:web": "vite dev",
+    "build": "vite build",
+    "start": "bun run src/server/main.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@tanstack/react-router": "^1.172.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@tanstack/router-plugin": "^1.170.3",
+    "@types/bun": "^1.5.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}
