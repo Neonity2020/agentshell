@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import { applyCompaction, compactionCut, estimateTokens, truncateToolOutput } from '../../src/agent/context'
 import { type Message, transcriptSchema } from '../../src/shared/protocol'
+import { scriptedProvider } from '../fake-provider'
+import { fixture } from './fixture'
 
 const user: Message = { role: 'user', parts: [{ type: 'text', text: 'verbatim!' }] }
 const reply: Message = { role: 'assistant', parts: [{ type: 'text', text: 'ok' }] }
@@ -48,4 +50,89 @@ test('summary keeps the current request verbatim and retains opaque provider dat
   expect(transcript[0]?.parts.at(-1)).toEqual(user.parts[0])
   expect(transcript[1]).toBe(call)
   expect(transcriptSchema.safeParse(transcript).success).toBe(true)
+})
+
+test('exactly at the threshold skips compression, just above it uses only the legal prefix and records usage', async () => {
+  for (const extra of [0, 1]) {
+    using f = fixture([{ text: 'final', usage: { inputTokens: 8, outputTokens: 1 } }])
+    const summaries = scriptedProvider([{ text: 'short', usage: { inputTokens: 40, outputTokens: 2 } }])
+    const first: Message = { role: 'user', parts: [{ type: 'text', text: 'x'.repeat(400) }] }
+    f.input.transcript.push(first, reply, call, result)
+    const estimate = estimateTokens(f.input.transcript) + 1
+    f.input.deps.contextWindow = 2 * (estimate - extra)
+    f.input.deps.compactionThreshold = 0.5
+    f.input.deps.compactionProvider = summaries
+    const end = await f.run()
+    expect(end).toMatchObject({ type: 'turn_end', status: 'done' })
+    expect(summaries.requests).toHaveLength(extra)
+    expect(f.provider.requests).toHaveLength(1)
+    if (extra) {
+      expect(summaries.requests[0]).toMatchObject({ tools: [], messages: [first] })
+      expect(end).toMatchObject({ usage: { inputTokens: 48, outputTokens: 3 } })
+      expect(f.input.transcript[0]?.parts[0]).toMatchObject({ text: '[Summary of earlier conversation]\nshort' })
+      expect(f.input.transcript[2]).toBe(call)
+      expect(f.events.map((e) => e.type).slice(0, 4)).toEqual(['user', 'compaction', 'context', 'model_call'])
+      expect(f.events.filter((e) => e.type === 'text')).toMatchObject([{ delta: 'final' }])
+    } else expect(f.input.transcript[0]).toBe(first)
+  }
+})
+
+test('repeated summaries preserve only one copy of the current request with its image and never split a tool pair', async () => {
+  const step = { toolCalls: [{ name: 'read', input: { path: 'missing' } }] }
+  using f = fixture([step, step, step, { text: 'done' }])
+  const summaries = scriptedProvider([{ text: 'A' }, { text: '🦊'.repeat(2100) }])
+  f.input.images = [{ path: 'attachments/a.png', mediaType: 'image/png' }]
+  f.input.deps.contextWindow = 100
+  f.input.deps.compactionProvider = summaries
+  expect(await f.run()).toMatchObject({ status: 'done' })
+  expect(summaries.requests).toHaveLength(2)
+  const parts = f.input.transcript[0]?.parts
+  expect(parts).toMatchObject([
+    { text: `[Summary of earlier conversation]\n${'🦊'.repeat(2000)}` },
+    { text: '\nCurrent request (verbatim):\n' },
+    { text: 'task' },
+    { type: 'image', path: 'attachments/a.png' },
+  ])
+  expect(transcriptSchema.safeParse(f.input.transcript).success).toBe(true)
+})
+
+test('a failed or empty summary leaves history untouched and proceeds without exposing the provider error', async () => {
+  for (const step of [{ error: new Error('private response') }, { text: '' }]) {
+    using f = fixture([step, { text: 'finished' }])
+    f.input.transcript.push(user, reply, user, reply)
+    f.input.deps.lastContextTokens = 150000
+    expect(await f.run()).toMatchObject({ status: 'done' })
+    expect(f.events[1]).toMatchObject({ type: 'error', code: 'compaction_failed' })
+    expect(JSON.stringify(f.events)).not.toContain('private response')
+    expect(f.input.transcript.slice(0, 4)).toEqual([user, reply, user, reply])
+    expect(f.provider.requests[1]?.messages).toHaveLength(5)
+  }
+})
+
+test('interrupt during a pending summary cancels the turn before another model call', async () => {
+  const gate = Promise.withResolvers<void>()
+  using f = fixture([{ wait: gate.promise }])
+  f.input.transcript.push(user, reply, user, reply)
+  f.input.deps.contextWindow = 1
+  const running = f.run()
+  while (!f.provider.requests.length) await Bun.sleep(1)
+  f.abort.abort()
+  expect(await running).toMatchObject({ status: 'interrupted' })
+  gate.resolve()
+  expect(f.provider.requests).toHaveLength(1)
+  expect(f.input.transcript).toHaveLength(5)
+})
+
+test('a replacement history during summarization wins over a stale summary', async () => {
+  using f = fixture([{ text: 'summary' }, { text: 'done' }])
+  f.input.transcript.push(user, reply, user, reply)
+  f.input.deps.contextWindow = 1
+  const replacement: Message = { role: 'user', parts: [{ type: 'text', text: 'edited' }] }
+  f.input.deps.beforeModel = async () => {
+    if (f.provider.requests.length) f.input.transcript.splice(0, 5, replacement)
+  }
+  expect(await f.run()).toMatchObject({ status: 'done' })
+  expect(f.input.transcript[0]).toBe(replacement)
+  expect(f.events.some((e) => e.type === 'compaction')).toBe(false)
+  expect(f.provider.requests[1]?.messages[0]?.parts.at(-1)).toEqual(replacement.parts[0])
 })

@@ -3,7 +3,7 @@ import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { TurnEndStatus } from '../shared/protocol'
-import { estimateTokens, OUTPUT_LIMIT, truncateToolOutput } from './context'
+import { applyCompaction, compact, compactionCut, estimateTokens, OUTPUT_LIMIT, truncateToolOutput } from './context'
 import { buildContextBlock, buildSystemPrompt } from './prompt'
 import { toolJsonSchemas } from './tools/registry'
 import {
@@ -70,7 +70,7 @@ function errorText(err: unknown) {
   return err instanceof Error ? err.message : 'Unexpected error'
 }
 
-function addUsage(total: Usage, usage: Usage) {
+export function addUsage(total: Usage, usage: Usage) {
   total.inputTokens += usage.inputTokens
   total.outputTokens += usage.outputTokens
   if (usage.cachedTokens !== undefined) total.cachedTokens = (total.cachedTokens ?? 0) + usage.cachedTokens
@@ -82,7 +82,7 @@ async function* modelStep(
   input: RunTurnInput,
   request: () => ModelRequest,
   total: Usage,
-): AsyncGenerator<LoopEvent, ToolCall[]> {
+): AsyncGenerator<LoopEvent, { calls: ToolCall[]; usedTokens: number }> {
   const { provider, signal, deps, transcript } = input
   const { now } = deps
   let attempt = 0
@@ -183,7 +183,7 @@ async function* modelStep(
       windowTokens: deps.contextWindow,
       at: now(),
     }
-    return parts.filter((p) => p.type === 'tool_call')
+    return { calls: parts.filter((p) => p.type === 'tool_call'), usedTokens }
   }
 }
 
@@ -341,6 +341,9 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
   try {
     await deps.beforeModel?.()
     yield user(input.userText, input.images, start)
+    const original = transcript.at(-1)
+    let lastUsed = deps.lastContextTokens ?? 0
+    let compactionFailed = false
     const home = deps.home ?? process.env.AGENTSHELL_HOME ?? dirname(dirname(input.sessionDir))
     const context = await buildContextBlock(cwd, home, start)
     const system = buildSystemPrompt(cwd)
@@ -361,7 +364,51 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
       if (step > 1) await deps.beforeModel?.()
       for (const steer of input.takeSteers()) yield user(steer.text, steer.images, steer.at, steer.queueId)
       await deps.persist?.()
-      const calls = yield* modelStep(input, request, usage)
+      const beforeTokens = Math.max(lastUsed, estimateTokens(transcript))
+      const threshold = (deps.compactionThreshold ?? 0.7) * deps.contextWindow
+      if (!compactionFailed && beforeTokens > threshold && original) {
+        const turnStart = transcript.indexOf(original)
+        const cut = compactionCut(transcript, turnStart)
+        if (cut !== null) {
+          const prefix = transcript.slice(0, cut)
+          signal.throwIfAborted()
+          const started = now()
+          const result = await abortable(
+            compact(deps.compactionProvider ?? input.provider, prefix, signal),
+            signal,
+          ).catch(() => null)
+          const summaryUsage = result?.usage ?? { inputTokens: 0, outputTokens: 0 }
+          addUsage(usage, summaryUsage)
+          deps.onModelCall?.(
+            summaryUsage,
+            signal.aborted ? 'aborted' : result?.summary ? 'ok' : 'error',
+            now() - started,
+            undefined,
+            'compaction',
+          )
+          signal.throwIfAborted()
+          await deps.beforeModel?.()
+          if (!result?.summary) {
+            compactionFailed = true
+            yield {
+              type: 'error',
+              code: 'compaction_failed',
+              at: now(),
+              message: 'Could not summarize this conversation. Continuing with the original history.',
+            }
+          } else if (prefix.every((message, i) => transcript[i] === message)) {
+            // Reloading replaces message objects. A stale summary cannot overwrite newer history.
+            applyCompaction(transcript, turnStart, cut, result.summary, original)
+            await deps.persist?.()
+            const afterTokens = estimateTokens(transcript)
+            const at = now()
+            yield { type: 'compaction', beforeTokens, afterTokens, at }
+            yield { type: 'context', usedTokens: afterTokens, windowTokens: deps.contextWindow, at }
+          }
+        }
+      }
+      const { calls, usedTokens } = yield* modelStep(input, request, usage)
+      lastUsed = usedTokens
       signal.throwIfAborted()
       if (!calls.length) break
       if (step === deps.maxSteps) {

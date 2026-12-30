@@ -105,6 +105,9 @@ export interface RunTurnInput {
   requestApproval: ToolContext['requestApproval']
   deps: {
     contextWindow: number
+    lastContextTokens?: number
+    compactionThreshold?: number
+    compactionProvider?: Provider
     outputDir: string
     maxSteps: number
     now: () => number
@@ -116,6 +119,12 @@ export interface RunTurnInput {
     persist?: () => Promise<void>
     beforeModel?: () => Promise<void>
     allowedTools?: ReadonlySet<string>
-    onModelCall?: (usage: Usage, status: 'ok' | 'error' | 'aborted', latencyMs: number, usedTokens?: number) => void
+    onModelCall?: (
+      usage: Usage,
+      status: 'ok' | 'error' | 'aborted',
+      latencyMs: number,
+      usedTokens?: number,
+      purpose?: 'compaction',
+    ) => void
   }
 }
