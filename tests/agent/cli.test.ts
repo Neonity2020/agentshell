@@ -1,0 +1,200 @@
+import { expect, test } from 'bun:test'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { transcriptSchema } from '../../src/shared/protocol'
+import { fixture } from './fixture'
+
+const driver = `
+  import {runCli} from './src/cli'
+  import {scriptedProvider} from './tests/fake-provider'
+  const provider=scriptedProvider(JSON.parse(process.env.SCRIPT))
+  process.exitCode=await runCli(process.argv.slice(1),provider)
+`
+function cli(f: ReturnType<typeof fixture>, args: string[], steps: unknown[], stdin = '', approval = 'ask') {
+  const proc = Bun.spawn([process.execPath, '-e', driver, '--', '--cwd', f.cwd, ...args], {
+    cwd: join(import.meta.dir, '../..'),
+    stdin: Buffer.from(stdin),
+    stdout: 'pipe',
+    stderr: 'pipe',
+    env: { ...process.env, AGENTSHELL_HOME: f.home, AGENTSHELL_APPROVAL: approval, SCRIPT: JSON.stringify(steps) },
+  })
+  return Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+}
+
+function sessionDir(home: string) {
+  const parent = join(home, 'sessions')
+  const ids = readdirSync(parent).filter((id) => /^\d{8}-\d{6}-[a-f0-9]{6}$/.test(id))
+  expect(ids).toHaveLength(1)
+  return join(parent, ids[0] ?? '')
+}
+
+const write = { name: 'write', input: { path: 'result', content: 'written' } }
+test('CLI resolves Anthropic service roots with and without /v1 using an offline transport', async () => {
+  using f = fixture()
+  const preload = join(f.root, 'transport.js')
+  writeFileSync(
+    preload,
+    `
+    delete process.env.ANTHROPIC_API_KEY
+    process.env.ANTHROPIC_AUTH_TOKEN = crypto.randomUUID()
+    globalThis.fetch = async (url, init) => {
+      const bearer = new Headers(init.headers).get('authorization')
+      if (bearer !== 'Bearer ' + process.env.ANTHROPIC_AUTH_TOKEN) throw new Error('Missing authorization')
+      if (String(url) !== 'https://example.invalid/service/v1/messages') throw new Error('Unexpected URL')
+      return new Response('{}', {status: 403})
+    }
+  `,
+  )
+  for (const suffix of ['/', '/v1/']) {
+    const proc = Bun.spawn(
+      [process.execPath, 'run', '--preload', preload, 'src/cli.ts', '-p', 'test', '--cwd', f.cwd],
+      {
+        cwd: join(import.meta.dir, '../..'),
+        env: {
+          ...process.env,
+          AGENTSHELL_HOME: f.home,
+          ANTHROPIC_BASE_URL: `https://example.invalid/service${suffix}`,
+        },
+        stderr: 'pipe',
+        stdin: 'ignore',
+      },
+    )
+    expect(await new Response(proc.stderr).text()).toContain('HTTP 403')
+    expect(await proc.exited).toBe(1)
+  }
+})
+
+test('headless CLI prints only final answer to stdout and journals complete facts without provider metadata', async () => {
+  using f = fixture()
+  const [code, out, err] = await cli(
+    f,
+    ['-p', 'please', '--model', 'fake/custom'],
+    [
+      { text: 'working', reasoning: 'think', providerData: { demo: { nested: 'opaque' } }, toolCalls: [write] },
+      { text: 'Done.' },
+    ],
+    '',
+    'auto',
+  )
+  expect(code).toBe(0)
+  expect(out).toBe('Done.\n')
+  expect(err).toContain('[model] fake/custom')
+  expect(err).toContain('[ok] write')
+  expect(readFileSync(join(f.cwd, 'result'), 'utf8')).toBe('written')
+  const dir = sessionDir(f.home)
+  const transcript = transcriptSchema.parse(JSON.parse(readFileSync(join(dir, 'transcript.json'), 'utf8')))
+  expect(transcript).toHaveLength(4)
+  expect(transcript[1]?.parts[0]).toMatchObject({ providerData: { demo: { nested: 'opaque' } } })
+  const journal = readFileSync(join(dir, 'journal.jsonl'), 'utf8')
+  expect(journal).not.toContain('opaque')
+  expect(journal).not.toContain('<context>')
+  expect(
+    journal
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line).kind),
+  ).toEqual([
+    'user',
+    'model_call',
+    'reasoning',
+    'assistant',
+    'tool_call',
+    'tool_result',
+    'model_call',
+    'assistant',
+    'turn_end',
+  ])
+  expect(JSON.parse(readFileSync(join(dir, '.state', 'meta.json'), 'utf8'))).toMatchObject({ turn: 1, status: 'done' })
+})
+
+test('noninteractive approval defaults to denial, even if stdin contains yes', async () => {
+  using f = fixture()
+  const [code, out, err] = await cli(f, ['-p', 'task'], [{ toolCalls: [write] }, { text: 'denied' }], 'yes\n')
+  expect(code).toBe(0)
+  expect(out).toBe('denied\n')
+  expect(err).toContain('[denied]')
+  expect(existsSync(join(f.cwd, 'result'))).toBe(false)
+})
+
+test('the final CLI reply and journal redact credentials from every configured provider and URL tickets', async () => {
+  using f = fixture()
+  const name = 'AGENTSHELL_CLI_TEST_CREDENTIAL'
+  const original = process.env[name]
+  const value = crypto.randomUUID()
+  const ticket = crypto.randomUUID()
+  writeFileSync(join(f.home, 'config.json'), JSON.stringify({ providers: { other: { apiKeyEnv: name } } }))
+  try {
+    process.env[name] = value
+    const text = `result ${value} /file?ticket=${ticket}&page=2`
+    const [code, out, err] = await cli(f, ['-p', 'task'], [{ text }])
+    expect(code).toBe(0)
+    const journal = readFileSync(join(sessionDir(f.home), 'journal.jsonl'), 'utf8')
+    for (const output of [out, err, journal]) expect(output.includes(value) || output.includes(ticket)).toBe(false)
+    expect(out).toBe('result [redacted] /file?ticket=[redacted]&page=2\n')
+  } finally {
+    if (original === undefined) delete process.env[name]
+    else process.env[name] = original
+  }
+})
+
+test('REPL reuses its session and read registry across two turns', async () => {
+  using f = fixture()
+  writeFileSync(join(f.cwd, 'result'), 'old')
+  const [code, out] = await cli(
+    f,
+    [],
+    [
+      { toolCalls: [{ name: 'read', input: { path: 'result' } }] },
+      { text: 'read' },
+      { toolCalls: [write] },
+      { text: 'updated' },
+    ],
+    'first\nsecond\n',
+    'auto',
+  )
+  expect(code).toBe(0)
+  expect(out).toBe('read\nupdated\n')
+  expect(readFileSync(join(f.cwd, 'result'), 'utf8')).toBe('written')
+  const dir = sessionDir(f.home)
+  expect(JSON.parse(readFileSync(join(dir, '.state', 'meta.json'), 'utf8')).turn).toBe(2)
+  expect(transcriptSchema.parse(JSON.parse(readFileSync(join(dir, 'transcript.json'), 'utf8')))).toHaveLength(8)
+})
+
+test('bad CLI settings and model errors exit 1 without stdout', async () => {
+  using f = fixture()
+  expect((await cli(f, ['-p', 'hi', '--model', 'oops'], []))[0]).toBe(1)
+  const [code, out, err] = await cli(f, ['-p', 'hi'], [])
+  expect(code).toBe(1)
+  expect(out).toBe('')
+  expect(err).toContain('[error]')
+  writeFileSync(join(f.home, 'config.json'), '{"approvalMode":"sometimes"}')
+  expect((await cli(f, ['-p', 'hi'], [{ text: 'no' }]))[0]).toBe(1)
+})
+
+test('SIGINT exits 130 and leaves a paired transcript during a running tool', async () => {
+  using f = fixture()
+  const proc = Bun.spawn([process.execPath, '-e', driver, '--', '-p', 'task', '--cwd', f.cwd], {
+    cwd: join(import.meta.dir, '../..'),
+    stdout: 'pipe',
+    stderr: 'pipe',
+    env: {
+      ...process.env,
+      AGENTSHELL_HOME: f.home,
+      AGENTSHELL_APPROVAL: 'auto',
+      SCRIPT: JSON.stringify([{ toolCalls: [{ name: 'bash', input: { command: 'sleep 10', description: 'Wait' } }] }]),
+    },
+  })
+  let log = ''
+  for await (const chunk of proc.stderr.pipeThrough(new TextDecoderStream())) {
+    log += chunk
+    if (log.includes('[tool] Wait')) {
+      proc.kill('SIGINT')
+      break
+    }
+  }
+  expect(await proc.exited).toBe(130)
+  const transcript = transcriptSchema.parse(
+    JSON.parse(readFileSync(join(sessionDir(f.home), 'transcript.json'), 'utf8')),
+  )
+  expect(transcript.at(-1)?.parts[0]).toMatchObject({ type: 'tool_result', status: 'interrupted' })
+})

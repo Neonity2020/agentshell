@@ -1,0 +1,120 @@
+import type { z } from 'zod'
+import type {
+  ApprovalMode,
+  ApprovalRequest,
+  LoopEvent,
+  Message,
+  ModelInfo,
+  ModelRef,
+  Part,
+  ProviderData,
+  QueuedEntry,
+  ToolResultStatus,
+  Usage,
+} from '../shared/protocol'
+
+export type {
+  ApprovalMode,
+  LoopEvent,
+  Message,
+  ModelInfo,
+  ModelRef,
+  Part,
+  ProviderData,
+  QueuedEntry,
+  ToolResultStatus,
+  Usage,
+} from '../shared/protocol'
+export type ToolCall = Extract<Part, { type: 'tool_call' }>
+export type ToolResultPart = Extract<Part, { type: 'tool_result' }>
+
+export interface ToolDef<I = unknown> {
+  name: string
+  description: string
+  schema: z.ZodType<I>
+  readOnly: boolean
+  execute(input: I, ctx: ToolContext): Promise<ToolResult>
+}
+export interface ToolResult {
+  output: string
+  isError?: boolean
+  status?: ToolResultStatus
+  exitCode?: number
+  durationMs?: number
+  outputPath?: string
+  details?: Record<string, unknown>
+}
+export interface ToolContext {
+  callId: string
+  sessionId: string
+  cwd: string
+  sessionDir: string
+  readRegistry: Map<string, string>
+  signal: AbortSignal
+  emit: (e: LoopEvent) => void
+  requestApproval(req: Pick<ApprovalRequest, 'callId' | 'name' | 'input'>): Promise<boolean>
+}
+export interface ToolJsonSchema {
+  type: 'function'
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+export interface ModelRequest {
+  system: string
+  messages: Message[]
+  tools: ToolJsonSchema[]
+  maxTokens?: number
+  signal: AbortSignal
+  cacheHints?: { system?: boolean; tools?: boolean; messagesAt?: number[] }
+}
+export type ModelStreamEvent =
+  | { type: 'text_delta'; text: string }
+  | { type: 'reasoning_delta'; text: string }
+  | { type: 'reasoning_end'; providerData?: ProviderData }
+  | ToolCall
+  | { type: 'usage'; usage: Usage }
+  | { type: 'done'; stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' }
+
+export interface Provider {
+  readonly id: string
+  listModels(): ModelInfo[]
+  stream(req: ModelRequest): AsyncIterable<ModelStreamEvent>
+}
+export class ProviderError extends Error {
+  constructor(
+    message: string,
+    readonly opts: { status?: number; retryable: boolean; retryAfterMs?: number },
+  ) {
+    super(message)
+    this.name = 'ProviderError'
+  }
+}
+export interface RunTurnInput {
+  sessionDir: string
+  cwd: string
+  transcript: Message[]
+  userText: string
+  images?: QueuedEntry['images']
+  model: ModelRef
+  provider: Provider
+  tools: ToolDef[]
+  approvalMode: ApprovalMode
+  signal: AbortSignal
+  takeSteers: () => QueuedEntry[]
+  requestApproval: ToolContext['requestApproval']
+  deps: {
+    contextWindow: number
+    outputDir: string
+    maxSteps: number
+    now: () => number
+    turn?: number
+    readRegistry?: Map<string, string>
+    home?: string
+    retryMax?: number
+    sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+    persist?: () => Promise<void>
+    beforeModel?: () => Promise<void>
+    onModelCall?: (usage: Usage, status: 'ok' | 'error' | 'aborted', latencyMs: number) => void
+  }
+}

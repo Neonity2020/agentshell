@@ -1,0 +1,38 @@
+import { expect, test } from 'bun:test'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { buildContextBlock, buildSystemPrompt } from '../../src/agent/prompt'
+import { fixture } from './fixture'
+
+test('system prompt has a stable prefix', () => {
+  expect(buildSystemPrompt('/project')).toMatchSnapshot()
+})
+
+test('environment and instructions appear once from home to git root to cwd', async () => {
+  using f = fixture()
+  const cwd = join(f.cwd, 'sub')
+  mkdirSync(cwd)
+  writeFileSync(join(f.home, 'AGENTS.md'), 'home')
+  writeFileSync(join(f.cwd, 'AGENTS.md'), 'project')
+  writeFileSync(join(cwd, 'AGENTS.md'), 'ignored')
+  writeFileSync(join(cwd, 'CLAUDE.md'), 'sub')
+  const git = Bun.spawnSync(['git', 'init', '--quiet', '-b', 'main'], { cwd: f.cwd })
+  expect(git.exitCode).toBe(0)
+  const block = await buildContextBlock(cwd, f.home, Date.UTC(2026, 11, 30))
+  expect(
+    block
+      .replace(cwd, '/project/sub')
+      .replace(/^os: .*$/m, 'os: test')
+      .replace(/^shell: .*$/m, 'shell: test'),
+  ).toMatchSnapshot()
+})
+
+test('a plain folder does not inherit files above it', async () => {
+  using f = fixture()
+  writeFileSync(join(f.root, 'AGENTS.md'), 'unrelated')
+  writeFileSync(join(f.cwd, 'AGENTS.md'), 'included')
+  const block = await buildContextBlock(f.cwd, f.home)
+  expect(block).toContain('git: not a git repository')
+  expect(block).toContain('included')
+  expect(block).not.toContain('unrelated')
+})

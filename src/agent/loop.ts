@@ -1,0 +1,413 @@
+import { randomUUID } from 'node:crypto'
+import { mkdir, realpath, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { TurnEndStatus } from '../shared/protocol'
+import { estimateTokens, OUTPUT_LIMIT, truncateToolOutput } from './context'
+import { buildContextBlock, buildSystemPrompt } from './prompt'
+import { toolJsonSchemas } from './tools/registry'
+import {
+  type LoopEvent,
+  type Message,
+  type ModelRequest,
+  type Part,
+  ProviderError,
+  type RunTurnInput,
+  type ToolCall,
+  type ToolDef,
+  type ToolResult,
+  type ToolResultPart,
+  type Usage,
+} from './types'
+
+export const MAX_STEPS = 50
+
+export function closeOpenToolCalls(
+  transcript: Message[],
+  status: 'interrupted' | 'step_limit',
+  reason: string,
+): ToolResultPart[] {
+  const last = transcript.at(-1)
+  const assistant = last?.role === 'assistant' ? last : transcript.at(-2)
+  if (assistant?.role !== 'assistant') return []
+  const calls = assistant.parts.filter((p) => p.type === 'tool_call')
+  if (!calls.length) return []
+  const parts = last?.role === 'user' ? last.parts : []
+  const existing = new Map(parts.filter((p) => p.type === 'tool_result').map((p) => [p.callId, p]))
+  const unanswered = calls.filter((call) => !existing.has(call.callId))
+  if (!unanswered.length) return []
+  const results = unanswered.map<ToolResultPart>(({ callId, name }) => ({
+    type: 'tool_result',
+    callId,
+    name,
+    isError: true,
+    status,
+    output: reason,
+  }))
+  if (last?.role === 'user') {
+    for (const result of results) existing.set(result.callId, result)
+    last.parts = [
+      ...calls.flatMap((call) => existing.get(call.callId) ?? []),
+      ...parts.filter((p) => p.type !== 'tool_result'),
+    ]
+  } else transcript.push({ role: 'user', parts: results })
+  return results
+}
+
+async function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted()
+  const stop = Promise.withResolvers<never>()
+  const abort = () => stop.reject(signal.reason)
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    return await Promise.race([promise, stop.promise])
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}
+
+function errorText(err: unknown) {
+  return err instanceof Error ? err.message : 'Unexpected error'
+}
+
+function addUsage(total: Usage, usage: Usage) {
+  total.inputTokens += usage.inputTokens
+  total.outputTokens += usage.outputTokens
+  if (usage.cachedTokens !== undefined) total.cachedTokens = (total.cachedTokens ?? 0) + usage.cachedTokens
+  if (usage.cacheWriteTokens !== undefined)
+    total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + usage.cacheWriteTokens
+}
+
+async function* modelStep(
+  input: RunTurnInput,
+  request: () => ModelRequest,
+  total: Usage,
+): AsyncGenerator<LoopEvent, ToolCall[]> {
+  const { provider, signal, deps, transcript } = input
+  const { now } = deps
+  let attempt = 0
+  let stripped = false
+  for (;;) {
+    signal.throwIfAborted()
+    const started = now()
+    yield { type: 'model_call', turn: deps.turn ?? 1, at: started }
+    const parts: Part[] = []
+    let reasoning: Extract<Part, { type: 'reasoning' }> | undefined
+    let usage: Usage = { inputTokens: 0, outputTokens: 0 }
+    try {
+      signal.throwIfAborted()
+      const stream = provider.stream(request())[Symbol.asyncIterator]()
+      let done = false
+      try {
+        while (!done) {
+          signal.throwIfAborted()
+          const result = await abortable(stream.next(), signal)
+          if (result.done) throw new ProviderError('The model stream ended unexpectedly.', { retryable: !parts.length })
+          const event = result.value
+          switch (event.type) {
+            case 'text_delta': {
+              const last = parts.at(-1)
+              if (last?.type === 'text') last.text += event.text
+              else parts.push({ type: 'text', text: event.text })
+              yield { type: 'text', delta: event.text, at: now() }
+              break
+            }
+            case 'reasoning_delta':
+            case 'reasoning_end': {
+              if (!reasoning) {
+                reasoning = { type: 'reasoning', text: '' }
+                parts.push(reasoning)
+              }
+              if (event.type === 'reasoning_delta') {
+                reasoning.text += event.text
+                yield { type: 'reasoning', delta: event.text, at: now() }
+              } else {
+                if (event.providerData) reasoning.providerData = event.providerData
+                reasoning = undefined
+              }
+              break
+            }
+            case 'tool_call':
+              if (parts.some((p) => p.type === 'tool_call' && p.callId === event.callId))
+                throw new Error('Duplicate tool call ID')
+              parts.push(event)
+              break
+            case 'usage':
+              usage = event.usage
+              break
+            case 'done':
+              done = true
+              break
+          }
+        }
+      } finally {
+        // A provider may still be awaiting a chunk after cancellation.
+        if (signal.aborted) void stream.return?.().catch(() => undefined)
+        else await stream.return?.()
+      }
+    } catch (err) {
+      deps.onModelCall?.(usage, signal.aborted ? 'aborted' : 'error', now() - started)
+      if (parts.length) {
+        transcript.push({ role: 'assistant', parts, at: started })
+        yield { type: 'block_end', at: now() }
+      }
+      if (signal.aborted || parts.length || !(err instanceof ProviderError)) throw err
+      if (!stripped && err.opts.status === 400 && /reasoning|thinking|signature|encrypted/i.test(err.message)) {
+        stripped = true
+        for (const msg of transcript) {
+          for (const part of msg.parts) if (part.type === 'reasoning') delete part.providerData
+        }
+        yield { type: 'error', message: 'The model rejected reasoning metadata. Retrying without it.', at: now() }
+        await deps.persist?.()
+        continue
+      }
+      if (!err.opts.retryable || attempt >= (deps.retryMax ?? 3)) throw err
+      const delayMs = err.opts.retryAfterMs ?? Math.min(30000, 1000 * 2 ** attempt) + Math.floor(Math.random() * 501)
+      attempt++
+      yield { type: 'retry', attempt, delayMs, reason: err.message, at: now() }
+      signal.throwIfAborted()
+      if (deps.sleep) await abortable(deps.sleep(delayMs, signal), signal)
+      else await delay(delayMs, undefined, { signal })
+      await deps.beforeModel?.()
+      continue
+    }
+    deps.onModelCall?.(usage, 'ok', now() - started)
+    addUsage(total, usage)
+    transcript.push({ role: 'assistant', parts, at: started })
+    if (attempt) yield { type: 'retry_end', at: now() }
+    yield { type: 'block_end', at: now() }
+    yield {
+      type: 'context',
+      usedTokens: usage.inputTokens ? usage.inputTokens + usage.outputTokens : estimateTokens(transcript),
+      windowTokens: deps.contextWindow,
+      at: now(),
+    }
+    return parts.filter((p) => p.type === 'tool_call')
+  }
+}
+
+interface Job {
+  call: ToolCall
+  tool: ToolDef
+  value: unknown
+}
+type End = Extract<LoopEvent, { type: 'tool_end' }>
+
+async function execute(
+  job: Job,
+  input: RunTurnInput,
+  readRegistry: Map<string, string>,
+  emit: (event: LoopEvent) => void,
+): Promise<ToolResult> {
+  const { tool, value, call } = job
+  const { sessionDir, cwd, signal, deps, requestApproval } = input
+  const start = deps.now()
+  try {
+    signal.throwIfAborted()
+    const result = await tool.execute(value, {
+      sessionId: basename(sessionDir),
+      sessionDir,
+      cwd,
+      callId: call.callId,
+      readRegistry,
+      signal,
+      emit,
+      requestApproval,
+    })
+    result.output = result.output.replaceAll('\r\n', '\n')
+    if (result.output.length > OUTPUT_LIMIT) {
+      const dir = deps.outputDir
+      if (resolve(dir) !== resolve(sessionDir, 'outputs')) throw new Error('Invalid output directory')
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      if ((await realpath(dir)) !== join(await realpath(sessionDir), 'outputs'))
+        throw new Error('Invalid output directory')
+      const id = /^[a-zA-Z0-9_.-]{1,180}$/.test(call.callId) ? call.callId : randomUUID()
+      let file = `${id}.txt`
+      const save = () => writeFile(join(dir, file), result.output, { mode: 0o600, flag: 'wx' })
+      try {
+        await save()
+      } catch (err) {
+        if (!(err instanceof Error && 'code' in err && err.code === 'EEXIST')) throw err
+        file = `${randomUUID()}.txt`
+        await save()
+      }
+      result.outputPath = `outputs/${file}`
+      result.output = truncateToolOutput(result.output, { outputPath: result.outputPath })
+    }
+    return { ...result, durationMs: deps.now() - start }
+  } catch (err) {
+    return { output: errorText(err), isError: true, durationMs: deps.now() - start }
+  }
+}
+
+function toolEnd({ name, callId }: ToolCall | ToolResultPart, result: ToolResult, at: number): End {
+  const { isError = false, status = isError ? 'error' : 'ok', output, exitCode, outputPath, durationMs = 0 } = result
+  return { type: 'tool_end', name, callId, isError, status, output, exitCode, outputPath, durationMs, at }
+}
+
+async function* runBatch(
+  calls: ToolCall[],
+  input: RunTurnInput,
+  readRegistry: Map<string, string>,
+): AsyncGenerator<LoopEvent> {
+  const {
+    tools,
+    signal,
+    approvalMode,
+    requestApproval,
+    deps: { now },
+  } = input
+  const events: LoopEvent[] = []
+  let wake = Promise.withResolvers<void>()
+  const emit = (event: LoopEvent) => {
+    events.push(event)
+    wake.resolve()
+  }
+  const results = new Map<ToolCall, ToolResult>()
+  for (const call of calls) {
+    if (signal.aborted) break
+    const { name, callId } = call
+    const tool = tools.find((t) => t.name === name)
+    const parsed = tool?.schema.safeParse(call.input)
+    if (!tool || !parsed?.success) {
+      const reason = parsed?.error?.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join(', ') ?? 'Unknown tool'
+      results.set(call, { output: `Invalid input: ${reason}`, isError: true, status: 'invalid_input' })
+      continue
+    }
+    const value = parsed.data
+    const description =
+      value && typeof value === 'object' && 'description' in value && typeof value.description === 'string'
+        ? value.description
+        : undefined
+    const req = { name, callId, input: value, description }
+    if (approvalMode === 'ask' && !tool.readOnly) {
+      yield { type: 'approval_request', ...req, at: now() }
+      signal.throwIfAborted()
+      const allowed = await abortable(requestApproval(req), signal)
+      yield { type: 'approval_result', callId, decision: allowed ? 'allow' : 'deny', at: now() }
+      if (!allowed) {
+        results.set(call, { output: 'Error: the user denied this action.', isError: true, status: 'denied' })
+        continue
+      }
+    }
+    const editsContext =
+      name === 'bash' &&
+      value &&
+      typeof value === 'object' &&
+      'command' in value &&
+      typeof value.command === 'string' &&
+      /transcript\.json|\.state\//.test(value.command)
+    yield { type: 'tool_start', ...req, editsContext: editsContext ? true : undefined, at: now() }
+    if (signal.aborted) break
+    void execute({ call, tool, value }, input, readRegistry, emit).then((result) => {
+      if (!signal.aborted) results.set(call, result)
+      wake.resolve()
+    })
+  }
+  // A cancelled sibling must not discard a result that already finished.
+  try {
+    while (results.size < calls.length || events.length) {
+      await abortable(wake.promise, signal)
+      wake = Promise.withResolvers<void>()
+      for (const event of events.splice(0)) yield event
+    }
+  } catch (err) {
+    if (!signal.aborted) throw err
+  }
+  for (const call of calls) {
+    const result = results.get(call)
+    if (result) yield toolEnd(call, result, now())
+  }
+  signal.throwIfAborted()
+}
+
+export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
+  const { deps, transcript, signal, cwd, tools } = input
+  const { now } = deps
+  const start = now()
+  const usage: Usage = { inputTokens: 0, outputTokens: 0 }
+  const readRegistry = deps.readRegistry ?? new Map<string, string>()
+  let status: TurnEndStatus = 'done'
+  let error: string | undefined
+  let commands = 0
+  let failures = 0
+  function user(text: string, images: RunTurnInput['images'], at: number, queueId?: string): LoopEvent {
+    const parts: Part[] = text ? [{ type: 'text', text }] : []
+    for (const image of images ?? []) parts.push({ type: 'image', ...image })
+    transcript.push({ role: 'user', parts, at })
+    return { type: 'user', text, images: images?.length, at, n: deps.turn ?? 1, queueId, queued: false }
+  }
+  try {
+    await deps.beforeModel?.()
+    yield user(input.userText, input.images, start)
+    const home = deps.home ?? process.env.AGENTSHELL_HOME ?? dirname(dirname(input.sessionDir))
+    const context = await buildContextBlock(cwd, home, start)
+    const system = buildSystemPrompt(cwd)
+    const schemas = toolJsonSchemas(tools)
+    function request(): ModelRequest {
+      const messages = transcript.slice()
+      const first = messages[0]
+      if (first?.role === 'user')
+        messages[0] = { ...first, parts: [{ type: 'text', text: `${context}\n` }, ...first.parts] }
+      const cacheHints =
+        input.model.provider === 'anthropic'
+          ? { system: true, tools: true, messagesAt: [messages.length - 1] }
+          : undefined
+      return { system, messages, tools: schemas, signal, cacheHints }
+    }
+    for (let step = 1; step <= deps.maxSteps; step++) {
+      signal.throwIfAborted()
+      if (step > 1) await deps.beforeModel?.()
+      for (const steer of input.takeSteers()) yield user(steer.text, steer.images, steer.at, steer.queueId)
+      await deps.persist?.()
+      const calls = yield* modelStep(input, request, usage)
+      signal.throwIfAborted()
+      if (!calls.length) break
+      if (step === deps.maxSteps) {
+        status = 'max_steps'
+        break
+      }
+      const results: Message = { role: 'user', parts: [], at: now() }
+      transcript.push(results)
+      for (let i = 0; i < calls.length; ) {
+        const begin = i
+        const readOnly = (index: number) => tools.some((tool) => tool.name === calls[index]?.name && tool.readOnly)
+        i++
+        if (readOnly(begin)) while (i < calls.length && i < begin + 4 && readOnly(i)) i++
+        for await (const event of runBatch(calls.slice(begin, i), input, readRegistry)) {
+          if (event.type === 'tool_end') {
+            const { name, callId, output, status, isError } = event
+            results.parts.push({ type: 'tool_result', name, callId, output, status, isError })
+            commands++
+            if (isError) failures++
+          }
+          yield event
+        }
+      }
+      await deps.persist?.()
+    }
+  } catch (err) {
+    if (signal.aborted) status = 'interrupted'
+    else {
+      status = 'error'
+      error = errorText(err)
+      yield { type: 'error', message: error, at: now() }
+    }
+  }
+  const limited = status === 'max_steps'
+  const reason = limited ? 'Step limit reached (MAX_STEPS); this tool was not run.' : 'Tool call interrupted.'
+  for (const result of closeOpenToolCalls(transcript, limited ? 'step_limit' : 'interrupted', reason)) {
+    commands++
+    failures++
+    yield toolEnd(result, result, now())
+  }
+  try {
+    await deps.persist?.()
+  } catch (err) {
+    status = 'error'
+    const message = errorText(err)
+    if (message !== error) yield { type: 'error', message, at: now() }
+    error = message
+  }
+  yield { type: 'turn_end', status, error, commands, failures, usage, durationMs: now() - start, at: now() }
+}

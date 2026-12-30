@@ -4,6 +4,20 @@ import { error } from './http'
 /** Paths that answer without a bearer token. Keep this list short on purpose. */
 export const UNAUTHENTICATED_PATHS = new Set(['/api/ping'])
 
+export function createRedactor(...apiKeyEnvs: string[]) {
+  const keys = ['AGENTSHELL_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', ...apiKeyEnvs]
+  // A shorter credential may be a prefix of a longer one.
+  const secrets = keys
+    .map((key) => process.env[key] ?? '')
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+  return (text: string) => {
+    let safe = text.replace(/([?&](?:token|ticket|api[_-]?key)=)[^&#\s"]+/gi, '$1[redacted]')
+    for (const secret of secrets) safe = safe.replaceAll(secret, '[redacted]')
+    return safe
+  }
+}
+
 export interface AuthOptions {
   token: string
   /** Origins allowed on state-changing requests besides the server's own, e.g. the Vite dev server's. */

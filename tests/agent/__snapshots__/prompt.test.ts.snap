@@ -1,0 +1,26 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`system prompt has a stable prefix 1`] = `
+"You are a coding agent working in /project. You complete the user's task by reading files, editing them and running commands with the tools provided.
+
+Rules:
+- Read a file before editing it; prefer \`edit\` over rewriting a whole file with \`write\`.
+- Use \`bash\` with a short \`description\` in active voice. Never put secrets in commands.
+- When the task is done, reply without a tool call and say what you produced and where.
+- If a tool result looks truncated, read the full output file it names before guessing."
+`;
+
+exports[`environment and instructions appear once from home to git root to cwd 1`] = `
+"<context>
+cwd: /project/sub
+os: test
+shell: test
+date: 2026-12-30
+git: main
+</context>
+<agents-md>
+home
+project
+sub
+</agents-md>"
+`;

@@ -1,0 +1,205 @@
+import { expect, test } from 'bun:test'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { MAX_STEPS } from '../../src/agent/loop'
+import { ProviderError } from '../../src/agent/types'
+import { createRedactor } from '../../src/server/auth'
+import { SessionController } from '../../src/server/controller'
+import { SessionStore } from '../../src/server/store'
+import { transcriptSchema, type WireEvent } from '../../src/shared/protocol'
+import { fixture } from '../agent/fixture'
+
+async function controller(f: ReturnType<typeof fixture>, listener?: (e: WireEvent) => void) {
+  const store = await SessionStore.create(f.home, { model: f.input.model, cwd: f.cwd, approvalMode: 'ask' })
+  const events: WireEvent[] = []
+  const session = new SessionController(store, {
+    provider: f.provider,
+    contextWindow: 1000,
+    requestApproval: f.input.requestApproval,
+    onEvent(event) {
+      events.push(event)
+      listener?.(event)
+    },
+  })
+  return { store, session, events }
+}
+const toolCalls = [{ name: 'read', input: { path: 'missing' } }]
+const images = [{ path: 'attachments/test.png', mediaType: 'image/png' }]
+
+test('busy steer reaches the next step, follow-up waits until the turn is finished', async () => {
+  using f = fixture([{ toolCalls }, { text: 'done' }, { text: 'again' }])
+  const { session, events } = await controller(f, (e) => {
+    if (e.type === 'tool_start') {
+      session.send('later', [], 'queue')
+      session.send('steer', images)
+    }
+  })
+  session.send('first')
+  expect(await session.settled).toBe('done')
+  expect(events.filter((e) => e.type === 'user' && !e.queued).map((e) => e.type === 'user' && e.text)).toEqual([
+    'first',
+    'steer',
+    'later',
+  ])
+  expect(f.provider.requests[1]?.messages.at(-1)?.parts[1]).toMatchObject(images[0] ?? {})
+  expect(events.filter((e) => e.type === 'model_call').map((e) => e.turn)).toEqual([1, 1, 2])
+  expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1))
+  expect(session.followups).toHaveLength(0)
+})
+
+test('late steer and follow-up dispatch in arrival order after done', async () => {
+  using f = fixture([{ text: 'one' }, { text: 'two' }, { text: 'three' }])
+  const { session, events } = await controller(f, (e) => {
+    if (e.type === 'text' && e.delta === 'one') {
+      session.send('second')
+      session.send('third', [], 'queue')
+    }
+  })
+  session.send('first')
+  await session.settled
+  expect(events.filter((e) => e.type === 'model_call').map((e) => e.turn)).toEqual([1, 2, 3])
+  expect(
+    events
+      .filter((e) => e.type === 'user')
+      .filter((e) => !e.queued)
+      .map((e) => e.text),
+  ).toEqual(['first', 'second', 'third'])
+})
+
+test('an error leaves undelivered requests queued instead of retrying them', async () => {
+  using f = fixture([{ error: new Error('stopped') }])
+  const { session } = await controller(f, (e) => {
+    if (e.type === 'model_call') {
+      session.send('hold')
+      session.send('hold too', [], 'queue')
+    }
+  })
+  session.send('first')
+  expect(await session.settled).toBe('error')
+  expect(session.busy).toBe(false)
+  expect(session.followups.map((e) => e.text)).toEqual(['hold', 'hold too'])
+  expect(f.provider.requests).toHaveLength(1)
+})
+
+test('an undelivered steer starts a new turn after max_steps', async () => {
+  using f = fixture([...Array(MAX_STEPS).fill({ toolCalls }), { text: 'finished' }])
+  const { session, events } = await controller(f, (e) => {
+    if (e.type === 'tool_end' && e.status === 'step_limit') session.send('continue')
+  })
+  session.send('first')
+  expect(await session.settled).toBe('done')
+  expect(events.filter((e) => e.type === 'turn_end').map((e) => e.status)).toEqual(['max_steps', 'done'])
+  expect(f.provider.requests.at(-1)?.messages.at(-1)?.parts).toEqual([{ type: 'text', text: 'continue' }])
+})
+
+test('a new message sent from interrupted turn_end starts immediately and saves after the old turn', async () => {
+  using f = fixture([{ text: 'partial' }, { text: 'done' }])
+  const { session, store, events } = await controller(f, (e) => {
+    if (e.type === 'text' && e.delta === 'partial') session.interrupt()
+    if (e.type === 'turn_end' && e.status === 'interrupted') session.send('new request')
+  })
+  session.send('first')
+  expect(await session.settled).toBe('interrupted')
+  expect(await session.settled).toBe('done')
+  expect(events.filter((e) => e.type === 'user')).toMatchObject([
+    { text: 'first', queued: false, n: 1 },
+    { text: 'new request', queued: false, n: 2 },
+  ])
+  expect(JSON.parse(readFileSync(join(store.dir, '.state/meta.json'), 'utf8'))).toMatchObject({
+    status: 'done',
+    turn: 2,
+    seq: session.seq,
+  })
+})
+
+test('approval wait keeps a valid saved transcript and interrupt returns all messages in order', async () => {
+  using f = fixture([{ toolCalls: [{ name: 'write', input: { path: 'new', content: 'ok' } }, ...toolCalls] }])
+  const pending = Promise.withResolvers<boolean>()
+  const ready = Promise.withResolvers<void>()
+  f.input.requestApproval = () => {
+    ready.resolve()
+    return pending.promise
+  }
+  const { session, events, store } = await controller(f)
+  const load = () => transcriptSchema.parse(JSON.parse(readFileSync(join(store.dir, 'transcript.json'), 'utf8')))
+  session.send('first')
+  await ready.promise
+  expect(load()).toHaveLength(1)
+  session.send('follow', images, 'queue')
+  session.send('steer')
+  session.interrupt()
+  session.interrupt()
+  expect(await session.settled).toBe('interrupted')
+  expect(load().at(-1)?.parts).toMatchObject([{ status: 'interrupted' }, { status: 'interrupted' }])
+  expect(events.at(-1)).toMatchObject({ type: 'turn_end', giveBack: [{ text: 'follow', images }, { text: 'steer' }] })
+  expect(events.filter((e) => e.type === 'returned')).toHaveLength(2)
+  expect(session.followups).toHaveLength(0)
+  expect(session.stopping).toBe(false)
+})
+
+test('valid disk edits reload before the next turn and malformed edits are never overwritten', async () => {
+  using f = fixture([{ text: 'one' }, { text: 'two' }])
+  const { store, session } = await controller(f)
+  session.send('first')
+  await session.settled
+  const file = join(store.dir, 'transcript.json')
+  const disk = [{ role: 'user', parts: [{ type: 'text', text: 'changed' }] }]
+  writeFileSync(file, JSON.stringify(disk))
+  session.send('second')
+  await session.settled
+  expect(f.provider.requests[1]?.messages[0]?.parts.at(-1)).toEqual({ type: 'text', text: 'changed' })
+  writeFileSync(file, '[')
+  session.send('third')
+  expect(await session.settled).toBe('error')
+  expect(JSON.parse(readFileSync(join(store.dir, '.state/meta.json'), 'utf8')).status).toBe('error')
+  expect(readFileSync(file, 'utf8')).toBe('[')
+  expect(f.provider.requests).toHaveLength(2)
+})
+
+test('retry uses edits made during backoff and refuses a malformed transcript', async () => {
+  const error = new ProviderError('busy', { retryable: true, retryAfterMs: 1 })
+  using f = fixture([{ error }, { text: 'ok' }, { error }, { text: 'never sent' }])
+  let data = JSON.stringify([{ role: 'user', parts: [{ type: 'text', text: 'updated' }] }])
+  const { session, store } = await controller(f, (e) => {
+    if (e.type === 'retry') writeFileSync(join(store.dir, 'transcript.json'), data)
+  })
+  session.send('original')
+  expect(await session.settled).toBe('done')
+  const messages = f.provider.requests[1]?.messages
+  expect(messages).toHaveLength(1)
+  expect(messages?.[0]?.parts.at(-1)).toEqual({ type: 'text', text: 'updated' })
+  data = '['
+  session.send('second')
+  expect(await session.settled).toBe('error')
+  expect(f.provider.requests).toHaveLength(3)
+  expect(readFileSync(join(store.dir, 'transcript.json'), 'utf8')).toBe(data)
+})
+
+test('journal filters provider credentials, query tickets and structured auth fields', async () => {
+  using f = fixture()
+  const name = 'AGENTSHELL_TEST_CREDENTIAL'
+  const value = crypto.randomUUID()
+  const other = crypto.randomUUID()
+  const original = process.env[name]
+  try {
+    process.env[name] = value
+    const store = await SessionStore.create(
+      f.home,
+      { cwd: f.cwd, model: f.input.model, approvalMode: 'ask' },
+      createRedactor(name),
+    )
+    store.append(1, Date.now(), 'error', { message: `provider ${value} ?ticket=${other}&page=2` })
+    store.append(1, Date.now(), 'tool_call', {
+      tool: 'read',
+      callId: 't',
+      args: { headers: { authorization: other, 'x-api-key': other }, status: value, kind: value, decision: value },
+    })
+    const data = readFileSync(join(store.dir, 'journal.jsonl'), 'utf8')
+    expect(data.includes(value) || data.includes(other)).toBe(false)
+    expect(data.match(/\[redacted\]/g)).toHaveLength(7)
+    expect(data).toContain('&page=2')
+  } finally {
+    if (original === undefined) delete process.env[name]
+    else process.env[name] = original
+  }
+})

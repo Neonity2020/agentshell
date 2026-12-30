@@ -1,6 +1,8 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.2 · 状态：M0 已完成，M1 起待实施
+> 版本：v1.3 · 状态：M0、M1 已完成，M2 待实施
+>
+> **v1.3**：明确 M1 工具上下文、落盘时机与 CLI 入口。CLI 先接入本地会话写入，M2 补齐 HTTP、锁、回放和订阅，M4 加入 git 快照。
 > 本文档是新项目的唯一事实来源。人和 coding agent 都以它为准：类型、接口、事件名、文件布局、验收标准都在这里定义。实现与本文冲突时，先改本文再改代码。
 >
 > **v1.2（2026-12-30）**：落入评审 A2–A6——transcript 的 `providerData` 透传（§6.3、§7.1、§7.6）；`tool_call`/`tool_result` 配对不变式与中断补结果（§5、§6.3、§7.2、§7.3、§7.6）；压缩切点规则（§7.4）；SSE `hello`/`seq` 续传改为"以 helloSeq 为界拼接"（§9.1、§9.3、§9.4、§11.2）；steer 在 turn 结束时的去向与 `QueuedEntry`（§5、§7.2、§7.3、§9.1、§9.2、§11.3）。
@@ -58,7 +60,7 @@
 | 前端 | React 19 + **TanStack Router**（纯客户端 SPA） | `@tanstack/react-router` ^1.172 + `@tanstack/router-plugin` 文件路由；Vite 8 只做构建和开发服务器 |
 | 服务端 | **`Bun.serve`**（`src/server/`），不依赖 Web 框架 | 一个 Bun 进程掌管监听；`src/server/router.ts` 是自带的小型路径路由；SSE 直接返回带 `ReadableStream` 的 `Response` |
 | 数据请求缓存 | TanStack Query | 仅用于会话列表 / 设置等非流式数据；对话流不走 Query |
-| 模型接入 | `ai` (Vercel AI SDK) ^7 作为 **provider 适配层** | 只在 `src/agent/provider/` 里出现；引擎与 UI 不 import `ai` |
+| 模型接入 | `ai` ^7，官方 `@ai-sdk/anthropic` 与 `@ai-sdk/openai` 适配器 | 只在 `src/agent/provider/` 里出现；引擎与 UI 不 import `ai` |
 | 校验 | zod ^4 | 所有外部边界（HTTP body、工具入参、设置）都用 zod；工具 schema 用 `z.toJSONSchema()` 发给模型 |
 | 样式 | CSS 变量 + 原生 CSS（Tailwind v4 可选） | 色板/间距必须定义为 CSS 变量，支持 `[data-theme="dark"\|"light"]` |
 | Markdown | `react-markdown` + `remark-gfm` + 代码高亮（`shiki`，按需加载） | 禁止 `dangerouslySetInnerHTML` 渲染模型输出 |
@@ -81,6 +83,7 @@
 | `AGENTSHELL_EXTRA_ORIGINS` | 空 | 逗号分隔；非 GET 请求额外放行的 `Origin`（dev 启动器自动填入 Vite 的 origin） |
 | `AGENTSHELL_STATIC_DIR` | `dist` | SPA 构建产物目录（相对项目根）；`-` 关闭静态服务 |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — | provider 凭据（M1 起从 env 读；M4 起可存 `$AGENTSHELL_HOME/auth.json`，0600） |
+| `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` | — | Anthropic 兼容服务根地址（末尾的 `/v1` 可省略）和可选 Bearer 认证，显式配置的 key 优先。配置文件中的 `providers.anthropic.baseURL` 直接作为 SDK 前缀使用 |
 
 `package.json` 脚本（强制）：
 
@@ -170,6 +173,7 @@ agentshell/
 │   │   │   └── ai-sdk.ts          # 基于 ai@7 streamText 的实现
 │   │   └── tools/
 │   │       ├── registry.ts        # ToolDef 列表 + JSON Schema 导出
+│   │       ├── files.ts           # 工具路径解析、读取记录与写入前检查
 │   │       ├── read.ts  write.ts  edit.ts  bash.ts  glob.ts  grep.ts
 │   ├── server/
 │   │   ├── main.ts                # 生产入口：读配置 → Bun.serve → READY 行 + server.json（§4.2）
@@ -331,6 +335,7 @@ export type Part =
 1. journal 只追加，不改写；损坏的尾行（进程崩溃留下）读取时跳过并在日志里警告。
 2. 只记录「事实」；瞬时的文本增量（delta）不进 journal——一次模型调用的文本在 `assistant` 记录里一次性落盘。
 3. `replay.ts` 把 journal 记录映射成与实时完全同构的 wire 事件（§9.3），历史回放与实时流共用 `applyEvent`。
+4. journal 和 CLI 输出在写出前统一脱敏，包括已配置的凭据值、URL 里的 token / ticket 及工具参数中的嵌套认证字段。模型的原始消息与 `providerData` 保留在 transcript 中。
 
 ---
 
@@ -368,6 +373,8 @@ export interface ToolResult {
 }
 
 export interface ToolContext {
+  callId: string                          // 关联 tool_output 和 outputs 文件
+  readRegistry: Map<string, string>        // realpath → mtimeMs:size:sha256 前 16 位，按会话隔离
   sessionId: string
   cwd: string
   sessionDir: string
@@ -375,6 +382,14 @@ export interface ToolContext {
   emit: (e: LoopEvent) => void               // 让工具发实时事件（如 tool_output）
   requestApproval(req: { callId: string; name: string; input: unknown }): Promise<boolean>
 }
+
+export interface ToolJsonSchema {
+  type: 'function'
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+export interface ModelInfo extends ModelRef { contextWindow?: number }
 
 export interface ModelRequest {
   system: string
@@ -407,7 +422,7 @@ export class ProviderError extends Error {
 }
 ```
 
-`src/agent/provider/ai-sdk.ts` 用 `ai@7` 的 `streamText({ model, system, messages, tools, abortSignal })` 消费 `fullStream`，逐项映射成 `ModelStreamEvent`；工具入参由 `ai` 的 schema 校验失败时按「工具参数无效」返回给模型而不是抛错。消息转换的方向同样只有一条：适配器把 `Message[]` 转成 AI SDK 的 `ModelMessage[]`，`reasoning` / `tool_call` / `tool_result` part 上的 `providerData` **原样**放进对应的 `providerOptions`（不解释、不过滤）；`fullStream` 里完整推理块的 `providerMetadata` 映射为 `reasoning_end`，工具调用的映射为 `tool_call.providerData`。provider 配置来自 `$AGENTSHELL_HOME/config.json`：
+`src/agent/provider/ai-sdk.ts` 用 `ai@7` 的 `streamText({ model, system, messages, tools, abortSignal })` 消费 `stream`（原 `fullStream`），逐项映射成 `ModelStreamEvent`；工具入参由 `ai` 的 schema 校验失败时按「工具参数无效」返回给模型而不是抛错。消息转换的方向同样只有一条：适配器把 `Message[]` 转成 AI SDK 的 `ModelMessage[]`，`reasoning` / `tool_call` / `tool_result` part 上的 `providerData` **原样**放进对应的 `providerOptions`（不解释、不过滤）；流里完整推理块的 `providerMetadata` 映射为 `reasoning_end`，工具调用的映射为 `tool_call.providerData`。provider 配置来自 `$AGENTSHELL_HOME/config.json`：
 
 ```jsonc
 // config.json
@@ -423,6 +438,9 @@ export class ProviderError extends Error {
   "pricing": { /* "provider/model": { inputPerM, outputPerM, cachedPerM? } */ }
 }
 ```
+
+适配器按 SDK 的推理块 ID 收集 `reasoning-start`、`reasoning-delta`、`reasoning-end` 上最后一次出现的
+`providerMetadata`，在块结束时一次性交给引擎。只有签名的空增量不发给 UI。
 
 ### 7.2 Turn 生命周期（`runTurn`）
 
@@ -442,9 +460,19 @@ interface RunTurnInput {
   signal: AbortSignal
   takeSteers: () => QueuedEntry[]           // 取走待插入的 steer（§9.2；带图片引用；可为空）
   requestApproval: (req) => Promise<boolean>
-  deps: { contextWindow: number; outputDir: string; maxSteps: number; now: () => number }
+  deps: {
+    contextWindow: number; outputDir: string; maxSteps: number; now: () => number
+    turn?: number; readRegistry?: Map<string, string>; home?: string
+    retryMax?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+    persist?: () => Promise<void>; beforeModel?: () => Promise<void>
+    onModelCall?: (usage: Usage, status: 'ok' | 'error' | 'aborted', latencyMs: number) => void
+  }
 }
 ```
+
+控制器注入会话级读取记录、turn 号与持久化回调。调用前检查外部修改并落盘；有工具的 assistant 消息与对应结果一起提交，
+等待审批和执行中保留上一个完整版本。中断、错误与步数用尽时先补齐结果再落盘。完整压缩调用与恢复流程在 M4 接入。
+引擎在请求首条 user 消息前加环境块，原始用户输入单独保留，journal 不重复记录环境块。
 
 **算法**
 
@@ -495,7 +523,7 @@ END（唯一出口，所有路径都经过）:
       // giveBack 由 Controller 在转发这条事件时按 §7.3 填上；loop 本身不碰队列
 ```
 
-**并行执行规则**：同一批 tool calls 里，连续的 `readOnly` 调用可并发，遇到非 readOnly 则成为批次边界；任何情况下 transcript 里的 `tool_result` 顺序必须与 `tool_call` 顺序一致。
+**并行执行规则**：同一批 tool calls 里，连续的 `readOnly` 调用可并发，遇到非 readOnly 则成为批次边界；任何情况下 transcript 里的 `tool_result` 顺序必须与 `tool_call` 顺序一致。中断时保留已完成的结果，即使同批次中更早的调用仍未完成，也只对缺失的结果补 `interrupted`。
 
 ### 7.3 中断（interrupt）
 
@@ -507,7 +535,7 @@ END（唯一出口，所有路径都经过）:
   - `done` / `max_steps`：剩余的 steer 转为 follow-up（与原 follow-up 合并，按到达顺序），随后按 §9.1「轮询派发」立刻作为新 turn 发出。
   - `error`：剩余的 steer 同样转为 follow-up，但**不自动派发**——它们留在队列里可见、可撤回，等用户再次发送消息或点「重试」时一并处理（自动重发很可能再撞同一个错误）。
 - `giveBack` 由 Controller 在转发 loop 的 `turn_end` 时填上；loop 本身不碰队列。
-- 中断后会话立即可接受新消息（下一个 turn）。
+- 中断后会话立即可接受新消息（下一个 turn）。未自动派发下一轮时，在发出 `turn_end` 时会话已空闲，事件接收者可以立即发送；新一轮等上一轮的状态写完后再落盘。
 
 ### 7.4 上下文管理（`context.ts`）
 
@@ -563,6 +591,7 @@ git: {branch or "not a git repository"}
 
 - 可重试：HTTP 408/409/425/429/5xx、网络错误（`ECONNRESET` / `fetch failed` / 超时）、流中途断开（未收到任何内容时）。
 - 退避：`delay = min(30_000, 1000 * 2^attempt) + jitter(0..500ms)`；尊重 `Retry-After`；最多 3 次（`retryMax`）。
+- 退避结束后按 §6.3 重新检查 transcript，使用最新有效内容重建请求。若磁盘内容损坏则停止，不发送旧请求或覆盖用户的改动。
 - 事件：开始重试前 `{type:'retry', attempt, delayMs, reason}`；恢复后发 `{type:'retry_end'}`。
 - 不可重试（401/403/400 上下文超限）或重试用尽：`turn_end {status:'error', error: string}`，并且 `state.phase='idle'`、`busy=false`，用户消息可重新发送（原文保留在输入框或由 UI 提供「重试」）。`error` 的 message 必须是人类可读的一句话，原始 body 写 `journal` 的 `error` 记录。
 - **reasoning 元数据被拒**（HTTP 400 且错误文本提到 reasoning / thinking / signature / encrypted）：把 transcript 中全部 `reasoning` part 的 `providerData` 丢弃（文本保留给 UI），journal 记一条 `error`，重试本次调用一次；仍失败 → 按 `error` 结束。这是切换模型后旧 provider 的元数据不被接受时的退路，正常情况不会走到。
@@ -586,6 +615,8 @@ git: {branch or "not a git repository"}
 **共享约束**
 
 - 所有工具输出都经过 `truncateToolOutput(output, {limit: 30_000, outputPath})`；超限时写 `outputs/<callId>.txt` 并在文本里给出相对路径。
+- `read` 识别截断提示里的 `outputs/<文件名>.txt`，优先从本会话读取已保存的输出。其它路径仍相对 cwd。
+- 文件名不安全或已存在时为该次输出分配独立文件名，避免覆盖旧输出；`outputPath` 始终返回实际相对路径。
 - 每批 tool call 执行前，先对 `bash.command` 做 **transcript 路径检测**：若命令字面包含 `transcript.json`（或 `.state/`），`tool_start` 事件带 `editsContext: true`，UI 显示「The model is editing its context」提示（纯展示）。
 - `read` 的结果超过 2000 行时在末尾提示 `[… use offset to read more …]`。
 - `edit`/`write` 成功后增量更新 `readRegistry`。
@@ -994,6 +1025,8 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 - `bun run cli -- -p "<task>" [--cwd DIR] [--model provider/id]`：headless。复用 `runTurn`（不经过 HTTP），事件以人类可读格式打到 **stderr**，最终回复打到 **stdout**；退出码：`0` 成功、`1` 出错、`130` 被中断。
 - `bun run cli`（无 `-p`）：最小 REPL（读行 → 发消息 → 打印事件 → 等 turn 结束）。REPL 不需要花哨 TUI，但 Ctrl-C 要能中断当前 turn。
 - CLI 与 Web 共享同一套 `store.ts` / `SessionController`（无 HTTP 也要能 journal、快照）。
+- M1 每次启动新建一个会话，REPL 各轮复用它；审批默认拒绝，只有明确同意或配置 `auto` 才会执行写操作。
+  **v1 没有 bash 沙箱，命令以当前用户权限运行。** CLI 的 provider 配置和参数均经 zod 校验。
 
 ---
 
@@ -1073,13 +1106,16 @@ const fake = scriptedProvider([
 - [x] 生产入口 `bun run start`：READY 行、`server.json`（0600）、`dist/` 静态文件 + SPA 回退、SIGTERM 退出，有端到端测试。
 - [x] CI：`.github/workflows/ci.yml`（lint → build → typecheck → test，macOS + Linux），在 `Neonity2020/agentshell` 的每次推送和 PR 上运行。
 
-### M1 — 引擎 + 工具 + CLI（约 2 天）
-- [ ] `src/shared/protocol.ts`、`src/agent/types.ts` 按 §6/§7 定义完整。
-- [ ] `runTurn` 按 §7.2 实现，通过 `FakeProvider` 的全部 `loop` 测试（含 steer/queue/abort/retry/审批、配对不变式、`providerData` 透传）；`compactionCut` 通过 `context` 的切点测试。
-- [ ] 六个工具按 §8 实现并通过 `tools` 测试；截断 + `outputs/` 落盘。
-- [ ] 系统提示 + context 块（§7.5）；`prompt.test.ts` 快照测试。
-- [ ] `bun run cli -- -p "…" --cwd /tmp/x` 用真实模型手动冒烟通过（不进 CI）；FakeProvider 版 CLI 测试进 CI。
-- [ ] **DoD**：全部 `loop`/`tools`/`prompt` 测试绿；`agent/` 无框架 import（可用 grep 断言）。
+### M1 — 引擎 + 工具 + CLI（已完成，2026-12-30）
+- [x] `src/shared/protocol.ts`、`src/agent/types.ts` 按 §6/§7 定义完整。
+- [x] `runTurn` 按 §7.2 实现，通过 `FakeProvider` 的全部 `loop` 测试（含 steer/queue/abort/retry/审批、配对不变式、`providerData` 透传）；`compactionCut` 通过 `context` 的切点测试。
+- [x] 六个工具按 §8 实现并通过 `tools` 测试；截断 + `outputs/` 落盘。
+- [x] 系统提示 + context 块（§7.5）；`prompt.test.ts` 快照测试。
+- [x] `bun run cli -- -p "…" --cwd /tmp/x` 用真实模型手动冒烟通过（不进 CI）；FakeProvider 版 CLI 测试进 CI。
+- [x] **DoD**：全部 `loop`/`tools`/`prompt` 测试绿；`agent/` 无框架 import（可用 grep 断言）。
+
+本地验收通过 lint、构建、类型检查和 96 项测试。真实模型仅在临时空目录手动运行一次，返回预期文本，未调用工具。
+离线测试另用 Anthropic SDK 验证了读取文件后第二次请求中的推理签名和工具结果。
 
 ### M2 — 会话服务：store / controller / SSE / API（约 2 天）
 - [ ] `store.ts`（会话目录、原子写、journal、锁）、`replay.ts`、`controller.ts`、`sse.ts`、`auth.ts`、`hub.ts`。
