@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
 import { APICallError } from 'ai'
+import { z } from 'zod'
 import { aiSdkProvider, providerError, toModelMessages } from '../../src/agent/provider/ai-sdk'
 import { TOOLS, toolJsonSchemas } from '../../src/agent/tools/registry'
 import type { ModelRequest } from '../../src/agent/types'
@@ -112,7 +113,20 @@ test('Anthropic SDK carries thinking signatures across a real tool round trip wi
     usage: { inputTokens: 6, outputTokens: 7 },
   })
   expect(bodies).toHaveLength(2)
-  expect(JSON.stringify(bodies[0]).match(/"cache_control":\{"type":"ephemeral"\}/g)).toHaveLength(3)
+  const breakpoint = { cache_control: { type: 'ephemeral' } }
+  for (const body of bodies) {
+    const payload = z
+      .object({
+        system: z.array(z.unknown()),
+        tools: z.array(z.unknown()),
+        messages: z.array(z.object({ content: z.array(z.unknown()) })),
+      })
+      .parse(body)
+    expect(JSON.stringify(body).match(/"cache_control":\{"type":"ephemeral"\}/g)).toHaveLength(3)
+    expect(payload.system.at(-1)).toMatchObject(breakpoint)
+    expect(payload.tools.at(-1)).toMatchObject(breakpoint)
+    expect(payload.messages.at(-1)?.content.at(-1)).toMatchObject(breakpoint)
+  }
   expect(bodies[1]).toMatchObject({
     messages: [
       { role: 'user' },

@@ -5,10 +5,15 @@ import { error } from './http'
 export const UNAUTHENTICATED_PATHS = new Set(['/api/ping'])
 
 export function createRedactor(...apiKeyEnvs: string[]) {
-  const keys = ['AGENTSHELL_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', ...apiKeyEnvs]
+  return createRedactorWithValues(apiKeyEnvs.map((key) => process.env[key] ?? ''))
+}
+
+export function createRedactorWithValues(values: string[]) {
+  const keys = ['AGENTSHELL_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']
   // A shorter credential may be a prefix of a longer one.
   const secrets = keys
     .map((key) => process.env[key] ?? '')
+    .concat(values)
     .filter(Boolean)
     .sort((a, b) => b.length - a.length)
   return (text: string) => {

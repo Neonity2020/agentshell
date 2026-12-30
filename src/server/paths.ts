@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { constants, lstatSync, realpathSync, writeFileSync } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { basename, extname, join, resolve, sep } from 'node:path'
-import type { ImageInput, QueuedEntry } from '../shared/protocol'
+import { attachmentPath, type ImageInput, MAX_IMAGE, type QueuedEntry } from '../shared/protocol'
 import { ApiError } from './http'
 import type { SessionStore } from './store'
 
@@ -13,7 +13,6 @@ const images = new Map([
   ['.gif', 'image/gif'],
   ['.webp', 'image/webp'],
 ])
-const MAX_IMAGE = 4 * 1024 * 1024
 const forbidden = () => new ApiError('forbidden', 'File is outside this session.')
 const missing = () => new ApiError('not_found', 'File not found.')
 function inside(root: string, path: string) {
@@ -51,9 +50,13 @@ export function saveImages(store: SessionStore, inputs: ImageInput[] = []): Queu
 }
 
 export async function preview(store: SessionStore, raw: string) {
-  const path = await realpath(resolve(store.meta.cwd, raw)).catch(() => null)
+  const output = /^outputs\/[\w.-]+\.txt$/.test(raw) && (await Bun.file(join(store.dir, raw)).exists())
+  const attachment = attachmentPath.safeParse(raw).success
+  const root = output || attachment ? store.dir : store.meta.cwd
+  const path = await realpath(resolve(root, raw)).catch(() => null)
   if (!path) throw missing()
   const home = await realpath(store.home)
+  if (attachment && path !== join(home, 'sessions', store.meta.id, raw)) throw forbidden()
   if (inside(home, path)) {
     if (!inside(join(home, 'sessions', store.meta.id), path) && !inside(join(home, 'screenshots'), path))
       throw forbidden()

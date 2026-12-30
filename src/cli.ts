@@ -4,11 +4,9 @@ import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
-import { createProvider } from './agent/provider'
 import type { Provider } from './agent/types'
-import { createRedactor } from './server/auth'
-import { agentSettings, contextWindowFor } from './server/config'
 import { SessionController } from './server/controller'
+import { SettingsStore } from './server/settings'
 import { SessionStore } from './server/store'
 import { modelRefSchema, type WireEvent } from './shared/protocol'
 
@@ -24,7 +22,7 @@ const flags = z.strictObject({
     .regex(/^[^\s/]+\/\S+$/)
     .optional(),
 })
-async function settings(argv: string[]) {
+async function settings(argv: string[], provider?: Provider) {
   const { values } = parseArgs({
     args: argv[0] === '--' ? argv.slice(1) : argv,
     options: { prompt: { type: 'string', short: 'p' }, cwd: { type: 'string' }, model: { type: 'string' } },
@@ -36,26 +34,25 @@ async function settings(argv: string[]) {
       .min(1)
       .parse(process.env.AGENTSHELL_HOME ?? join(homedir(), '.agentshell')),
   )
-  const config = agentSettings(home)
+  const settingsStore = new SettingsStore(home, provider)
+  const { config } = settingsStore
   const cwd = await realpath(args.cwd)
   if (!(await stat(cwd)).isDirectory()) throw new Error('Expected a directory')
   const ref = args.model
   const model = ref
     ? modelRefSchema.parse({ provider: ref.slice(0, ref.indexOf('/')), id: ref.slice(ref.indexOf('/') + 1) })
     : config.defaultModel
-  const approvalMode = config.approvalMode
-  const contextWindow = contextWindowFor(config, model)
-  return { home, cwd, approvalMode, model, contextWindow, providers: config.providers, prompt: args.prompt }
+  return { home, cwd, approvalMode: config.approvalMode, model, settingsStore, prompt: args.prompt }
 }
 
 export async function runCli(argv: string[], provider?: Provider): Promise<number> {
-  const args = await settings(argv).catch(() => null)
+  const args = await settings(argv, provider).catch(() => null)
   if (!args) {
     console.error(`Invalid CLI arguments, workspace or configuration.\n${usage}`)
     return 1
   }
-  const { home, cwd, approvalMode, model, contextWindow, providers, prompt } = args
-  const redact = createRedactor(...Object.values(providers ?? {}).flatMap((p) => p.apiKeyEnv ?? []))
+  const { home, cwd, approvalMode, model, settingsStore, prompt } = args
+  const { redact } = settingsStore
   const log = (message: string) => console.error(redact(message))
   const terminal = process.stdin.isTTY === true
   let rl: ReturnType<typeof createInterface> | undefined
@@ -98,8 +95,7 @@ export async function runCli(argv: string[], provider?: Provider): Promise<numbe
   try {
     store = await SessionStore.create(home, { cwd, model, approvalMode }, redact)
     controller = new SessionController(store, {
-      provider: provider ?? createProvider({ model, sessionDir: store.dir, providers }),
-      contextWindow,
+      ...settingsStore.options(store),
       onEvent,
       async requestApproval(req) {
         if (!terminal || !rl) {

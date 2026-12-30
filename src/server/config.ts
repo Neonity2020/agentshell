@@ -86,22 +86,34 @@ export function loadConfig(
   }
 }
 
-export function agentSettings(home: string) {
+export function readAgentConfig(home: string) {
   const path = join(home, 'config.json')
   try {
-    const config = configSchema.parse(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {})
-    return {
-      ...config,
-      defaultModel: config.defaultModel ?? { provider: 'anthropic', id: 'claude-sonnet-4-6' },
-      approvalMode: config.approvalMode ?? approvalModeSchema.parse(process.env.AGENTSHELL_APPROVAL ?? 'ask'),
-    }
+    return configSchema.parse(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {})
   } catch {
     throw new ConfigError('Invalid AgentShell configuration.')
   }
 }
 
-export function contextWindowFor({ contextWindow }: AgentConfig, model: ModelRef) {
-  return typeof contextWindow === 'number'
-    ? contextWindow
-    : (contextWindow?.[`${model.provider}/${model.id}`] ?? contextWindow?.default ?? 200000)
+export function agentSettings(home: string, config = readAgentConfig(home)) {
+  const approval = approvalModeSchema.safeParse(config.approvalMode ?? process.env.AGENTSHELL_APPROVAL ?? 'ask')
+  if (!approval.success) throw new ConfigError('Invalid approval mode.')
+  return {
+    ...config,
+    defaultModel: config.defaultModel ?? { provider: 'anthropic', id: 'claude-sonnet-4-6' },
+    approvalMode: approval.data,
+    compactionThreshold: config.compactionThreshold ?? 0.7,
+    providers: config.providers ?? {},
+  }
+}
+
+export function contextWindowFor({ contextWindow, models }: AgentConfig, model?: ModelRef) {
+  const overrides = typeof contextWindow === 'object' ? contextWindow : undefined
+  const fallback = typeof contextWindow === 'number' ? contextWindow : (overrides?.default ?? 200000)
+  if (!model) return fallback
+  return (
+    overrides?.[`${model.provider}/${model.id}`] ??
+    models?.find((m) => m.provider === model.provider && m.id === model.id)?.contextWindow ??
+    fallback
+  )
 }

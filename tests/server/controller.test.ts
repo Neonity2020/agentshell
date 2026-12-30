@@ -14,7 +14,7 @@ async function controller(f: ReturnType<typeof fixture>, listener?: (e: WireEven
   const events: WireEvent[] = []
   const session = new SessionController(store, {
     provider: f.provider,
-    contextWindow: 1000,
+    contextWindow: f.input.deps.contextWindow,
     requestApproval: f.input.requestApproval,
     onEvent(event) {
       events.push(event)
@@ -313,4 +313,61 @@ test('a failed journal write still ends the stream turn and discards the uncommi
   expect(await session.settled).toBe('done')
   expect(f.provider.requests[1]?.messages.some((message) => message.role === 'assistant')).toBe(false)
   expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1))
+})
+
+test('prior usage triggers compaction across turns and replay keeps the divider, context and original history', async () => {
+  using f = fixture([
+    { text: 'answer' },
+    { text: 'second', usage: { inputTokens: 750, outputTokens: 1 } },
+    { text: 'brief', usage: { inputTokens: 300, outputTokens: 4 } },
+    { text: 'third', usage: { inputTokens: 12, outputTokens: 1 } },
+  ])
+  f.input.deps.contextWindow = 1000
+  const { session, store, events } = await controller(f)
+  for (const text of ['original', 'next', 'another']) {
+    session.send(text)
+    expect(await session.settled).toBe('done')
+  }
+  expect(store.records().filter((r) => r.kind === 'model_call' && r.purpose === 'compaction')).toMatchObject([
+    { status: 'ok', inputTokens: 300, outputTokens: 4, model: f.input.model },
+  ])
+  const compacted = events.findIndex((e) => e.type === 'compaction')
+  expect(events[compacted]).toMatchObject({ beforeTokens: 751 })
+  expect(events[compacted + 1]).toMatchObject({ type: 'context', windowTokens: 1000 })
+  const { history, state } = session.open()
+  expect(state.context).toEqual({ usedTokens: 13, windowTokens: 1000 })
+  const replay = history.findIndex((e) => e.type === 'compaction')
+  expect(history[replay]).toMatchObject({ beforeTokens: 751 })
+  expect(history[replay + 1]).toMatchObject({ type: 'context', windowTokens: 1000 })
+  expect(history.at(-1)).toMatchObject({ usage: { inputTokens: 312, outputTokens: 5 } })
+  expect(JSON.stringify(history)).toContain('original')
+  expect(JSON.stringify(history)).not.toContain('brief')
+  expect(JSON.parse(readFileSync(join(store.dir, 'transcript.json'), 'utf8'))[0].parts[0].text).toContain('brief')
+  await session.destroy()
+})
+
+test('a failed summary keeps the full transcript and reports failure only until the next turn', async () => {
+  using f = fixture([
+    { text: 'a' },
+    { text: 'b' },
+    { error: new Error('private') },
+    { text: 'c' },
+    { text: 'short' },
+    { text: 'd' },
+  ])
+  f.input.deps.contextWindow = 1
+  const { session, store } = await controller(f)
+  for (const text of ['first', 'second', 'third']) {
+    session.send(text)
+    expect(await session.settled).toBe('done')
+  }
+  expect(store.transcript).toHaveLength(6)
+  expect(session.open().state).toMatchObject({ compactionFailed: true, lastError: null })
+  expect(store.state.compactionFailed).toBe(true)
+  expect(JSON.stringify(store.records())).not.toContain('private')
+  session.send('fourth')
+  expect(await session.settled).toBe('done')
+  expect(session.state().compactionFailed).toBeFalsy()
+  expect(store.records().filter((r) => r.kind === 'compaction')).toHaveLength(1)
+  await session.destroy()
 })

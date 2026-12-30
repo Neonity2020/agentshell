@@ -4,6 +4,7 @@ import type { Router } from '../router'
 import { registerFileRoutes } from './files'
 import { registerPingRoutes } from './ping'
 import { registerSessionRoutes } from './sessions'
+import { registerSettingsRoutes } from './settings'
 
 export interface RouteDeps {
   version: string
@@ -15,4 +16,5 @@ export function registerRoutes(router: Router, deps: RouteDeps): void {
   registerPingRoutes(router, deps)
   registerSessionRoutes(router, deps)
   registerFileRoutes(router, deps)
+  registerSettingsRoutes(router, deps)
 }

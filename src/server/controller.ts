@@ -7,44 +7,30 @@ import { TOOLS } from '../agent/tools/registry'
 import type { Provider, RunTurnInput } from '../agent/types'
 import type {
   ApprovalRequest,
+  ModelRef,
   QueuedEntry,
   SendResult,
   SessionEvent,
   SessionOpen,
   SessionState,
-  SessionSummary,
   TurnEndStatus,
   WireEvent,
 } from '../shared/protocol'
 import { ApiError } from './http'
 import { journalToEvents } from './replay'
-import type { SessionStore, StoredState } from './store'
+import { type SessionStore, type StoredState, sessionSummary } from './store'
 
 export const RING_MAX = 2000
 interface ControllerOptions {
   provider: Provider
   contextWindow: number
+  compactionModel?: ModelRef
+  compactionProvider?: Provider
+  compactionThreshold?: number
   requestApproval?: RunTurnInput['requestApproval']
   onEvent?: (event: WireEvent) => void
 }
 type Entry = Pick<QueuedEntry, 'text' | 'images'> & Partial<QueuedEntry>
-
-export function sessionSummary(state: SessionState): SessionSummary {
-  const { id, title, cwd, createdAt, updatedAt, busy, model, turn, context, usage } = state
-  return {
-    id,
-    title,
-    cwd,
-    createdAt,
-    updatedAt,
-    busy,
-    model,
-    turn,
-    contextUsed: context.usedTokens,
-    contextWindow: context.windowTokens,
-    costUsd: usage.costUsd,
-  }
-}
 
 export class SessionController {
   readonly id: string
@@ -68,9 +54,13 @@ export class SessionController {
   private waiting: SessionState['followups'] = []
   private text = ''
   private reasoning = ''
-  private blockAt = 0
+  private reasoningAt = 0
+  private textAt = 0
   private turn: number
   private contextTokens: number
+  private compactionFailed?: boolean
+  private options: ControllerOptions
+  private readonly configure: () => ControllerOptions
   private usage: SessionState['usage']
   private lastError: string | null
   seq: number
@@ -78,8 +68,11 @@ export class SessionController {
 
   constructor(
     readonly store: SessionStore,
-    private readonly options: ControllerOptions,
+    options: ControllerOptions | (() => ControllerOptions),
   ) {
+    this.configure = typeof options === 'function' ? options : () => options
+    this.options = this.configure()
+    this.compactionFailed = store.state.compactionFailed
     this.id = store.meta.id
     this.dir = store.dir
     this.cwd = store.meta.cwd
@@ -112,6 +105,7 @@ export class SessionController {
       busy: this.busy || this.phase !== 'idle',
       stopping: this.stopping,
       undoAvailable: this.snapshots.commit !== null,
+      compactionFailed: this.compactionFailed,
       turn: this.turn,
       phase: this.phase,
       usage: this.usage,
@@ -127,12 +121,11 @@ export class SessionController {
   open(): SessionOpen {
     const history = journalToEvents(this.store.records(), this.options.contextWindow)
     // Deltas aren't journaled until block_end, but after=seq will skip everything already streamed.
-    const partial = (type: 'reasoning' | 'text', delta: string) => {
-      if (delta)
-        history.push({ type, delta: this.store.redact(delta), replay: true, at: this.blockAt, seq: history.length + 1 })
+    const partial = (type: 'reasoning' | 'text', delta: string, at: number) => {
+      if (delta) history.push({ type, delta: this.store.redact(delta), replay: true, at, seq: history.length + 1 })
     }
-    partial('reasoning', this.reasoning)
-    partial('text', this.text)
+    partial('reasoning', this.reasoning, this.reasoningAt)
+    partial('text', this.text, this.textAt)
     const recent = history.slice(-1000).map((e, i) => ({ ...e, seq: i + 1 }))
     const state = this.state()
     return { session: sessionSummary(state), state, seq: this.seq, history: recent }
@@ -191,6 +184,7 @@ export class SessionController {
       status,
       usage: this.usage,
       lastContextTokens: this.contextTokens,
+      compactionFailed: this.compactionFailed,
       totalCostUsd: this.usage.costUsd,
       lastError: this.lastError ?? undefined,
     })
@@ -221,6 +215,23 @@ export class SessionController {
 
   private changed() {
     this.emit({ type: 'queue_changed', state: this.state(), at: Date.now() })
+  }
+
+  setModel(model: ModelRef) {
+    this.ensureOpen()
+    if (this.busy || this.undoing) throw new ApiError('session_busy', 'Session is busy.')
+    const previous = this.store.meta.model
+    this.store.meta.model = model
+    try {
+      this.save(this.store.state.status, this.seq + 1)
+    } catch (error) {
+      this.store.meta.model = previous
+      throw error
+    }
+    this.options = this.configure()
+    const state = this.state()
+    this.broadcast({ type: 'state', state, at: Date.now() })
+    return state
   }
 
   interrupt() {
@@ -344,13 +355,22 @@ export class SessionController {
   }
 
   private async run(entry: Entry, signal: AbortSignal): Promise<TurnEndStatus> {
+    this.options = this.configure()
+    this.compactionFailed = undefined
     const { store, options } = this
     const { model, cwd, approvalMode } = store.meta
     const turn = this.turn + 1
     this.phase = 'thinking'
     this.lastError = null
     store.check()
-    store.saveState({ ...store.state, turn, seq: this.seq, status: 'running', lastError: undefined })
+    store.saveState({
+      ...store.state,
+      turn,
+      seq: this.seq,
+      status: 'running',
+      lastError: undefined,
+      compactionFailed: undefined,
+    })
     if (turn === 1 && !store.meta.title && entry.text) {
       store.meta.title = Array.from(store.redact(entry.text)).slice(0, 60).join('')
       this.emit({ type: 'title', title: store.meta.title, at: Date.now() })
@@ -375,6 +395,9 @@ export class SessionController {
         home: store.home,
         turn,
         contextWindow: options.contextWindow,
+        compactionProvider: options.compactionProvider,
+        compactionThreshold: options.compactionThreshold,
+        lastContextTokens: this.contextTokens,
         readRegistry: this.readRegistry,
         allowedTools: store.allowedTools,
         outputDir: join(store.dir, 'outputs'),
@@ -382,9 +405,10 @@ export class SessionController {
         now: Date.now,
         persist: () => store.persist(),
         beforeModel: () => store.reload(),
-        onModelCall: (usage, status, latencyMs, usedTokens) =>
+        onModelCall: (usage, status, latencyMs, usedTokens, purpose) =>
           store.append(turn, Date.now(), 'model_call', {
-            model,
+            model: purpose === 'compaction' ? (options.compactionModel ?? model) : model,
+            purpose,
             ...usage,
             status,
             latencyMs,
@@ -399,31 +423,23 @@ export class SessionController {
       switch (event.type) {
         case 'user': {
           if (!event.queueId && entry.queueId) event.queueId = entry.queueId
-          const images = store.transcript
-            .at(-1)
-            ?.parts.filter((p) => p.type === 'image')
-            .map((p) => p.path)
-          store.append(turn, at, 'user', {
-            text: event.text,
-            images,
-            queued: Boolean(event.queueId),
-            queueId: event.queueId,
-          })
+          event.attachments = store.appendUser(turn, event)
           break
         }
         case 'model_call':
-          this.blockAt = at
           this.phase = 'thinking'
           break
         case 'text':
+          if (!this.text) this.textAt = at
           this.text += event.delta
           break
         case 'reasoning':
+          if (!this.reasoning) this.reasoningAt = at
           this.reasoning += event.delta
           break
         case 'block_end':
-          if (this.reasoning) store.append(turn, at, 'reasoning', { text: this.reasoning })
-          store.append(turn, at, 'assistant', { text: this.text })
+          if (this.reasoning) store.append(turn, this.reasoningAt, 'reasoning', { text: this.reasoning })
+          store.append(turn, this.text ? this.textAt : at, 'assistant', { text: this.text })
           this.text = ''
           this.reasoning = ''
           break
@@ -431,7 +447,11 @@ export class SessionController {
           this.contextTokens = event.usedTokens
           break
         case 'compaction':
-          store.append(turn, at, 'compaction', { beforeTokens: event.beforeTokens, afterTokens: event.afterTokens })
+          store.append(turn, at, 'compaction', {
+            beforeTokens: event.beforeTokens,
+            afterTokens: event.afterTokens,
+            windowTokens: options.contextWindow,
+          })
           this.contextTokens = event.afterTokens
           break
         case 'retry':
@@ -471,22 +491,11 @@ export class SessionController {
           this.phase = 'running_tool'
           store.append(turn, at, 'tool_call', { callId: event.callId, tool: event.name, args: event.input })
           break
-        case 'tool_end': {
-          const { callId, name, output, isError, status, exitCode, durationMs, outputPath } = event
-          store.append(turn, at, 'tool_result', {
-            callId,
-            tool: name,
-            output,
-            isError,
-            status,
-            exitCode,
-            durationMs: durationMs ?? 0,
-            outputPath,
-            truncated: Boolean(outputPath),
-          })
+        case 'tool_end':
+          store.appendToolResult(turn, event)
           break
-        }
         case 'error':
+          if (event.code === 'compaction_failed') this.compactionFailed = true
           event.message = store.redact(event.message)
           store.append(turn, at, 'error', { message: event.message, code: event.code })
           break
@@ -534,7 +543,12 @@ export class SessionController {
         }
       }
       this.emit(event)
-      if (phase !== this.phase || (event.type === 'user' && event.queueId)) this.changed()
+      if (
+        phase !== this.phase ||
+        (event.type === 'user' && event.queueId) ||
+        (event.type === 'error' && event.code === 'compaction_failed')
+      )
+        this.changed()
     }
     throw new Error('Turn ended without a final event.')
   }

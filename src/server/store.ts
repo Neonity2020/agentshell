@@ -13,19 +13,22 @@ import {
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
-import { closeOpenToolCalls } from '../agent/loop'
+import { addUsage, closeOpenToolCalls } from '../agent/loop'
 import {
   type JournalFields,
   type JournalRecord,
   journalSchema,
+  type LoopEvent,
   type Message,
   messageSchema,
   type SessionMeta,
   type SessionState,
+  type SessionSummary,
   sessionIdSchema,
   sessionMetaSchema,
   transcriptSchema,
   turnStatus,
+  type Usage,
 } from '../shared/protocol'
 import { createRedactor } from './auth'
 import { writeFileAtomic } from './fs'
@@ -45,6 +48,7 @@ const metadata = z.object({
   lastContextTokens: z.number(),
   totalCostUsd: z.number().default(0),
   lastError: z.string().optional(),
+  compactionFailed: z.boolean().optional(),
   usage: z
     .object({ inputTokens: z.number(), outputTokens: z.number(), cachedTokens: z.number(), costUsd: z.number() })
     .optional(),
@@ -111,6 +115,23 @@ export function readMetadata(dir: string, id: string) {
     return { meta, state }
   } catch {
     throw changed()
+  }
+}
+
+export function sessionSummary(state: SessionState): SessionSummary {
+  const { id, title, cwd, createdAt, updatedAt, busy, model, turn, context, usage } = state
+  return {
+    id,
+    title,
+    cwd,
+    createdAt,
+    updatedAt,
+    busy,
+    model,
+    turn,
+    contextUsed: context.usedTokens,
+    contextWindow: context.windowTokens,
+    costUsd: usage.costUsd,
   }
 }
 
@@ -214,12 +235,23 @@ export class SessionStore {
         const current = records.filter((r) => r.turn === turn)
         const end = current.find((r) => r.kind === 'turn_end')
         if (missing.length) store.replace('transcript.json', messages)
+        const pending = new Map(missing.map((r) => [r.callId, r.name]))
+        const usage: Usage = { inputTokens: 0, outputTokens: 0 }
+        // Call IDs may be reused after a completed step, and meta.json only advances at turn boundaries.
+        for (const r of current) {
+          if (r.kind === 'tool_call') pending.set(r.callId, r.tool)
+          if (r.kind === 'tool_result') pending.delete(r.callId)
+          if (r.kind === 'compaction') state.lastContextTokens = r.afterTokens
+          if (r.kind === 'error' && r.code === 'compaction_failed') state.compactionFailed = true
+          if (r.kind === 'model_call' && r.status === 'ok') {
+            if (!r.purpose) state.lastContextTokens = r.usedTokens ?? r.inputTokens + r.outputTokens
+            addUsage(usage, r)
+          }
+        }
         if (!end) {
           const at = Date.now()
           const results = current.filter((r) => r.kind === 'tool_result')
-          const pending = new Map(current.filter((r) => r.kind === 'tool_call').map((r) => [r.callId, r.tool]))
-          for (const r of missing) pending.set(r.callId, r.name)
-          for (const r of results) pending.delete(r.callId)
+          if (state.usage) addUsage(state.usage, usage)
           for (const [callId, tool] of pending)
             store.append(turn, at, 'tool_result', {
               callId,
@@ -233,6 +265,7 @@ export class SessionStore {
           store.append(turn, at, 'turn_end', {
             status: 'interrupted',
             durationMs: 0,
+            usage,
             commands: results.length + pending.size,
             failures: results.filter((r) => r.isError).length + pending.size,
           })
@@ -349,6 +382,30 @@ export class SessionStore {
     return line
   }
 
+  appendUser(turn: number, { at, text, queueId }: Extract<LoopEvent, { type: 'user' }>) {
+    const images = this.transcript
+      .at(-1)
+      ?.parts.filter((p) => p.type === 'image')
+      .map((p) => p.path)
+    this.append(turn, at, 'user', { text, images, queued: Boolean(queueId), queueId })
+    return images?.length ? images : undefined
+  }
+
+  appendToolResult(turn: number, event: Extract<LoopEvent, { type: 'tool_end' }>) {
+    const { at, callId, name, output, isError, status, exitCode, durationMs = 0, outputPath } = event
+    this.append(turn, at, 'tool_result', {
+      callId,
+      tool: name,
+      output,
+      isError,
+      status,
+      exitCode,
+      durationMs,
+      outputPath,
+      truncated: Boolean(outputPath),
+    })
+  }
+
   append<K extends keyof JournalFields>(turn: number, ts: number, kind: K, fields: JournalFields[K]) {
     this.check(true)
     const line = this.line(turn, ts, kind, fields)
@@ -377,9 +434,7 @@ function totalUsage(records: JournalRecord[], costUsd: number): SessionState['us
   const usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd }
   for (const r of records) {
     if (r.kind !== 'turn_end' || !r.usage) continue
-    usage.inputTokens += r.usage.inputTokens
-    usage.outputTokens += r.usage.outputTokens
-    usage.cachedTokens += r.usage.cachedTokens ?? 0
+    addUsage(usage, r.usage)
   }
   return usage
 }

@@ -8,7 +8,16 @@ export function journalToEvents(records: JournalRecord[], windowTokens = 200000)
     const at = r.ts
     switch (r.kind) {
       case 'user':
-        push({ type: 'user', text: r.text, images: r.images?.length, queued: false, queueId: r.queueId, n: r.turn, at })
+        push({
+          type: 'user',
+          text: r.text,
+          images: r.images?.length,
+          attachments: r.images?.length ? r.images : undefined,
+          queued: false,
+          queueId: r.queueId,
+          n: r.turn,
+          at,
+        })
         break
       case 'reasoning':
         if (r.text) push({ type: 'reasoning', delta: r.text, replay: true, at })
@@ -20,7 +29,7 @@ export function journalToEvents(records: JournalRecord[], windowTokens = 200000)
         break
       case 'model_call':
         // M1 wrote the completed request immediately before its reasoning and assistant records.
-        if (r.status === 'ok')
+        if (r.status === 'ok' && !r.purpose)
           context = {
             type: 'context',
             usedTokens: r.usedTokens ?? r.inputTokens + r.outputTokens,
@@ -57,6 +66,7 @@ export function journalToEvents(records: JournalRecord[], windowTokens = 200000)
         break
       case 'compaction':
         push({ type: 'compaction', beforeTokens: r.beforeTokens, afterTokens: r.afterTokens, at })
+        push({ type: 'context', usedTokens: r.afterTokens, windowTokens: r.windowTokens ?? windowTokens, at })
         break
       case 'changes':
         push({ type: 'changes', files: r.files, commit: r.commit, at })

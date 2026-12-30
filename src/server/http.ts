@@ -1,5 +1,5 @@
 import type { z } from 'zod'
-import type { ErrorBody, ErrorCode } from '../shared/protocol'
+import { type ErrorBody, type ErrorCode, MAX_BODY } from '../shared/protocol'
 
 const STATUS_FOR: Record<ErrorCode, number> = {
   bad_request: 400,
@@ -47,7 +47,6 @@ export function query<T>(req: Request, schema: z.ZodType<T>): T {
   return schema.parse(fields)
 }
 
-const MAX_BODY = 10 * 1024 * 1024
 export async function body<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
   const type = req.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
   if (type !== 'application/json' || !req.body) throw new ApiError('bad_request', 'Expected a JSON request body.')

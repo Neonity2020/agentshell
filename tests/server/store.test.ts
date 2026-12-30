@@ -137,3 +137,46 @@ test('a read-only or released store cannot append records, replace metadata or t
   store.release()
   expect(() => store.append(1, 123, 'interrupt', {})).toThrow('Another process')
 })
+
+test('restart preserves compaction usage and closes only the last unfinished use of a repeated ID', async () => {
+  using f = fixture()
+  const store = await create(f)
+  const model = f.input.model
+  store.saveState({ ...store.state, turn: 1, status: 'running', lastContextTokens: 800 })
+  store.append(1, 1, 'model_call', { model, status: 'ok', inputTokens: 800, outputTokens: 10, latencyMs: 1 })
+  store.append(1, 2, 'tool_call', { callId: 'same', tool: 'read', args: {} })
+  store.append(1, 3, 'tool_result', {
+    callId: 'same',
+    tool: 'read',
+    output: 'ok',
+    isError: false,
+    status: 'ok',
+    durationMs: 1,
+  })
+  store.append(1, 5, 'model_call', {
+    model,
+    purpose: 'compaction',
+    status: 'ok',
+    inputTokens: 640,
+    outputTokens: 2,
+    latencyMs: 1,
+  })
+  store.append(1, 6, 'compaction', { beforeTokens: 810, afterTokens: 215, windowTokens: 1000 })
+  store.append(1, 7, 'model_call', { model, status: 'ok', inputTokens: 215, outputTokens: 8, latencyMs: 1 })
+  store.append(1, 8, 'tool_call', { callId: 'same', tool: 'edit', args: {} })
+  store.release()
+  for (let i = 0; i < 2; i++) {
+    const loaded = SessionStore.load(f.home, store.meta.id)
+    expect(loaded.state).toMatchObject({
+      status: 'interrupted',
+      lastContextTokens: 223,
+      usage: { inputTokens: 1655, outputTokens: 20 },
+    })
+    expect(loaded.records().filter((r) => r.kind === 'tool_result')).toMatchObject([
+      { tool: 'read', status: 'ok' },
+      { tool: 'edit', status: 'interrupted' },
+    ])
+    expect(loaded.records().at(-1)).toMatchObject({ kind: 'turn_end', status: 'interrupted', commands: 2, failures: 1 })
+    loaded.release()
+  }
+})

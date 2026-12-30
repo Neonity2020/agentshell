@@ -4,20 +4,20 @@ import { z } from 'zod'
 // boundary is declared here and nowhere else.
 
 /** Every API error body carries one of these codes (Spec §9.4). */
-export type ErrorCode =
-  | 'bad_request'
-  | 'unauthorized'
-  | 'forbidden'
-  | 'not_found'
-  | 'conflict'
-  | 'history_changed'
-  | 'session_busy'
-  | 'rate_limited'
-  | 'internal'
-
-export interface ErrorBody {
-  error: { code: ErrorCode; message: string }
-}
+const errorCode = z.enum([
+  'bad_request',
+  'unauthorized',
+  'forbidden',
+  'not_found',
+  'conflict',
+  'history_changed',
+  'session_busy',
+  'rate_limited',
+  'internal',
+])
+export type ErrorCode = z.infer<typeof errorCode>
+export const errorBodySchema = z.object({ error: z.object({ code: errorCode, message: z.string() }) })
+export type ErrorBody = z.infer<typeof errorBodySchema>
 
 /** GET /api/ping: the only unauthenticated route, and it reveals nothing but the version. */
 export interface PingResponse {
@@ -25,13 +25,43 @@ export interface PingResponse {
   version: string
 }
 
-export const modelRefSchema = z.strictObject({ provider: z.string().min(1), id: z.string().min(1) })
+const providerName = z
+  .string()
+  .trim()
+  .min(1)
+  .regex(/^[^\s/]+$/)
+  .refine((name) => !Object.hasOwn(Object.prototype, name))
+export const modelRefSchema = z.strictObject({ provider: providerName, id: z.string().trim().min(1) })
 export type ModelRef = z.infer<typeof modelRefSchema>
-export interface ModelInfo extends ModelRef {
-  contextWindow?: number
-}
+const modelInfo = modelRefSchema.extend({ contextWindow: z.int().positive().optional() })
+export type ModelInfo = z.infer<typeof modelInfo>
 export const approvalModeSchema = z.enum(['ask', 'auto'])
 export type ApprovalMode = z.infer<typeof approvalModeSchema>
+export const providerUrlSchema = z.url({ protocol: /^https?$/ }).refine((value) => {
+  const url = URL.parse(value)
+  return url !== null && !url.username && !url.password && !/[?#]/.test(value)
+})
+const providerConfig = z.strictObject({
+  apiKeyEnv: z
+    .string()
+    .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
+    .optional(),
+  baseURL: providerUrlSchema.nullish(),
+  compatible: z.literal('openai').optional(),
+})
+export const settingsSchema = z.strictObject({
+  defaultModel: modelRefSchema,
+  models: z.array(modelInfo),
+  approvalMode: approvalModeSchema,
+  contextWindow: z.int().positive(),
+  compactionThreshold: z.number().positive().max(1),
+  compactionModel: modelRefSchema.optional(),
+  providers: z.record(providerName, providerConfig),
+})
+export type Settings = z.infer<typeof settingsSchema>
+export const updateSettingsSchema = settingsSchema.partial().extend({ compactionModel: modelRefSchema.nullish() })
+export type SettingsUpdate = z.infer<typeof updateSettingsSchema>
+export const switchModelSchema = z.strictObject({ model: modelRefSchema })
 const usageSchema = z.object({
   inputTokens: z.number(),
   outputTokens: z.number(),
@@ -115,10 +145,13 @@ export const listSessionsSchema = z.strictObject({
 })
 export const historySchema = z.strictObject({ history: z.literal('recent').optional() })
 export const eventsSchema = z.strictObject({ after: count })
-const mediaType = z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+export const MAX_IMAGE = 4 * 1024 * 1024
+export const MAX_BODY = 10 * 1024 * 1024
+export const mediaType = z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+export const attachmentPath = z.string().regex(/^attachments\/[\w.-]+\.(png|jpe?g|gif|webp)$/)
 const imageInput = z.union([
   z.strictObject({ mediaType, dataBase64: z.base64().min(1) }),
-  z.strictObject({ mediaType, path: z.string().regex(/^attachments\/[\w.-]+\.(png|jpe?g|gif|webp)$/) }),
+  z.strictObject({ mediaType, path: attachmentPath }),
 ])
 export type ImageInput = z.infer<typeof imageInput>
 export const sendMessageSchema = z
@@ -133,6 +166,7 @@ export const approvalSchema = z.strictObject({
   remember: z.boolean().optional(),
 })
 export const ticketSchema = z.strictObject({ scope: pathParam })
+export const ticketResponseSchema = z.object({ ticket: z.string().min(1), expiresAt: z.int().positive() })
 export const fileSchema = z.strictObject({ path: pathParam, ticket: z.string().optional() })
 export const diffSchema = z.strictObject({ path: pathParam })
 export const emptyBodySchema = z.strictObject({})
@@ -147,47 +181,51 @@ const fileChange = z.object({
   deletions: z.int().nonnegative(),
 })
 export type FileChange = z.infer<typeof fileChange>
-export interface QueuedMessage {
-  queueId: string
-  text: string
-  images?: number
-  at: number
-}
-export interface QueuedEntry {
-  queueId: string
-  text: string
-  images: { path: string; mediaType: string }[]
-  at: number
-}
-export interface ApprovalRequest {
-  callId: string
-  name: string
-  input: unknown
-  description?: string
-  at: number
-}
-export interface SessionState extends SessionMeta {
-  busy: boolean
-  stopping: boolean
-  undoAvailable: boolean
-  turn: number
-  phase: 'idle' | 'thinking' | 'running_tool' | 'awaiting_approval' | 'retrying'
-  usage: { inputTokens: number; outputTokens: number; cachedTokens: number; costUsd: number }
-  context: { usedTokens: number; windowTokens: number }
-  queued: QueuedMessage[]
-  followups: QueuedMessage[]
-  pendingApproval: ApprovalRequest | null
-  retry: { attempt: number; delayMs: number; reason: string } | null
-  lastError: string | null
-}
-export interface SessionSummary extends Omit<SessionMeta, 'approvalMode'> {
-  busy: boolean
-  turn: number
-  contextUsed: number
-  contextWindow: number
-  costUsd: number
-  lastMessage?: string
-}
+export const changesSchema = z.object({ commit: z.string().nullable(), files: z.array(fileChange) })
+export const undoSchema = z.object({ restored: z.array(z.string()), removed: z.array(z.string()) })
+const queuedMessage = z.object({ queueId: z.string(), text: z.string(), images: z.number().optional(), at: z.number() })
+export type QueuedMessage = z.infer<typeof queuedMessage>
+const queuedEntry = queuedMessage.extend({ images: z.array(z.object(image)) })
+export type QueuedEntry = z.infer<typeof queuedEntry>
+const approvalRequest = z.object({
+  callId: z.string(),
+  name: z.string(),
+  input: z.unknown(),
+  description: z.string().optional(),
+  at: z.number(),
+})
+export type ApprovalRequest = z.infer<typeof approvalRequest>
+const retry = z.object({ attempt: z.number(), delayMs: z.number(), reason: z.string() })
+const context = z.object({ usedTokens: z.number(), windowTokens: z.number() })
+const sessionState = sessionMetaSchema.extend({
+  busy: z.boolean(),
+  stopping: z.boolean(),
+  undoAvailable: z.boolean(),
+  compactionFailed: z.boolean().optional(),
+  turn: z.number(),
+  phase: z.enum(['idle', 'thinking', 'running_tool', 'awaiting_approval', 'retrying']),
+  usage: usageSchema.extend({ cachedTokens: z.number(), costUsd: z.number() }),
+  context,
+  queued: z.array(queuedMessage),
+  followups: z.array(queuedMessage),
+  pendingApproval: approvalRequest.nullable(),
+  retry: retry.nullable(),
+  lastError: z.string().nullable(),
+})
+export type SessionState = z.infer<typeof sessionState>
+const sessionSummary = sessionMetaSchema.omit({ approvalMode: true }).extend({
+  busy: z.boolean(),
+  turn: z.number(),
+  contextUsed: z.number(),
+  contextWindow: z.number(),
+  costUsd: z.number(),
+  lastMessage: z.string().optional(),
+})
+export type SessionSummary = z.infer<typeof sessionSummary>
+export const sessionListSchema = z.object({ sessions: z.array(sessionSummary) })
+export const createdSessionSchema = z.object({ session: sessionSummary })
+export const okSchema = z.object({ ok: z.literal(true) })
+export const stateResponseSchema = z.object({ state: sessionState })
 export interface SessionOpen {
   session: SessionSummary
   state: SessionState
@@ -210,6 +248,7 @@ export const journalSchema = z.discriminatedUnion('kind', [
   record.extend({ kind: z.literal('reasoning'), text: z.string() }),
   record.extend({
     kind: z.literal('model_call'),
+    purpose: z.literal('compaction').optional(),
     ...usageSchema.shape,
     model: modelRefSchema,
     costUsd: z.number().optional(),
@@ -231,8 +270,13 @@ export const journalSchema = z.discriminatedUnion('kind', [
     outputPath: z.string().optional(),
   }),
   record.extend({ kind: z.literal('approval'), ...tool, ...approvalSchema.shape }),
-  record.extend({ kind: z.literal('changes'), commit: z.string().nullable(), files: z.array(fileChange) }),
-  record.extend({ kind: z.literal('compaction'), beforeTokens: z.number(), afterTokens: z.number() }),
+  record.extend({ kind: z.literal('changes'), ...changesSchema.shape }),
+  record.extend({
+    kind: z.literal('compaction'),
+    beforeTokens: z.number(),
+    afterTokens: z.number(),
+    windowTokens: z.number().optional(),
+  }),
   record.extend({ kind: z.literal('interrupt') }),
   record.extend({
     kind: z.literal('turn_end'),
@@ -249,52 +293,86 @@ export type JournalRecord = z.infer<typeof journalSchema>
 export type JournalFields = {
   [R in JournalRecord as R['kind']]: Omit<R, 'kind' | 'ts' | 'turn'>
 }
-export type LoopEvent = { at: number } & (
-  | { type: 'user'; text: string; images?: number; queued?: boolean; queueId?: string; n?: number }
-  | { type: 'model_call'; turn: number }
-  | { type: 'text' | 'reasoning'; delta: string; replay?: boolean }
-  | { type: 'block_end' | 'retry_end' }
-  | ({ type: 'tool_start'; editsContext?: boolean } & ApprovalRequest)
-  | { type: 'tool_output'; callId: string; delta: string }
-  | {
-      type: 'tool_end'
-      callId: string
-      name: string
-      output: string
-      isError: boolean
-      status: ToolResultStatus
-      exitCode?: number
-      durationMs?: number
-      outputPath?: string
-    }
-  | ({ type: 'approval_request' } & ApprovalRequest)
-  | { type: 'approval_result'; callId: string; decision: 'allow' | 'deny' }
-  | ({ type: 'retry' } & NonNullable<SessionState['retry']>)
-  | { type: 'context'; usedTokens: number; windowTokens: number }
-  | { type: 'compaction'; beforeTokens: number; afterTokens: number }
-  | { type: 'error'; message: string; code?: string }
-  | {
-      type: 'turn_end'
-      status: TurnEndStatus
-      summary?: string
-      error?: string
-      usage: Usage
-      durationMs: number
-      commands: number
-      failures: number
-      giveBack?: QueuedEntry[]
-    }
-)
-export type SessionEvent = { at: number } & (
-  | LoopEvent
-  | { type: 'queue_changed' | 'state'; state: SessionState }
-  | { type: 'unqueued'; queueId: string; state: SessionState }
-  | { type: 'returned'; returnId: string; texts: string[]; images?: number }
-  | { type: 'changes'; commit: string | null; files: FileChange[] }
-  | { type: 'title'; title: string }
-  | { type: 'deleted' }
-)
+const event = z.object({ at: z.number() })
+const loopEvent = z.discriminatedUnion('type', [
+  event.extend({
+    type: z.literal('user'),
+    text: z.string(),
+    images: z.number().optional(),
+    attachments: z.array(attachmentPath).optional(),
+    queued: z.boolean().optional(),
+    queueId: z.string().optional(),
+    n: z.number().optional(),
+  }),
+  event.extend({ type: z.literal('model_call'), turn: z.number() }),
+  event.extend({ type: z.enum(['text', 'reasoning']), delta: z.string(), replay: z.boolean().optional() }),
+  event.extend({ type: z.enum(['block_end', 'retry_end']) }),
+  approvalRequest.extend({ type: z.literal('tool_start'), editsContext: z.boolean().optional() }),
+  event.extend({ type: z.literal('tool_output'), callId: z.string(), delta: z.string() }),
+  event.extend({
+    type: z.literal('tool_end'),
+    callId: z.string(),
+    name: z.string(),
+    output: z.string(),
+    isError: z.boolean(),
+    status: resultStatus,
+    exitCode: z.number().optional(),
+    durationMs: z.number().optional(),
+    outputPath: z.string().optional(),
+  }),
+  approvalRequest.extend({ type: z.literal('approval_request') }),
+  event.extend({ type: z.literal('approval_result'), callId: z.string(), decision: approvalSchema.shape.decision }),
+  event.extend({ type: z.literal('retry'), ...retry.shape }),
+  event.extend({ type: z.literal('context'), ...context.shape }),
+  event.extend({ type: z.literal('compaction'), beforeTokens: z.number(), afterTokens: z.number() }),
+  event.extend({ type: z.literal('error'), message: z.string(), code: z.string().optional() }),
+  event.extend({
+    type: z.literal('turn_end'),
+    status: turnStatus,
+    summary: z.string().optional(),
+    error: z.string().optional(),
+    usage: usageSchema,
+    durationMs: z.number(),
+    commands: z.number(),
+    failures: z.number(),
+    giveBack: z.array(queuedEntry).optional(),
+  }),
+])
+export type LoopEvent = z.infer<typeof loopEvent>
+const sessionEvent = z.discriminatedUnion('type', [
+  ...loopEvent.options,
+  event.extend({ type: z.enum(['queue_changed', 'state']), state: sessionState }),
+  event.extend({ type: z.literal('unqueued'), queueId: z.string(), state: sessionState }),
+  event.extend({
+    type: z.literal('returned'),
+    returnId: z.string(),
+    texts: z.array(z.string()),
+    images: z.number().optional(),
+  }),
+  event.extend({ type: z.literal('changes'), ...changesSchema.shape }),
+  event.extend({ type: z.literal('title'), title: z.string() }),
+  event.extend({ type: z.literal('deleted') }),
+])
+export type SessionEvent = z.infer<typeof sessionEvent>
+const sequence = z.object({ seq: z.int().nonnegative() })
 export type WireEvent = { seq: number } & (
   | SessionEvent
   | { type: 'hello'; at: number; resumed: boolean; state: SessionState; snapshot?: SessionOpen }
 )
+export const sessionOpenSchema: z.ZodType<SessionOpen> = sequence.extend({
+  session: sessionSummary,
+  state: sessionState,
+  // A hello is only valid at the start of a stream, never inside replay history.
+  history: z.array(sessionEvent.and(sequence)),
+})
+export const wireEventSchema: z.ZodType<WireEvent> = z
+  .discriminatedUnion('type', [
+    ...sessionEvent.options,
+    event.extend({
+      type: z.literal('hello'),
+      resumed: z.boolean(),
+      state: sessionState,
+      snapshot: sessionOpenSchema.optional(),
+    }),
+  ])
+  .and(sequence)

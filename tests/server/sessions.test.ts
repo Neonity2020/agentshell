@@ -1,13 +1,22 @@
 import { expect, test } from 'bun:test'
-import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { createApp } from '../../src/server/app'
 import { createAuth } from '../../src/server/auth'
 import type { WireEvent } from '../../src/shared/protocol'
 import { fixture } from '../agent/fixture'
 
-function serve(f: ReturnType<typeof fixture>) {
-  writeFileSync(join(f.home, 'config.json'), JSON.stringify({ approvalMode: 'ask' }))
+function serve(f: ReturnType<typeof fixture>, config: object = {}) {
+  writeFileSync(join(f.home, 'config.json'), JSON.stringify({ approvalMode: 'ask', ...config }))
   const token = crypto.randomUUID()
   const app = createApp({
     home: f.home,
@@ -74,6 +83,12 @@ function serve(f: ReturnType<typeof fixture>) {
   return {
     base,
     request,
+    put: (patch: unknown) =>
+      request('/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(patch),
+      }),
     post,
     create,
     events,
@@ -265,8 +280,19 @@ test('interrupt gives back images and text in arrival order, then accepts the at
   if (!ref) throw new Error('Missing image reference.')
   expect(ref.path).toMatch(/^attachments\//)
   expect((await api.post(`${path}/messages`, { text: '', images: [ref] })).status).toBe(202)
+  expect(await stream.until('user')).toMatchObject({ images: 1, attachments: [ref.path] })
   expect(await stream.until('turn_end')).toMatchObject({ status: 'done' })
   expect(f.provider.requests[1]?.messages.at(-1)?.parts).toEqual([{ type: 'image', ...ref }])
+  const history = (await data(await api.request(path))).history
+  expect(history).toContainEqual(expect.objectContaining({ type: 'user', images: 1, attachments: [ref.path] }))
+  mkdirSync(join(f.cwd, 'attachments'))
+  writeFileSync(join(f.cwd, ref.path), 'workspace')
+  const thumbnail = await api.request(`${path}/file?path=${ref.path}`)
+  expect(thumbnail.headers.get('content-type')).toBe('image/png')
+  expect(Buffer.from(await thumbnail.arrayBuffer()).toString('base64')).toBe(image.dataBase64)
+  expect(await (await api.request(`${path}/file?path=./${ref.path}`)).text()).toBe('workspace')
+  const other = await api.create()
+  expect((await api.request(`${other}/file?path=${ref.path}`)).status).toBe(404)
   wait.resolve()
   await stream.close()
 })
@@ -401,6 +427,7 @@ test('invalid and symlink attachment references reject the whole message before 
   const file = join(f.cwd, 'photo.png')
   writeFileSync(file, 'image')
   symlinkSync(file, join(attachments, 'linked.png'))
+  expect((await api.request(`${path}/file?path=attachments/linked.png`)).status).toBe(403)
   for (const name of ['linked.png', 'absent.png']) {
     const result = await api.post(`${path}/messages`, {
       text: '',
@@ -431,4 +458,93 @@ test('HTTP credentials and query tickets are stripped from metadata and journal'
     const raw = readFileSync(join(f.home, path, name), 'utf8')
     expect(raw.includes(api.token) || raw.includes(ticket)).toBe(false)
   }
+})
+
+test('settings merge defaults, preserve private configuration and reject unsafe provider fields', async () => {
+  using f = fixture()
+  const model = { provider: 'local', id: 'fast' }
+  const providers = {
+    local: { compatible: 'openai', apiKeyEnv: 'AGENTSHELL_TEST_LOCAL_KEY', baseURL: 'http://localhost:11434/v1' },
+  }
+  const pricing = { custom: { inputPerM: 1 } }
+  const credential = crypto.randomUUID()
+  writeFileSync(join(f.home, 'auth.json'), JSON.stringify({ local: credential }), { mode: 0o600 })
+  await using api = serve(f, { providers, models: [model], pricing, contextWindow: { 'local/fast': 512 } })
+  expect((await fetch(`${api.base}/settings`)).status).toBe(401)
+  const settings = await data(await api.request('/settings'))
+  expect(settings).toMatchObject({ contextWindow: 200000, compactionThreshold: 0.7, providers })
+  expect(settings.models).toContainEqual(model)
+  expect(settings.models).toContainEqual(f.input.model)
+  expect(settings.pricing).toBeUndefined()
+  expect(JSON.stringify(settings).includes(credential)).toBe(false)
+  const file = join(f.home, 'config.json')
+  const original = readFileSync(file, 'utf8')
+  for (const invalid of [
+    { contextWindow: 0 },
+    { contextWindow: 5.5 },
+    { compactionThreshold: 0 },
+    { compactionThreshold: 1.1 },
+    { defaultModel: { id: 'oops' } },
+    { approvalMode: 'bad' },
+    { unknown: true },
+    { providers: { local: { apiKey: credential } } },
+    { providers: { local: { apiKeyEnv: 'invalid name' } } },
+    ...['ftp://example.org', 'https://user@example.org', 'https://example.org/?a=1', 'https://example.org/#hash'].map(
+      (baseURL) => ({ providers: { local: { baseURL } } }),
+    ),
+  ]) {
+    const response = await api.put(invalid)
+    expect(response.status).toBe(400)
+    expect((await response.text()).includes(credential)).toBe(false)
+  }
+  expect(readFileSync(file, 'utf8')).toBe(original)
+  const writes = await Promise.all([
+    api.put({ compactionThreshold: 0.3, compactionModel: model }),
+    api.put({ contextWindow: 8192 }),
+  ])
+  expect(writes.map((r) => r.status)).toEqual([200, 200])
+  expect(await data(await api.request('/settings'))).toMatchObject({
+    compactionThreshold: 0.3,
+    compactionModel: model,
+    contextWindow: 8192,
+  })
+  expect((await data(await api.put({ compactionModel: null }))).compactionModel).toBeUndefined()
+  const saved = readFileSync(file, 'utf8')
+  expect(statSync(file).mode & 0o777).toBe(0o600)
+  expect(saved.includes(credential)).toBe(false)
+  expect(JSON.parse(saved)).toEqual({
+    approvalMode: 'ask',
+    providers,
+    models: [model],
+    pricing,
+    contextWindow: { 'local/fast': 512, default: 8192 },
+    compactionThreshold: 0.3,
+  })
+})
+
+test('settings apply to new sessions, switching idle models persists and broadcasts the new window', async () => {
+  const gate = Promise.withResolvers<void>()
+  using f = fixture([{ text: 'busy', wait: gate.promise }])
+  const model = { provider: 'fake', id: 'small' }
+  await using api = serve(f, { contextWindow: { default: 1000, 'fake/small': 512 } })
+  const path = await api.create()
+  const stream = await api.events(path, 0)
+  await stream.next()
+  await api.put({ defaultModel: model, approvalMode: 'auto', contextWindow: 2048 })
+  const created = await data(await api.post('/sessions', { cwd: f.cwd }))
+  expect(created.session).toMatchObject({ model, contextWindow: 512 })
+  expect((await data(await api.request(`/sessions/${created.session.id}`))).state.approvalMode).toBe('auto')
+  expect((await data(await api.request(path))).state).toMatchObject({ model: f.input.model, approvalMode: 'ask' })
+  await api.post(`${path}/messages`, { text: 'hello' })
+  await stream.until('text')
+  expect((await data(await api.request(path))).state.context.windowTokens).toBe(2048)
+  expect((await api.post(`${path}/model`, { model })).status).toBe(409)
+  gate.resolve()
+  await stream.until('turn_end')
+  expect((await api.post(`${path}/model`, { model: { provider: 'fake', id: ' ' } })).status).toBe(400)
+  const { state } = await data(await api.post(`${path}/model`, { model }))
+  expect(state).toMatchObject({ model, approvalMode: 'ask', context: { windowTokens: 512 } })
+  expect(await stream.next()).toMatchObject({ type: 'state', state })
+  expect(JSON.parse(readFileSync(join(f.home, path, 'session.json'), 'utf8')).model).toEqual(model)
+  await stream.close()
 })

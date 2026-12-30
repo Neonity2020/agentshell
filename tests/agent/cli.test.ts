@@ -226,3 +226,64 @@ test('without git the CLI still completes the turn and explains why snapshots ar
   expect(await new Response(proc.stderr).text()).toContain('Snapshots disabled')
   expect(existsSync(join(sessionDir(f.home), 'snapshots.json'))).toBe(false)
 })
+
+test('CLI uses private auth.json for an offline provider and keeps credentials out of responses and storage', async () => {
+  using f = fixture()
+  const model = { provider: 'custom', id: 'main' }
+  const envName = 'AGENTSHELL_TEST_CUSTOM_KEY'
+  writeFileSync(
+    join(f.home, 'config.json'),
+    JSON.stringify({
+      defaultModel: model,
+      compactionModel: { provider: 'custom', id: 'summary' },
+      contextWindow: 1,
+      providers: { custom: { compatible: 'openai', apiKeyEnv: envName, baseURL: 'https://example.invalid/v1' } },
+    }),
+  )
+  const secret = crypto.randomUUID()
+  const auth = join(f.home, 'auth.json')
+  writeFileSync(auth, JSON.stringify({ custom: secret }), { mode: 0o600 })
+  const preload = join(f.root, 'offline.ts')
+  writeFileSync(
+    preload,
+    `
+    import {readFileSync} from 'node:fs'
+    const local=JSON.parse(readFileSync(process.env.AGENTSHELL_HOME+'/auth.json','utf8')).custom
+    const key=process.env.${envName} || local
+    let count=0
+    globalThis.fetch=async(url,init)=>{
+      if(new Headers(init.headers).get('authorization')!=='Bearer '+key) throw new Error('Invalid provider key')
+      const model=JSON.parse(init.body).model
+      if(model!==['main','main','summary','main'][count++]) throw new Error('Unexpected model')
+      const delta={role:'assistant',content:model+' '+local+' '+key}
+      const msg={choices:[{index:0,delta,finish_reason:'stop'}]}
+      return new Response('data: '+JSON.stringify(msg)+'\\n\\ndata: [DONE]\\n\\n',{headers:{'content-type':'text/event-stream'}})
+    }
+  `,
+  )
+  for (const override of ['', crypto.randomUUID()]) {
+    const proc = Bun.spawn([process.execPath, 'run', '--preload', preload, 'src/cli.ts', '--cwd', f.cwd], {
+      cwd: join(import.meta.dir, '../..'),
+      env: { ...process.env, AGENTSHELL_HOME: f.home, [envName]: override },
+      stdin: Buffer.from('first\nsecond\nthird\n'),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const out = await new Response(proc.stdout).text()
+    const err = await new Response(proc.stderr).text()
+    expect(await proc.exited).toBe(0)
+    expect((out + err).includes(secret) || Boolean(override && (out + err).includes(override))).toBe(false)
+    expect(out).toBe('main [redacted] [redacted]\n'.repeat(3))
+    for (const id of readdirSync(join(f.home, 'sessions')).filter((name) => name !== 'example')) {
+      const file = readFileSync(join(f.home, 'sessions', id, 'journal.jsonl'), 'utf8')
+      expect(file.includes(secret) || Boolean(override && file.includes(override))).toBe(false)
+      expect(file.includes('"kind":"compaction"')).toBe(true)
+      const summaries = file
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+        .filter((entry) => entry.purpose === 'compaction')
+      expect(summaries).toMatchObject([{ model: { provider: 'custom', id: 'summary' }, status: 'ok' }])
+    }
+  }
+})
