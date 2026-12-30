@@ -1,0 +1,1118 @@
+# AgentShell — 技术规格书（Spec.md）
+
+> 版本：v1.1 · 状态：M0 已完成，M1 起待实施
+> 本文档是新项目的唯一事实来源。人和 coding agent 都以它为准：类型、接口、事件名、文件布局、验收标准都在这里定义。实现与本文冲突时，先改本文再改代码。
+>
+> **v1.1（2026-12-30）**：按评审 A1 把进程模型改为 **Vite SPA + `Bun.serve` 自管监听**（不再使用 TanStack Start）。随之更新：§3、§4.1–4.3、§11.1、§12.1、§16 M0、§17。其余评审项（A2–A6、B 系列）尚未落入本文。
+
+---
+
+## 0. 如何使用本文档
+
+- **实施顺序**：按 §16 的里程碑 M0 → M6 推进，每个里程碑末尾的验收清单就是完成定义（DoD），全部打勾才进入下一个。
+- **代码归属**：§4.3 的 `src/` 目录结构是强制的；§6~§9 中的 TypeScript 类型/接口是契约，名字不要改。
+- **可验证优先**：§14 列出的测试是必须写的；没有测试的行为视为未实现。
+- **范围控制**：§2 的"非目标"在 v1 内一律不做，不要"顺手加上"。
+
+---
+
+## 1. 目标与定位
+
+**AgentShell** 是一个本地优先（local-first）的 coding agent 工作台：
+
+- 一个用 TypeScript 写成的 **agent 引擎**：一个模型循环 + 一组文件/命令工具，能读写工作目录、执行 bash、管理自己的上下文。
+- 一个 **本地服务**：把会话状态以「快照 + 带序号的增量事件流（SSE）」暴露出来，同一套事件既用于实时界面也用于历史回放。
+- 一个 **Web 界面**（React + TanStack Router，纯客户端 SPA）：对话、工具卡片、审批、diff、上下文用量、会话侧栏。
+- 一个可选的 **CLI**（同一个引擎，无 UI）和可选的 **桌面壳**（极薄的 Electron 包装）。
+
+核心体验目标（借鉴 Freehand 的壳）：
+
+1. 流式输出**平滑**（不会一坨一坨地跳）。
+2. 断线**不丢事件**、刷新页面**不丢位置**。
+3. 工具调用**可读**：每条命令一行人类语言的描述，成组折叠，失败可见。
+4. 每一轮改动**可撤销**（git 快照），随时能看 diff。
+5. 本地服务**默认安全**：只监听 loopback，token 鉴权，路径沙箱。
+
+---
+
+## 2. 非目标（v1 明确不做）
+
+- 多用户 / 远程访问 / 云端部署。
+- 内置沙箱（v1 的 bash 以当前用户权限运行；文档必须明说）。
+- 子 agent、plan mode、todo 工具、自动审批策略学习。
+- 插件市场、MCP 客户端、LSP 集成、向量记忆。
+- 移动端、多语言 i18n、主题商店。
+- 多模型并发编排（一个会话同一时刻只跑一个 turn）。
+
+以上都可以在 v2 以「新增工具 / 新增路由 / 新增事件」的方式扩展，不能改动已有契约。
+
+---
+
+## 3. 技术栈与约束
+
+| 项 | 选型 | 版本 / 约束 |
+|---|---|---|
+| 运行时 & 包管理 | **Bun** | >= 1.5（`Bun.spawn`、`Bun.file`、`Bun.Glob`、`Bun.write`、`bun:test`） |
+| 语言 | TypeScript | strict，`noUncheckedIndexedAccess`，`noImplicitOverride` |
+| 前端 | React 19 + **TanStack Router**（纯客户端 SPA） | `@tanstack/react-router` ^1.172 + `@tanstack/router-plugin` 文件路由；Vite 8 只做构建和开发服务器 |
+| 服务端 | **`Bun.serve`**（`src/server/`），不依赖 Web 框架 | 一个 Bun 进程掌管监听；`src/server/router.ts` 是自带的小型路径路由；SSE 直接返回带 `ReadableStream` 的 `Response` |
+| 数据请求缓存 | TanStack Query | 仅用于会话列表 / 设置等非流式数据；对话流不走 Query |
+| 模型接入 | `ai` (Vercel AI SDK) ^7 作为 **provider 适配层** | 只在 `src/agent/provider/` 里出现；引擎与 UI 不 import `ai` |
+| 校验 | zod ^4 | 所有外部边界（HTTP body、工具入参、设置）都用 zod；工具 schema 用 `z.toJSONSchema()` 发给模型 |
+| 样式 | CSS 变量 + 原生 CSS（Tailwind v4 可选） | 色板/间距必须定义为 CSS 变量，支持 `[data-theme="dark"|"light"]` |
+| Markdown | `react-markdown` + `remark-gfm` + 代码高亮（`shiki`，按需加载） | 禁止 `dangerouslySetInnerHTML` 渲染模型输出 |
+| 测试 | `bun:test` + 真浏览器 E2E（Playwright，M5 起） | 单测绝不调用真实模型 API |
+| Lint / Format | `biome`（lint + format） | 行宽 120；`tsc --noEmit` 必须 0 错 |
+| 持久化 | **纯文件**：`journal.jsonl` + `transcript.json`（不使用数据库） | 见 §6 |
+| 快照 | 系统 `git` 命令 + 私有 git-dir | 见 §10 |
+
+运行环境变量：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `AGENTSHELL_HOME` | `~/.agentshell` | 全部状态目录 |
+| `AGENTSHELL_PORT` | `0` | 0 = 系统分配；`--port N` 可覆盖 |
+| `AGENTSHELL_HOST` | `127.0.0.1` | 禁止改成非 loopback（启动时校验，非 loopback 直接退出） |
+| `AGENTSHELL_APPROVAL` | `ask` | `ask` \| `auto`，可被会话/设置覆盖 |
+| `AGENTSHELL_TOKEN` | 自动生成（256 位 hex） | 测试/脚本用；短于 16 字符拒绝启动 |
+| `AGENTSHELL_DEV_PORT` | `7317` | 仅 `bun run dev`：API 子进程的固定端口（Vite 把 `/api` 代理到它） |
+| `AGENTSHELL_WEB_PORT` | `5173` | 仅 `bun run dev`：Vite 开发服务器端口 |
+| `AGENTSHELL_EXTRA_ORIGINS` | 空 | 逗号分隔；非 GET 请求额外放行的 `Origin`（dev 启动器自动填入 Vite 的 origin） |
+| `AGENTSHELL_STATIC_DIR` | `dist` | SPA 构建产物目录（相对项目根）；`-` 关闭静态服务 |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — | provider 凭据（M1 起从 env 读；M4 起可存 `$AGENTSHELL_HOME/auth.json`，0600） |
+
+`package.json` 脚本（强制）：
+
+```jsonc
+{
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",        // API（Bun）+ Vite 两个子进程，打印带 token 的 URL（§4.2）
+    "dev:api": "… bun run src/server/main.ts", // 只起 API（固定 AGENTSHELL_DEV_PORT）
+    "dev:web": "vite dev",                   // 只起 Vite（/api 代理到 AGENTSHELL_DEV_PORT）
+    "build": "vite build",                   // 只构建 SPA 到 dist/，顺带生成 src/routeTree.gen.ts
+    "start": "bun run src/server/main.ts",   // 生产：Bun 服务 dist/ + /api，打印 READY 行
+    "cli": "bun run src/cli.ts",             // headless / REPL（M1）
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "eval": "bun run evals/run.ts"           // M6
+  }
+}
+```
+
+---
+
+## 4. 架构总览
+
+### 4.1 分层（依赖只能向下）
+
+```
+┌───────────────────────────────────────────────────────────────┐
+│  UI  src/routes + src/components (React, TanStack Router SPA) │
+│      └─ src/lib: reducer.ts（纯函数）、stream.ts、pacer.ts     │
+└───────────────▲─────────────────────────── HTTP/SSE ──────────┘
+                │  dev：Vite 代理 /api；生产：同一 Bun 进程服务 dist/
+│
+┌───────────────┴───────────────────────────────────────────────┐
+│  Server  src/server: app.ts（唯一的 fetch 处理器）· router.ts · │
+│          controller.ts · store.ts · hub.ts · auth.ts · sse.ts   │
+│          一个 Bun 进程（Bun.serve 自管监听）；Controller 持有 Agent │
+└───────────────▲───────────────────────────────────────────────┘
+                │  直接调用（同进程）+ 事件回调
+┌───────────────┴───────────────────────────────────────────────┐
+│  Agent  src/agent（纯 TS，零框架依赖，可在 Bun / CLI / 测试中跑）│
+│      loop.ts · provider/ · tools/ · context.ts · snapshot.ts  │
+└───────────────────────────────────────────────────────────────┘
+                │ 文件系统
+      $AGENTSHELL_HOME/sessions/<id>/  （journal / transcript / outputs）
+```
+
+**硬性边界**
+
+1. `src/agent/**` 禁止 import `react`、`@tanstack/*`、`src/server/**`、`src/lib/**`。CLI 和测试直接消费它。
+2. `src/shared/protocol.ts` 是三层共享的唯一类型来源（事件、状态、请求/响应、zod schema）。
+3. `src/lib/reducer.ts` 是纯函数：`applyEvent(state, ev) => state`，同时用于历史回放和实时流；**不允许**在 reducer 里读 `window` / 发请求 / 用 `Date.now()`（时间戳从事件 `at` 取）。
+4. 运行时**只有一个可信来源**：会话目录里的文件。内存里的 Controller 是缓存 + 正在进行的 turn。
+
+### 4.2 进程模型
+
+- **v1：单进程**。HTTP 服务和 agent 循环在同一个 Bun 进程里。控制器是单例 `Hub` 的一个 Map（`sessionId → SessionController`），首次访问某会话时从磁盘加载。
+- **没有 SSR，也没有 Web 框架**。页面是纯客户端 SPA（TanStack Router + `createBrowserHistory`）；服务端是 `Bun.serve` 上的一个 `fetch` 处理器（`src/server/app.ts`：Host → Origin → token → `/api` 路由或静态文件），路由是自带的 `src/server/router.ts`。
+- 生产（`bun run build && bun run start`）：`src/server/main.ts` 读配置，`Bun.serve` 监听 `127.0.0.1:AGENTSHELL_PORT`（0 = 系统分配）。**同一进程**既服务 `dist/` 里的静态文件（带 hash 的 `/assets/*` 永久缓存；入口 `index.html` 一律 `no-store`；无扩展名路径回退到它，交给客户端路由），也服务 `/api/*`（SSE 在内）。监听成功后向 stdout 打印**一行**：
+  `AGENTSHELL_READY {"url":"http://127.0.0.1:53123/?token=<token>","port":53123,"pid":1234,"version":"0.1.0"}`
+  并把 `{port,token,pid,version,startedAt}` 写入 `$AGENTSHELL_HOME/server.json`（0600，原子写）。stdout 只给程序读（启动器、桌面壳、测试）；给人看的输出一律走 stderr。`SIGINT`/`SIGTERM` 停止监听并以 0 退出。
+- `--background`：detach 成守护进程（`--background` 时 parent 拿到 READY 行后立即退出）；应用退出后继续跑完进行中的 turn；空闲 30 分钟且无 SSE 连接时自行退出；新实例启动时若 `server.json` 里的进程仍存活且版本相同则直接复用（打印其 URL 后退出）。
+- **dev 模式**（`bun run dev` = `scripts/dev.ts`）：启动器同时拉起**两个子进程**——Bun 跑 `src/server/main.ts`（固定端口 `AGENTSHELL_DEV_PORT`，默认 7317），Vite 跑 `vite dev`（默认 5173）并把 `/api` 代理到它（`changeOrigin`，让 API 看到 `Host: 127.0.0.1:<apiPort>`；启动器把 Vite 的 origin 写进 `AGENTSHELL_EXTRA_ORIGINS`）。启动器读 API 的 READY 行，打印 `http://localhost:<webPort>/?token=<token>`。两个进程分离是有意的：Vite 的 HMR 和配置重启永远不会重置 agent 进程里的 `Hub`。也可分开跑 `bun run dev:api` 和 `bun run dev:web`。
+
+### 4.3 目录结构（强制）
+
+```
+agentshell/
+├── AGENTS.md                      # 给 coding agent 的仓库说明（§17 模板）
+├── Spec.md
+├── package.json  tsconfig.json  biome.json  vite.config.ts  index.html
+├── scripts/dev.ts                # bun run dev：API + Vite 两个子进程（§4.2）
+├── .github/workflows/ci.yml      # lint → build → typecheck → test（macOS + Linux）
+├── src/
+│   ├── shared/
+│   │   └── protocol.ts            # 全部 wire 类型 + zod schema（§6.3、§9.2、§9.3）
+│   ├── agent/
+│   │   ├── types.ts               # Message/Part/Tool/Provider 接口
+│   │   ├── loop.ts                # runTurn（async generator）
+│   │   ├── prompt.ts              # buildSystemPrompt / buildContextBlock
+│   │   ├── context.ts             # token 估算、截断、压缩（compact）
+│   │   ├── pricing.ts             # 模型价格表（可选，缺省 0）
+│   │   ├── snapshot.ts            # git checkpoint（§10）
+│   │   ├── provider/
+│   │   │   ├── index.ts           # createProvider(config)（按 provider 选适配器）
+│   │   │   └── ai-sdk.ts          # 基于 ai@7 streamText 的实现
+│   │   └── tools/
+│   │       ├── registry.ts        # ToolDef 列表 + JSON Schema 导出
+│   │       ├── read.ts  write.ts  edit.ts  bash.ts  glob.ts  grep.ts
+│   ├── server/
+│   │   ├── main.ts                # 生产入口：读配置 → Bun.serve → READY 行 + server.json（§4.2）
+│   │   ├── app.ts                 # 唯一的 fetch 处理器：Host → Origin → token → 路由 / 静态文件
+│   │   ├── config.ts              # 环境变量与 --port → ServerConfig（非 loopback 直接拒绝）
+│   │   ├── ready.ts               # READY 行的编解码
+│   │   ├── router.ts              # 小型路径路由（字面段 + :param）
+│   │   ├── http.ts                # json() / error()（§9.4 的错误形状）
+│   │   ├── static.ts              # dist/ 静态文件 + SPA 回退
+│   │   ├── fs.ts                  # 原子写（临时文件 → chmod → rename）
+│   │   ├── hub.ts                 # 控制器表 + 设置 + 项目列表
+│   │   ├── controller.ts          # SessionController（seq/缓冲/队列/审批/SSE 广播）
+│   │   ├── store.ts               # 会话目录读写、journal 追加、history 回放
+│   │   ├── replay.ts              # journal 记录 → wire 事件
+│   │   ├── auth.ts                # token / ticket / Host / Origin 校验
+│   │   ├── sse.ts                 # SSE 帧编码
+│   │   └── routes/                # API 路由注册：index.ts + 每组一个文件（§9）
+│   ├── cli.ts                     # headless + REPL
+│   ├── main.tsx  router.tsx  routeTree.gen.ts   # 入口；路由树由 router-plugin 生成，不入 lint
+│   ├── routes/                    # 页面：__root.tsx, index.tsx, s.$sessionId.tsx, settings.tsx
+│   ├── components/
+│   │   ├── chat/                  # Transcript, UserMessage, AssistantMessage, Reasoning, ToolGroup, ToolCard, Composer, ...
+│   │   └── layout/                # Sidebar, Header, ContextMeter, ActivityLine, ConnectionBanner
+│   └── lib/
+│       ├── api.ts                 # fetch 封装（带 token、错误归一）
+│       ├── stream.ts              # SSE 解析 + 自动重连 + after 续传
+│       ├── reducer.ts             # applyEvent（纯函数）
+│       ├── pacer.ts               # 打字机节奏（§11.4）
+│       └── format.ts              # 时间、token、时长、路径格式化
+├── tests/
+│   ├── fake-provider.ts           # 脚本化 Provider（§14）
+│   ├── agent/  server/  lib/  ui/
+└── evals/                         # M6：固定任务 + 断言
+```
+
+---
+
+## 5. 核心术语
+
+| 术语 | 含义 |
+|---|---|
+| **Session（会话）** | 一个工作目录 + 一段对话 = `$AGENTSHELL_HOME/sessions/<id>/` 一个目录 |
+| **Turn** | 一条用户消息触发的完整往返：可能包含多次模型调用和工具执行，直到模型不再调用工具 |
+| **Transcript** | 发给模型的规范化消息数组，`transcript.json`，是模型的全部记忆 |
+| **Journal** | 追加写的记录流，`journal.jsonl`，是历史回放的唯一来源 |
+| **Wire event / Event** | 服务器经 SSE 推给 UI 的事件（带 `seq`），见 §9.3 |
+| **State** | 会话当前状态快照（busy、队列、用量、待审批……），见 §9.2 |
+| **Checkpoint** | 每个 turn 开始时对工作目录做的 git 快照（§10） |
+| **Steer** | 模型正忙时发的消息，在下一个模型 step 前插入 transcript |
+| **Follow-up（queue）** | 模型正忙时发的消息，等当前 turn 结束后作为新 turn 发出 |
+| **Approval** | 工具执行前的用户放行（`approvalMode: 'ask'` 时） |
+
+---
+
+## 6. 磁盘数据模型
+
+### 6.1 Home 目录
+
+```
+$AGENTSHELL_HOME/                      # 默认 ~/.agentshell，0700
+├── config.json                        # 全局设置（§9.6）
+├── auth.json                          # 可选：API key（0600）
+├── server.json                        # 运行中服务 {port,token,pid,version,startedAt}（0600）
+├── sessions/
+│   └── <sessionId>/                   # 见 §6.2
+├── snapshots/
+│   └── <sha1(realpath(cwd))>.git/     # 私有 git-dir，work-tree 就是用户目录（§10）
+└── trash/                             # 被删除的会话移到这里（不真删）
+```
+
+- `sessionId` 格式：`YYYYMMDD-HHMMSS-<6 位 hex>`，本地时间 + 随机（例：`20261230-084045-fda9e8`）。
+- 原子写：任何 JSON 文件写入一律 `写临时文件 → rename`（`store.writeJsonAtomic`）。
+- 追加写：`journal.jsonl` 用 `appendFileSync` 或 `FileHandle.appendFile` 单行写入（每行 < 1MB，单次 write）。
+
+### 6.2 会话目录
+
+```
+$AGENTSHELL_HOME/sessions/<id>/
+├── session.json        # 元数据（§6.2）
+├── transcript.json     # Message[]：发给模型的规范化消息（§6.3）
+├── journal.jsonl       # 追加写记录（§6.4）
+├── snapshots.json      # Checkpoint 列表 [{turn, commit, at}]
+├── attachments/        # 用户发送的图片：<uuid>.<ext>
+├── outputs/            # 工具完整输出：<callId>.txt
+└── .state/
+    ├── meta.json       # {turn, status, seq, lastContextTokens, totalCostUsd, lastError?}
+    └── server.lock     # 一个进程持有会话写的文件锁（O_EXCL，内含 pid；陈旧的锁启动时清理）
+```
+
+`session.json`：
+
+```ts
+interface SessionMeta {
+  id: string
+  title: string                 // 默认取首条用户消息前 60 字；模型不参与
+  cwd: string                   // 绝对路径，realpath
+  createdAt: number             // epoch ms
+  updatedAt: number
+  model: { provider: string; id: string }
+  approvalMode: 'ask' | 'auto'  // 会话级覆盖，缺省继承全局
+  archived?: boolean
+  pinned?: boolean
+}
+```
+
+### 6.3 Transcript 与消息
+
+```ts
+// src/agent/types.ts（与 shared/protocol.ts 中的 wire 消息同构）
+export interface Message {
+  role: 'user' | 'assistant'
+  parts: Part[]
+  at?: number                                  // epoch ms
+}
+export type Part =
+  | { type: 'text'; text: string }
+  | { type: 'reasoning'; text: string }                       // 只用于展示，不回灌；发送时按 provider 规则处理
+  | { type: 'image'; path: string; mediaType: string }        // path 相对会话目录（attachments/…）
+  | { type: 'tool_call'; callId: string; name: string; input: unknown }
+  | { type: 'tool_result'; callId: string; name: string; output: string; isError: boolean }
+```
+
+规则：
+
+- 一条 `assistant` 消息 = 该次模型调用的全部 `reasoning` + `text` + `tool_call` parts；`tool_result` 放在紧随其后的 `user` 消息里（Anthropic 风格），provider 适配器负责转成各家格式（OpenAI 变成 `role:"tool"` 消息）。
+- `transcript.json` 是**模型记忆的完整快照**。每次模型调用前后都要落盘（调用前写"干净"版本，失败时能回滚到 `.state/` 里上一份良好的副本）。
+- 模型调用前，若 transcript 在磁盘上被外部改动过（比对 mtime/hash），以磁盘为准重新加载（保留该能力；v1 不做模型自编辑 transcript 的专门 UI）。
+
+### 6.4 Journal 记录（`journal.jsonl`）
+
+每行一个 JSON 对象：`{ ts: number, turn: number, kind: string, ... }`。`turn` 从 1 开始（用户消息到达即开启新 turn）。
+
+| kind | 字段 | 说明 |
+|---|---|---|
+| `user` | `text`, `images?: string[]`, `queued?: boolean` | 用户消息（`queued:true` 表示当时进了队列，后来才真正送达） |
+| `assistant` | `text` | 一次模型调用的完整文本输出（可为空串） |
+| `reasoning` | `text` | 推理摘要（若有） |
+| `model_call` | `model`, `inputTokens`, `outputTokens`, `cachedTokens?`, `cacheWriteTokens?`, `costUsd?`, `latencyMs`, `status`（`ok` \| `error` \| `aborted`） | 每次模型调用一条 |
+| `tool_call` | `callId`, `tool`, `args` | 工具调用被接受（参数校验通过、审批通过后） |
+| `tool_result` | `callId`, `tool`, `output`, `isError`, `exitCode?`, `durationMs`, `truncated?`, `outputPath?` | `output` 是模型看到的那份（已截断） |
+| `approval` | `callId`, `tool`, `decision`（`allow` \| `deny`）, `remember?` | |
+| `changes` | `commit`, `files: FileChange[]` | turn 结束时相对 checkpoint 的改动摘要 |
+| `compaction` | `beforeTokens`, `afterTokens` | 上下文压缩发生 |
+| `interrupt` | — | 用户中断 |
+| `turn_end` | `status`, `durationMs`, `commands`, `failures`, `usage?` | turn 结束（回放 `turn_end` 事件与汇总行靠它） |
+| `error` | `message`, `code?` | 非致命错误（重试耗尽前的最后一次失败、快照失败等） |
+
+`FileChange = { path: string; status: 'added' | 'modified' | 'deleted'; additions: number; deletions: number }`。
+
+**规则**
+
+1. journal 只追加，不改写；损坏的尾行（进程崩溃留下）读取时跳过并在日志里警告。
+2. 只记录「事实」；瞬时的文本增量（delta）不进 journal——一次模型调用的文本在 `assistant` 记录里一次性落盘。
+3. `replay.ts` 把 journal 记录映射成与实时完全同构的 wire 事件（§9.3），历史回放与实时流共用 `applyEvent`。
+
+---
+
+## 7. Agent 引擎规格
+
+### 7.1 接口
+
+```ts
+// src/agent/types.ts
+export interface ModelRef { provider: string; id: string }
+
+export interface Usage {
+  inputTokens: number          // 含缓存命中
+  outputTokens: number
+  cachedTokens?: number
+  cacheWriteTokens?: number
+}
+
+export interface ToolDef<I = unknown> {
+  name: string
+  description: string
+  schema: z.ZodType<I>                       // 传给模型前 z.toJSONSchema(schema)
+  readOnly: boolean                          // true: 并发执行、不审批、不触发快照
+  execute(input: I, ctx: ToolContext): Promise<ToolResult>
+}
+
+export interface ToolResult {
+  output: string                             // 给模型看的文本（已截断）
+  isError?: boolean
+  exitCode?: number
+  durationMs?: number
+  outputPath?: string                        // 完整输出文件（相对会话目录）
+  details?: Record<string, unknown>          // 给 UI 的结构化附加信息（不给模型）
+}
+
+export interface ToolContext {
+  sessionId: string
+  cwd: string
+  sessionDir: string
+  signal: AbortSignal
+  emit: (e: LoopEvent) => void               // 让工具发实时事件（如 tool_output）
+  requestApproval(req: { callId: string; name: string; input: unknown }): Promise<boolean>
+}
+
+export interface ModelRequest {
+  system: string
+  messages: Message[]
+  tools: ToolJsonSchema[]
+  maxTokens?: number
+  signal: AbortSignal
+  cacheHints?: { system?: boolean; tools?: boolean; messagesAt?: number[] }
+}
+
+export type ModelStreamEvent =
+  | { type: 'text_delta'; text: string }
+  | { type: 'reasoning_delta'; text: string }
+  | { type: 'tool_call'; callId: string; name: string; input: unknown }   // 参数拼接完成后一次性发出
+  | { type: 'usage'; usage: Usage }
+  | { type: 'done'; stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' }
+
+export interface Provider {
+  readonly id: string
+  listModels(): ModelInfo[]
+  stream(req: ModelRequest): AsyncIterable<ModelStreamEvent>
+}
+
+export class ProviderError extends Error {
+  constructor(message: string, readonly opts: { status?: number; retryable: boolean; retryAfterMs?: number })
+}
+```
+
+`src/agent/provider/ai-sdk.ts` 用 `ai@7` 的 `streamText({ model, system, messages, tools, abortSignal })` 消费 `fullStream`，逐项映射成 `ModelStreamEvent`；工具入参由 `ai` 的 schema 校验失败时按「工具参数无效」返回给模型而不是抛错。provider 配置来自 `$AGENTSHELL_HOME/config.json`：
+
+```jsonc
+// config.json
+{
+  "defaultModel": { "provider": "anthropic", "id": "claude-sonnet-4-6" },
+  "providers": {
+    "anthropic": { "apiKeyEnv": "ANTHROPIC_API_KEY" },
+    "openai":    { "apiKeyEnv": "OPENAI_API_KEY", "baseURL": null },
+    "local":     { "apiKeyEnv": "OPENAI_API_KEY", "baseURL": "http://localhost:11434/v1", "compatible": "openai" }
+  },
+  "approvalMode": "ask",
+  "contextWindow": { "default": 200000 },
+  "pricing": { /* "provider/model": { inputPerM, outputPerM, cachedPerM? } */ }
+}
+```
+
+### 7.2 Turn 生命周期（`runTurn`）
+
+`runTurn` 是一个 **async generator**，产出 `LoopEvent`（= wire 事件去掉 `seq`；Controller 负责加 `seq` 并落 journal）。输入：
+
+```ts
+interface RunTurnInput {
+  sessionDir: string
+  cwd: string
+  transcript: Message[]                  // 会被原地追加（调用方持久化）
+  userText: string
+  images?: { path: string; mediaType: string }[]
+  model: ModelRef
+  provider: Provider
+  tools: ToolDef[]
+  approvalMode: 'ask' | 'auto'
+  signal: AbortSignal
+  takeSteers: () => string[]             // 取走待插入的 steer 消息（可为空）
+  requestApproval: (req) => Promise<boolean>
+  deps: { contextWindow: number; outputDir: string; maxSteps: number; now: () => number }
+}
+```
+
+**算法**
+
+```
+1. 追加用户消息到 transcript；yield {type:'user', text, images}
+2. for step in 1..MAX_STEPS (默认 50):
+   a. for text of takeSteers(): 追加用户消息；yield {type:'user', text, queued:false, at}
+   b. if estimatedTokens(transcript) > COMPACT_THRESHOLD * contextWindow:
+        summary = compact(older messages)     // §7.4；本身是一次模型调用
+        yield {type:'compaction', beforeTokens, afterTokens}
+   c. yield {type:'model_call', turn}
+      stream = provider.stream({ system, messages, tools, signal, cacheHints })
+      for ev of stream:
+        - text_delta → yield {type:'text', delta}
+        - reasoning_delta → yield {type:'reasoning', delta}
+        - tool_call → 收集（暂不 yield，等本轮流结束统一发）
+        - usage → 记录
+        - done → 记录 stopReason
+      （流中途 signal.abort → 把已收到的部分作为 assistant 落盘，yield interrupt，跳 8）
+      （ProviderError: retryable && attempt < 3 → yield {type:'retry'}，退避后重试本次调用；否则 yield error，跳 8）
+   d. 把本轮 assistant 消息（text + reasoning + tool_calls）追加到 transcript；yield {type:'text', ...}`完成`、`{type:'block_end'}`
+   e. yield {type:'context', usedTokens, windowTokens}
+   f. if no tool calls: 正常结束 → 跳 9
+   g. 对 tool calls 分组执行：
+        - readOnly 工具：并发（上限 4），结果按原顺序追加
+        - 非 readOnly：串行
+      每个调用：
+        i.   schema 校验失败 → tool_result(isError, "Invalid input: …")，yield tool_end；不执行
+        ii.  approvalMode === 'ask' && !tool.readOnly → yield {type:'approval_request'}；
+             await requestApproval()（可被 abort）；yield {type:'approval_result'}；
+             deny → tool_result(isError, "Error: the user denied this action.") → 追加
+        iii. yield {type:'tool_start', callId, name, input, description?}
+        iv.  执行：成功 → yield tool_end(ok)；抛错 → 转成 tool_result(isError)
+        v.   追加 tool_result 消息
+3. 达到 MAX_STEPS → yield turn_end {status:'max_steps'}
+4. turn_end {status: 'done'|'error'|'interrupted'|'max_steps', summary?, usage}
+```
+
+**并行执行规则**：同一批 tool calls 里，连续的 `readOnly` 调用可并发，遇到非 readOnly 则成为批次边界；任何情况下 transcript 里的 `tool_result` 顺序必须与 `tool_call` 顺序一致。
+
+### 7.3 中断（interrupt）
+
+- `Controller.interrupt()` → `agent.abortController.abort()`。
+- 正在流式输出的模型调用：保留已输出的部分，`stopReason` 标 `aborted`，本轮不执行未开始的工具调用；已开始的 bash 工具被 `SIGKILL` 整个进程组。
+- 未执行的 steer / follow-up 消息不丢：turn 以 `status:'interrupted'` 结束时，把 `followups` 放在 `turn_end.giveBack` 里让 UI 放回输入框，并用 `returned` 事件确认。
+- 中断后会话立即可接受新消息（下一个 turn）。
+
+### 7.4 上下文管理（`context.ts`）
+
+| 机制 | 规则 |
+|---|---|
+| **token 估算** | `estimateTokens(messages) = Σ ceil(chars/4) + 每张图 1500`；以 provider 返回的 usage 为准，在每次 `model_call` 后用真实值刷新 `state.context.usedTokens` |
+| **工具输出截断** | 模型看到的上限 **30,000 字符**：保留头 20,000 + 尾 9,500 + 一行 `[… N chars truncated; full output: outputs/<callId>.txt …]`；原文完整写入 `outputs/<callId>.txt` |
+| **压缩 compaction** | 在模型 step 开始时，若 `usedTokens > 0.7 × contextWindow`：保留最近 4 条消息（且至少保留当前 turn 的 user 消息），把更早的消息交给同一个 provider 的便宜模型（配置 `compactionModel`，缺省 = 当前模型）生成 ≤ 2000 字摘要，替换为一条 `user` 消息：`[Summary of earlier conversation]\n…`。写 journal `compaction`，yield `compaction` 事件。压缩失败（模型报错）→ 不压缩，继续（并在 `state` 里标记）。 |
+| **提示缓存** | `cacheHints`：Anthropic 适配器在 tools 末尾、system 末尾、最后一条消息加 `cache_control: {type:'ephemeral'}`。系统提示里**禁止**出现时间戳 / 随机数（保持前缀稳定）；环境块（含日期）放在第一条 user 消息里。 |
+| **预算** | 可选 `maxCostUsd`（会话级设置，缺省无）：超出后在下一个 step 前停止，`turn_end.status = 'budget'`… v1 仅记录与警告，不强制停。 |
+
+### 7.5 系统提示与首条消息（`prompt.ts`）
+
+系统提示是模板（`src/agent/prompt.ts` 里的字符串常量），**不包含**动态信息：
+
+```
+You are a coding agent working in {cwd}. You complete the user's task by reading files, editing them and running commands with the tools provided.
+
+Rules:
+- Read a file before editing it; prefer `edit` over rewriting a whole file with `write`.
+- Use `bash` with a short `description` in active voice. Never put secrets in commands.
+- When the task is done, reply without a tool call and say what you produced and where.
+- If a tool result looks truncated, read the full output file it names before guessing.
+```
+
+首条用户消息之前注入一个 `<context>` 块（只注入一次，作为第一条 user 消息的前缀）：
+
+```
+<context>
+cwd: {cwd}
+os: {platform} {release} ({arch})
+shell: {SHELL} (commands run in bash -lc)
+date: {YYYY-MM-DD}
+git: {branch or "not a git repository"}
+</context>
+<agents-md>
+{~/.agentshell/AGENTS.md 若存在}
+{从 git root 到 cwd 路径上每一级目录的 AGENTS.md（同目录有 CLAUDE.md 时才用 CLAUDE.md）}
+</agents-md>
+```
+
+（系统提示与 context 块的措辞是调优对象；改动它时必须同时更新 `tests/agent/prompt.test.ts` 的快照并在 PR 里说明理由。）
+
+### 7.6 重试与错误
+
+- 可重试：HTTP 408/409/425/429/5xx、网络错误（`ECONNRESET` / `fetch failed` / 超时）、流中途断开（未收到任何内容时）。
+- 退避：`delay = min(30_000, 1000 * 2^attempt) + jitter(0..500ms)`；尊重 `Retry-After`；最多 3 次（`retryMax`）。
+- 事件：开始重试前 `{type:'retry', attempt, delayMs, reason}`；恢复后发 `{type:'retry_end'}`。
+- 不可重试（401/403/400 上下文超限）或重试用尽：`turn_end {status:'error', error: string}`，并且 `state.phase='idle'`、`busy=false`，用户消息可重新发送（原文保留在输入框或由 UI 提供「重试」）。`error` 的 message 必须是人类可读的一句话，原始 body 写 `journal` 的 `error` 记录。
+- 进程崩溃恢复：启动时若 `.state/meta.json` 的 `status === 'running'`，把 transcript 里缺结果的 tool_call 补一条 `tool_result(isError, "Tool call interrupted by a restart.")`，turn 以 `interrupted` 结束并写 journal。
+
+---
+
+## 8. 工具规格（`src/agent/tools/`）
+
+所有工具：`input` 路径一律相对 `cwd`（允许绝对路径但必须通过路径沙箱 §12.2）；**任何路径都不得逃出沙箱**；输出给模型的文本使用 UTF-8、LF。
+
+| 工具 | readOnly | 参数（zod） | 行为与上限 |
+|---|---|---|---|
+| `read` | ✅ | `{ path: string, offset?: number, limit?: number }` | 带行号输出（`%6d\t<line>`），`offset` 1-based，`limit` 默认 2000 行、最大 2000；目录 → 报错并列出前 50 个条目；文件不存在 → `isError`；二进制（前 8KB 含 NUL）→ 报错 "binary file, N bytes"；成功后记录 `(mtimeMs, size, sha256 前 16 位)` 到会话级 `readRegistry` |
+| `write` | ❌ | `{ path: string, content: string }` | 自动建父目录；**覆盖已存在的文件要求它本会话内被 read 过且磁盘未变**，否则报错 "file changed on disk; read it again"；新建文件允许；返回 `Wrote <n> bytes to <path>` |
+| `edit` | ❌ | `{ path: string, oldText: string, newText: string, replaceAll?: boolean }` | 必须本会话内 read 过且未变；`oldText` 精确匹配（含空白）；出现 0 次 → `isError` "oldText not found"（附前 200 字提示）；>1 次且未 `replaceAll` → `isError` "found N matches; add context or set replaceAll"；成功返回变更行号范围 + `-old / +new` 摘要（≤ 20 行） |
+| `bash` | ❌ | `{ command: string, description: string, timeoutSec?: number }` | `Bun.spawn(['bash','-lc',command], {cwd, detached:true})`；`description` 必填（模型写的主动语态一句话，UI 用它当标题）；超时默认 120s、最大 600s；stdout+stderr 合并流式转发为 `tool_output` 增量；超时/中断 → kill 进程组（`-pid`, SIGKILL）；输出截断按 §7.4；返回 `exit code: N` + 输出；`timeoutSec` 超出范围按范围夹取 |
+| `glob` | ✅ | `{ pattern: string, path?: string }` | `Bun.Glob` 在 `path`（默认 cwd）下匹配，跳过 `.git`、`node_modules`；按 mtime 降序；最多 200 条；输出每行一个相对路径 |
+| `grep` | ✅ | `{ pattern: string, path?: string, glob?: string, ignoreCase?: boolean, contextLines?: number, maxResults?: number }` | 优先 `rg --json`（不存在则 JS 递归回退，跳过 `.git`/`node_modules`）；输出 `path:line: text`；`maxResults` 默认 100、最大 500；`contextLines` 0–3；无匹配返回 `No matches.` |
+
+**共享约束**
+
+- 所有工具输出都经过 `truncateToolOutput(output, {limit: 30_000, outputPath})`；超限时写 `outputs/<callId>.txt` 并在文本里给出相对路径。
+- 每批 tool call 执行前，先对 `bash.command` 做 **transcript 路径检测**：若命令字面包含 `transcript.json`（或 `.state/`），`tool_start` 事件带 `editsContext: true`，UI 显示「The model is editing its context」提示（纯展示）。
+- `read` 的结果超过 2000 行时在末尾提示 `[… use offset to read more …]`。
+- `edit`/`write` 成功后增量更新 `readRegistry`。
+
+**工具注册表**导出两种形态：`TOOLS: ToolDef[]`（给引擎）和 `toolJsonSchemas(TOOLS)`（给模型，`[{type:'function', name, description, parameters: z.toJSONSchema(schema)}]`）。
+
+---
+
+## 9. 服务端（`src/server/`）
+
+### 9.1 `SessionController`（`controller.ts`）
+
+每个会话一个；持有 `Agent` 运行所需状态。公开方法：
+
+```ts
+class SessionController {
+  readonly id: string
+  readonly dir: string
+  readonly cwd: string
+
+  seq: number                        // 单调递增，持久化到 .state/meta.json
+  busy: boolean
+  stopping: boolean
+
+  state(): SessionState                                         // §9.2
+  open(historyOpts?): SessionOpen                               // §9.5
+  events(after?: number, signal?: AbortSignal): AsyncIterable<WireEvent>  // §9.3（给 SSE handler 用）
+  send(text: string, images?: UploadImage[], mode?: 'steer' | 'queue'): void
+  interrupt(): void
+  approve(callId: string, decision: 'allow' | 'deny', remember?: boolean): void
+  undo(): Promise<{ restored: string[]; removed: string[] }>
+  changes(): Promise<{ files: FileChange[]; commit: string | null }>
+  destroy(): void                    // 取消运行中的 turn（等它结束），移出 Hub 缓存
+}
+```
+
+- **单写锁**：会话目录由创建它的进程独占，靠 `.state/server.lock`（内容 `{pid, startedAt}`；pid 死掉则视为陈旧锁接管）。拿不到锁 → `409 session_busy`（只读打开仍允许）。
+- **seq 与缓冲**：`emit(event)` 做：加 `seq` 和 `at`（epoch ms）→ push 进 `ring`（容量 `RING_MAX = 2000` 条）→ 通知所有订阅者 queue。seq 在 turn 结束时写回 `.state/meta.json`，进程重启后从 `meta.seq` 继续（重启前的事件无法重放增量，见 §9.3）。
+- **订阅原语**（`events(after)`）：在锁内一次性完成「登记订阅者 + 读 `seq` + 读 ring/journal 补差」，保证不漏、不重（见 §9.3 的顺序不变式）。
+- **发送**：`send` 在 `busy` 时看 `mode`：`steer` 进 `queued`（下一个 step 前 `takeSteers()` 取走，随后发 `user{queued:false}` 带原 `queueId`）；`queue` 进 `followups`（等 turn 结束）。两者都立即发 `queue_changed{state}`。空闲时直接开新 turn（忽略 mode）。关于 `text` 为空但带图片的合法情况要支持。
+- **轮询派发**：一个 turn 结束后，如果 `followups` 非空，立刻作为新 turn 发出（`setImmediate`）。
+- **事件落 journal**：Controller 的 `emit` 只对 `LoopEvent` 的「事实型」事件写 journal，见 §9.3 事件表的「是否进 journal」列（`text` 增量不写 journal，只在 `assistant` 记录里写最终全文）。
+
+### 9.2 状态快照 `SessionState`
+
+```ts
+// src/shared/protocol.ts
+export interface SessionState {
+  id: string
+  title: string
+  cwd: string
+  createdAt: number
+  updatedAt: number
+  busy: boolean
+  stopping: boolean
+  turn: number                      // 已完成的 turn 数
+  phase: 'idle' | 'thinking' | 'running_tool' | 'awaiting_approval' | 'retrying'
+  model: ModelRef
+  approvalMode: 'ask' | 'auto'
+  usage: {
+    inputTokens: number
+    outputTokens: number
+    cachedTokens: number
+    costUsd: number
+  }
+  context: { usedTokens: number; windowTokens: number }
+  queued: QueuedMessage[]           // steer 队列
+  followups: QueuedMessage[]        // 排队的 follow-up
+  pendingApproval: ApprovalRequest | null
+  retry: { attempt: number; delayMs: number; reason: string } | null
+  lastError: string | null
+}
+export interface QueuedMessage { queueId: string; text: string; images?: number; at: number }
+export interface ApprovalRequest { callId: string; name: string; input: unknown; description?: string; at: number }
+```
+
+`state()` 必须在 O(1) 内存读取内完成（不要每次扫盘）。
+
+### 9.3 事件协议（wire）
+
+**信封**：`{ seq: number; at: number; type: string; ... }`。`seq` 在同一会话内严格递增（进程重启后接着 `meta.seq`）。`at` 是 epoch ms。
+
+**全部事件类型**：
+
+| type | 额外字段 | 何时 | 是否进 journal（回放） |
+|---|---|---|---|
+| `hello` | `resumed: boolean`, `state: SessionState`, `snapshot?: SessionOpen`, `seq` | 每条 SSE 连接的第一条 | 否 |
+| `user` | `text`, `images?: number`, `queued?: boolean`, `queueId?`, `n?: number` | 用户消息送达 transcript（`n` = turn 号）；或入队回显（`queued:true`） | 是（`user`） |
+| `model_call` | `turn` | 模型请求开始 | 否（journal 里是完成态；回放时由 `model_call` 记录派生 `context`） |
+| `text` | `delta` | 助手文本增量 | 否（回放时 `assistant` 记录 → 一条 `text`，`delta`=全文，且带 `replay:true`） |
+| `reasoning` | `delta` | 推理增量 | 否（同上，`reasoning` 记录） |
+| `block_end` | — | 当前文本/推理块结束 | 否 |
+| `tool_start` | `callId`, `name`, `input`, `description?`, `editsContext?` | 工具开始执行（审批通过之后） | 是（`tool_call`） |
+| `tool_output` | `callId`, `delta` | 运行中命令的实时输出 | 否 |
+| `tool_end` | `callId`, `name`, `output`, `isError`, `exitCode?`, `durationMs?`, `outputPath?`, `status?` | 工具结束 | 是（`tool_result`） |
+| `approval_request` | `callId`, `name`, `input`, `description?` | 需要用户放行 | 否 |
+| `approval_result` | `callId`, `decision` | 放行结果 | 是（`approval`） |
+| `retry` | `attempt`, `delayMs`, `reason` | 将重试模型调用 | 否 |
+| `retry_end` | — | 重试成功 | 否 |
+| `queue_changed` | `state: SessionState` | 队列/审批/phase 变化后的整状态推送 | 否 |
+| `unqueued` | `queueId`, `state: SessionState` | 用户撤回一条排队消息 | 否 |
+| `returned` | `returnId`, `texts: string[]`, `images?: number` | 被中断后尚未发出的消息退回输入框 | 否 |
+| `context` | `usedTokens`, `windowTokens` | 每次模型调用后（以及压缩后） | 派生（由 `model_call` 记录） |
+| `compaction` | `beforeTokens`, `afterTokens` | 上下文被压缩 | 是（`compaction`） |
+| `changes` | `commit: string \| null`, `files: FileChange[]` | turn 结束、快照对比完成后 | 是（`changes`） |
+| `title` | `title` | 会话标题变化 | 派生 |
+| `state` | `state: SessionState` | 设置/模型变更后的整状态推送 | 否 |
+| `error` | `message`, `code?` | 非致命错误通知 | 是（`error`） |
+| `turn_end` | `status: 'done' \| 'error' \| 'interrupted' \| 'max_steps'`, `summary?`, `error?`, `usage`, `durationMs`, `commands`, `failures`, `giveBack?: string[]` | turn 结束（`giveBack` 仅 `interrupted` 时） | 是（`turn_end`） |
+| `deleted` | — | 会话被删除 | 否 |
+
+（`turn_end` 的 `commands` / `failures` 由控制器统计：本 turn 的 `tool_end` 数量与 `isError` 数量。）
+
+**回放与 seq 规则**（`replay.ts`、`owner controller`）
+
+1. 实时事件：`seq` 严格递增，进程重启后从 `meta.seq` 继续；`ring` 只保存**本进程**发出的事件。
+2. 历史回放：`open().history` 里的事件由 journal 记录映射而来，`seq` 是**虚拟序号**（从 1 起、在 history 内部严格递增），只用于 React key / 去重，**不参与** `after` 续传。
+3. `SessionOpen.seq` 是控制器当前的实时位置。UI 应用完 `history` 后把 `lastSeq` 设为 `SessionOpen.seq`，并以 `after=lastSeq` 订阅实时流；此后 `lastSeq` 随每个实时事件的 `seq` 前进。
+4. `events(after)` 的行为：
+   - `after === undefined` → 发 `hello{resumed:false, state}`，然后只推实时事件（新打开的页面已经通过 `open()` 拿到了历史）。
+   - `after` 被 ring 覆盖（`ring` 非空且 `after >= ring[0].seq - 1`）→ `hello{resumed:true, state}` + `ring` 中所有 `seq > after` 的事件（按序）+ 实时。
+   - 其他情况（`after` 早于 ring、或进程刚重启 ring 为空、或 `after > controller.seq`）→ `hello{resumed:false, state, snapshot: open()}`，由 UI 整页重建。若此时 `open()` 也无法给出一致快照（会话被并发删除/修改）→ `409 history_changed`。
+5. 去重：`hello` 先于任何补发事件；补发阶段丢弃任何 `seq <= hello.seq` 的事件（它们已含在 `hello.state` 或 `snapshot` 里）。
+
+**SSE 帧格式**（`sse.ts`）：
+
+```
+id: 123
+data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
+
+```
+
+- 省略 `event:` 字段（一律用 `onmessage`/默认事件）。
+- 每 15s 无事件时发送 `: ping\n\n`。
+- 响应头：`content-type: text/event-stream; charset=utf-8`、`cache-control: no-store`、`connection: close`、`x-accel-buffering: no`。
+- 客户端断开（`request.signal` abort）时在 `finally` 里注销订阅者。
+- 支持 `?after=<seq>` **或** `Last-Event-ID` 头（两者都提供以 query 为准）。
+
+**顺序不变式**：SSE handler 必须先登记订阅者并捕获 `helloSeq`（在控制器锁内），再做任何补差读取；补差与实时之间以 `seq <= helloSeq` 去重。
+
+### 9.4 HTTP API
+
+基础 URL `http://127.0.0.1:<port>`。所有请求/响应 JSON 均为 UTF-8。
+
+**错误形状**：`{ "error": { "code": string, "message": string } }`；code ∈ `bad_request | unauthorized | forbidden | not_found | conflict | history_changed | session_busy | rate_limited | internal`。message 是给人看的一句话。
+
+| # | 方法 | 路径 | 请求体 | 响应 | 说明 |
+|---|---|---|---|---|---|
+| 1 | GET | `/api/ping` | — | `{ok:true, version}` | **唯一免鉴权**的接口，不含任何敏感信息 |
+| 2 | GET | `/api/sessions?limit=50&archived=0` | — | `{sessions: SessionSummary[]}` | 按 `updatedAt` 降序；`busy` 实时 |
+| 3 | POST | `/api/sessions` | `{cwd?: string, model?: ModelRef, title?: string}` | `201 {session: SessionSummary}` | 缺省 cwd 用服务启动目录；创建目录、写 session.json、建首个快照 |
+| 4 | GET | `/api/sessions/:id?history=recent` | — | `SessionOpen` | §9.5 |
+| 5 | GET | `/api/sessions/:id/events?after=` | — | `text/event-stream` | §9.3 |
+| 6 | POST | `/api/sessions/:id/messages` | `{text: string, images?: {mediaType,dataBase64}[], mode?: 'steer'\|'queue'}` | `202 {ok:true, queued: boolean, queueId?: string}` | 空闲时直接开 turn；`text` 与 `images` 至少一个非空 |
+| 7 | POST | `/api/sessions/:id/interrupt` | `{}` | `202 {ok:true}` | 幂等 |
+| 8 | POST | `/api/sessions/:id/approvals/:callId` | `{decision: 'allow'\|'deny', remember?: boolean}` | `200 {ok:true}` | 未知 callId → 404；`remember:true` 表示本会话此后自动放行同名工具 |
+| 9 | POST | `/api/sessions/:id/queue/:queueId/remove` | `{}` | `200 {state}` | 撤回排队消息（等同 UI 的 unqueue） |
+| 10 | DELETE | `/api/sessions/:id` | — | `200 {ok:true}` | 移到 `$AGENTSHELL_HOME/trash/`，广播 `deleted` |
+| 11 | GET | `/api/sessions/:id/changes` | — | `{files: FileChange[], commit: string \| null}` | 当前工作区 vs 最近 checkpoint |
+| 12 | GET | `/api/sessions/:id/diff?path=` | — | `text/plain` unified diff | 不支持 → 404 |
+| 13 | POST | `/api/sessions/:id/undo` | `{}` | `{restored: string[], removed: string[]}` | 恢复到最近 checkpoint（§10.3） |
+| 14 | POST | `/api/sessions/:id/tickets` | `{scope: string}` | `{ticket: string, expiresAt: number}` | 仅用于浏览器原生加载的 URL（§12.2） |
+| 15 | GET | `/api/sessions/:id/file?path=&ticket=` | — | 原始字节（按扩展名给 content-type） | 只读、路径沙箱内、≤ 2MB 文本 / 4MB 图片；禁止执行 HTML/SVG |
+| 16 | GET | `/api/settings` | — | `Settings` | §9.6，合并默认值 |
+| 17 | PUT | `/api/settings` | `Partial<Settings>` | `Settings` | zod 校验；改 `defaultModel` 只影响新会话 |
+| 18 | POST | `/api/sessions/:id/model` | `{model: ModelRef}` | `{state: SessionState}` | 空闲时切模型；busy 时 409 |
+
+`SessionSummary`：`{id, title, cwd, createdAt, updatedAt, busy, model, turn, contextUsed, contextWindow, costUsd, lastMessage?: string}`。
+`SessionOpen`：`{session: SessionSummary, state: SessionState, seq: number, history: WireEvent[]}`（`history` 为回放事件，按时间升序；`WireEvent` 的类型见 §9.3）。
+
+**通用规则**
+
+- 请求体上限 10MB；`Content-Type: application/json` 才解析 JSON。
+- 非 GET 请求若带 `Origin` 头，必须是本站来源（§12.1）；不带 `Origin` 的本地脚本/curl 凭 token 放行。
+- `:id` 不存在 → 404 `not_found`；路径穿越尝试 → 400 `bad_request`。
+- 长时间没有进展的请求返回 503 + `Retry-After` 的只有 `/api/ping` 的健康语义——其余接口都同步本地完成，不应挂起。
+
+### 9.5 `SessionOpen` 与打开流程
+
+`GET /api/sessions/:id?history=recent` 的步骤（按序）：
+
+1. 鉴权 + Host 校验。
+2. 从磁盘读 `session.json`，从 `journal.jsonl` 回放 `history`（虚拟 seq 从 1 开始递增；返回最近 1000 条事件）。
+3. 从 `meta.json` 取 `turn`、`usage`、`contextUsed`、`lastError`。
+4. 取（或创建）`SessionController`：若本地已有，直接返回其 `state()` 与 `seq`；若没有且没有别的进程持锁，加载 transcript + journal，建控制器。
+5. 返回 `{session, state, seq, history}`。
+
+### 9.6 Settings（`config.json` 的可编辑视图）
+
+```ts
+interface Settings {
+  defaultModel: ModelRef
+  models: ModelInfo[]               // 从已配置 provider 枚举（无 key 的 provider 为空）
+  approvalMode: 'ask' | 'auto'
+  contextWindow: number             // 缺省 200000，按模型覆盖
+  compactionThreshold: number       // 0.7
+  compactionModel?: ModelRef
+  providers: Record<string, ProviderConfig>   // 只回显 apiKeyEnv/baseURL 等，不回显 key 本身
+}
+```
+
+---
+
+## 10. 快照、撤销与变更（`src/agent/snapshot.ts`）
+
+### 10.1 私有 git 仓库
+
+- 位置：`$AGENTSHELL_HOME/snapshots/<sha1(realpath(cwd))>.git/`（bare 目录结构，但作为 `--git-dir` 使用）。
+- 初始化（幂等）：`git init --bare --quiet <dir>`；配置 `core.bare=false`；在 `<dir>/config` 写 `[core] worktree = <cwd>` 不如一律用命令行参数 `--git-dir=D --work-tree=W` 明确；设 `user.name=agentshell`、`user.email=agentshell@local`、`core.excludesFile=<dir>/ignore`（内容：`.agentshell/`、`*.tmp` 不必须）。
+- 如果 `cwd` 本身是 git 仓库：把 `<cwd>/.git/objects` 的绝对路径写入 `<dir>/objects/info/alternates`，这样已提交过的对象不重复存（`git commit` 会写新对象到 `<dir>/objects`，旧对象从 alternates 读）。
+
+### 10.2 Checkpoint
+
+```ts
+interface Checkpoint { turn: number; commit: string; at: number }
+```
+
+- **时机**：会话创建时 `turn: 0` 一个基线 checkpoint；每个 **turn 开始前** 如果自上一个 checkpoint 后工作区有变化，做一次新 checkpoint（`turn` = 即将开始的 turn 号）。工作区无变化则复用上一个 commit。
+- 命令序列（每次 checkpoint）：
+  1. `git --git-dir=D --work-tree=W add -A`（尊重工作区 `.gitignore`；`D` 自己的目录在 home 下，不在 W 内）
+  2. `git --git-dir=D --work-tree=W commit -q -m "turn N" --allow-empty`
+  3. `git rev-parse HEAD` → `commit`
+  4. 写 `snapshots.json`（`[{turn, commit, at}]`，只保留本会话的）
+- 失败（没装 git、权限等）：快照禁用，会话继续可用——`state` 里 `undoAvailable:false`，`/changes` 返回空，UI 隐藏撤销按钮。日志里写明原因，不要静默。
+
+### 10.3 Undo 与 Changes 语义
+
+- **Changes**：`git --git-dir=D --work-tree=W add -A && git diff --cached --numstat <base>` 得到 `FileChange[]`（`base` = 当前 turn 开始时的 checkpoint；`add -A` 会更新索引但 v1 接受它对私有索引的副作用——**绝不碰用户自己的 `.git`**）。无 git 时返回空。
+- **Undo**：把工作区恢复到 `base` checkpoint：
+  - `restored`：`git checkout <base> -- .` 覆盖/恢复被修改和删除的文件；
+  - `removed`：文件存在但不在 `<base>` 且未被 `.gitignore` 忽略的（`git ls-files --others --exclude-standard` 与 `<base>` 的 `git ls-tree -r --name-only` 做差）→ 删除；空目录顺手删。
+  - Undo 后写一条 `changes` 记录（`files: []`，`commit: <base>`），并让 UI 刷新。
+- **分支/rewind 不在 v1**（列出为 M6 可选）。
+
+---
+
+## 11. Web 界面（`src/routes/`、`src/components/`、`src/lib/`）
+
+### 11.1 路由
+
+| 路由 | 内容 |
+|---|---|
+| `/` | 欢迎页：标题、项目选择器（`/api/sessions` 里出现过的 cwd 去重）、输入框；发送即在当前 cwd 创建会话并跳转 `/s/<id>` |
+| `/s/$sessionId` | 主界面：左侧会话侧栏，中间对话，右侧可折叠面板（Changes / Files，M5 起） |
+| `/settings` | 模型（provider / model / key env 提示）、审批模式、上下文阈值 |
+
+TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`src/routes/__root.tsx`、`index.tsx`、`s.$sessionId.tsx`、`settings.tsx`；路由树由 `@tanstack/router-plugin` 生成到 `src/routeTree.gen.ts`。API 不在这里——见 `src/server/routes/`。
+
+### 11.2 客户端流与重连（`src/lib/stream.ts`）
+
+浏览器原生 `EventSource` 不能设 `Authorization` 头，因此**统一用 `fetch` + `ReadableStream` 手动解析 SSE**：
+
+```ts
+interface StreamOptions {
+  sessionId: string
+  after?: number
+  onEvent(ev: WireEvent): void
+  onStatus(s: 'connecting' | 'live' | 'reconnecting' | 'closed'): void
+  signal: AbortSignal
+}
+```
+
+规则：
+
+1. `GET /api/sessions/:id/events?after=<lastSeq>`，请求头 `Accept: text/event-stream` + `Authorization: Bearer <token>`。
+2. 解析器：按 `\n` 缓冲；空行结束一帧；`id:` 行记 id；`data:` 行拼 payload；`:` 开头是注释（心跳）忽略；`data` 跨多行时用 `\n` 连接。必须对半帧/多字节 UTF-8 边界正确（用 `TextDecoder({stream:true})`）。
+3. 断线（fetch reject、流 EOF 且非主动 abort、HTTP 5xx）：`onStatus('reconnecting')`，指数退避 `500ms → 1s → 2s → … 上限 10s`，带上次 `lastSeq` 重连。
+4. 收到 `hello`：
+   - `resumed:true` → 继续应用后续事件；
+   - `resumed:false` 且带 `snapshot` → `dispatch({type:'reset', snapshot})`，由 `applySnapshot(snapshot)` 重建整个 `UiState`（这是 action 不是 wire 事件）；
+   - `resumed:false` 且不带 snapshot 且不是第一次连接 → 重新 `GET /api/sessions/:id?history=recent` 再重连。
+5. HTTP 409 `history_changed` → 同上，回到第 4 步的整页重建。
+6. 页面 `visibilitychange` 回到前台且 `lastSeq < state.seq`（别的标签页在操作）→ 直接按上述重连拿快照。
+7. 打开顺序（与 Freehand 一致）：先 `GET /api/sessions/:id?history=recent` → `applyEvent` 回放 `history`（`replaying=true`）→ 建 `EventSource` 等价的 fetch 流（`after = snapshot.seq`）→ 关键：**等 `hello` 到了再允许发送**（`sessionReady` promise），避免"服务器还不知道这个页面在看"的窗口期。
+
+### 11.3 UI 状态与 reducer（`src/lib/reducer.ts`）
+
+```ts
+export interface UiState {
+  sessionId: string | null
+  state: SessionState | null
+  items: TimelineItem[]
+  lastSeq: number
+  connection: 'connecting' | 'live' | 'reconnecting' | 'closed'
+  replaying: boolean
+  pendingText: string                       // 当前正在流式中的助手文本（pacer 消费）
+  approval: ApprovalRequest | null
+  unseen: boolean                           // 用户滚离底部时来了新内容
+}
+
+export type TimelineItem =
+  | { kind: 'user'; id: string; text: string; images?: number; queued?: boolean; at: number }
+  | { kind: 'assistant'; id: string; text: string; reasoning?: string; at: number; streaming?: boolean }
+  | { kind: 'tools'; id: string; at: number; live: boolean; items: ToolItem[] }
+  | { kind: 'divider'; id: string; text: string; at: number }        // "Context compacted: 120K → 18K tokens"
+  | { kind: 'turn_end'; id: string; status: TurnEndStatus; durationMs: number; commands: number; failures: number; at: number }
+  | { kind: 'error'; id: string; message: string; at: number }
+
+export interface ToolItem {
+  callId: string; name: string; title: string; input: unknown
+  status: 'running' | 'ok' | 'error' | 'awaiting_approval' | 'denied'
+  output: string; exitCode?: number; durationMs?: number
+}
+
+export function applyEvent(state: UiState, ev: WireEvent): UiState    // 纯函数，返回新对象
+export function applySnapshot(snapshot: SessionOpen): UiState
+```
+
+**折叠规则（核心的不变量）**
+
+- 连续的 `tool_start`…`tool_end` 归入同一个 `tools` item（`live:true` 时展开）；遇到 `user` / `text`（新助手文本）/ `turn_end` 就封口（`live:false`，默认折叠）。
+- `tool_end` 更新对应 `ToolItem.status`（`isError → 'error'`），把输出塞进 `output`。
+- `assistant` item 在第一个 `text` delta 时创建，`turn_end` 时 `streaming:false`；`reasoning` delta 存在该 item 的 `reasoning` 里（默认折叠一行）。
+- `approval_request` 同时设 `state.approval` 和在 `tools` 里把对应 item 标 `awaiting_approval`；`approval_result {decision:'allow'}` → `running`；`deny` → `denied` + output 写 `"Denied by user"`。
+- `turn_end.giveBack` 存在时，调用方把文本放回输入框（reducer 之外的一个 `onGiveBack` 副作用）。
+- `hello.state` / `queue_changed.state` / `unqueued.state` / `state` 事件：直接替换 `state`。
+- `title` → 更新 `state.title`。
+
+**必须写的 reducer 单测**（`tests/lib/reducer.test.ts`）：回放与实时同构（same event sequence via history replay vs live yields deep-equal items）、折叠封口、审批状态机、queued/returned、重连快照重置。
+
+### 11.4 打字节奏（`src/lib/pacer.ts`）
+
+常量：`MIN_CPS = 45`（字符/秒）、`CATCHUP_S = 1.5`、`MAX_FRAME_MS = 16`、`SLOWDOWN_FACTOR = 3`（绘制后冷却）。
+
+规则：
+
+1. `text` delta 只进 `pendingText`，不直接渲染；一个 `requestAnimationFrame` 循环按预算吐出可见文本 `shownText`。
+2. 速率：`rate = max(MIN_CPS, backlog / CATCHUP_S)`，预算累加 `rate * dt/1000`，每帧向下取整消费（不把半个代理对切开）。
+3. 一帧里重绘后，下一帧最早在 `max(now + 3×drawDuration, now + 16ms)` 执行（慢机器上让出帧给滚动和输入）。
+4. **跳过 pacing 立即全量显示的条件**：`replaying`、`prefers-reduced-motion: reduce`、用户正在该 item 内选中文本、该 item 在折叠的 `<details>` 里（不可见）。
+5. `tool_start` / `turn_end` / `block_end` 到来时：先把 `pendingText` 刷完（`flush()`），再处理事件。
+6. pacer 是纯逻辑 + 一个 rAF 驱动；逻辑部分（速率/预算/跳过）必须可单测（不依赖 DOM）。
+
+### 11.5 滚动跟随
+
+- 判定：`nearBottom = scrollHeight - scrollTop - clientHeight < 48px`（用容器，不用 window）。
+- `stuck` 状态：程序自己滚动时不更新 `stuck`；用户 `wheel/touchmove/keydown` 向上滚 → `stuck=false` 并显示「↓ New content」按钮；滚回底部或点按钮 → `stuck=true` 并 `toBottom()`。
+- 流式输出期间 `stuck` 时每帧跟随到底（在同一个 rAF 里做，避免第二次 layout thrash）。
+
+### 11.6 组件清单与行为
+
+| 组件 | 行为 |
+|---|---|
+| `AppShell` | 左：`Sidebar`（New / 会话列表，按 cwd 分组）；中：`<Transcript>` + `<Composer>`；顶部 `Header`（标题、模型、`ContextMeter`、连接状态） |
+| `Transcript` | 渲染 `items`；`role="log"` `aria-live="polite"`；自动滚动逻辑（§11.5） |
+| `UserMessage` | 气泡，右对齐；显示 `queued` 标记；图片缩略图 |
+| `AssistantMessage` | Markdown（GFM）；代码块带复制 + 换行切换；流式中显示光标 |
+| `ReasoningBlock` | 一行折叠（「Thinking · 1.2s」），展开显示推理文本 |
+| `ToolGroup` | `<details>`：摘要 `Ran N commands · M failed`（live 时 `Running…` + 最后一条的 `title`）；展开后是 `ToolCard` 列表；turn 结束后默认收起，用户手动展开的状态要记住（组件本地 state） |
+| `ToolCard` | 标题 = `title`（`bash` 的 `description`；其他工具 = `read path` 等一行摘要）；运行中显示耗时计时；失败显示 exit code；输出等宽字体、可折叠（超过 20 行默认收起）、`tool_output` 实时追加 |
+| `ApprovalBar` | `state.approval` 非空时出现在输入框上方：工具名 + `title` + 参数摘要（命令全文/路径/oldText→newText 摘要）+ Allow / Deny + "Always allow this tool in this session" 勾选 |
+| `Composer` | 自适应高度 textarea（最多 12 行）；`Enter` 发送（忙时 = steer）；`Mod+Enter` 排队（忙时 = follow-up，空闲 = 发送）；`Shift+Enter` 换行；忙时发送按钮变 Stop（`interrupt`）；显示 `queued` / `followups` 为输入框上方的小条（× 撤回 → `queue/:id/remove`）；`giveBack` 的文本追加回输入框；I/O 图片粘贴/拖拽（M5） |
+| `ActivityLine` | 输入框上方一行：`state.phase`（Thinking / Running a command / Waiting for approval / Retrying in 3s / Stopping…）+ 当前工具 `title` + 已耗时；`state.retry` 时显示倒计时 |
+| `ContextMeter` | `usedTokens / windowTokens` 进度条 + 百分比；`compaction` 事件触发时短暂高亮提示（`120K → 18K`） |
+| `ConnectionBanner` | `reconnecting` 时顶部一条「Connection interrupted — reconnecting…」；恢复后消失 |
+| `ChangesPanel`（M5） | 文件列表（A/M/D + +/- 行数）、逐文件 diff（split / wrap 可选）、Undo 按钮 |
+| `SettingsPage` | §9.6 字段表单；保存 `PUT /api/settings` |
+| `Toasts` | 错误 / 成功提示（`role="status"`），3 秒自动消失，可手动关 |
+
+**键盘**：`Enter` / `Mod+Enter` / `Shift+Enter`（见上）；`Esc` 关闭弹层或停止当前 turn；`Mod+K`（M5）会话搜索。
+
+**主题**：`data-theme="dark"|"light"`（默认 dark，跟随 `prefers-color-scheme` 可切），所有颜色走 `--bg / --fg / --muted / --border / --accent / --danger / --ok` CSS 变量。
+
+**安全**：模型输出的 HTML 一律转义（`react-markdown` 默认行为）；链接 `target=_blank rel=noreferrer`；本地文件链接走 `file?path=`（带 ticket）；`<img>` 用 blob URL（fetch 带 token 后 `URL.createObjectURL`）。
+
+---
+
+## 12. 安全模型
+
+### 12.1 鉴权与来源校验（`src/server/auth.ts`）
+
+- **只监听 `127.0.0.1`**（启动时断言 `AGENTSHELL_HOST` 是 `127.0.0.1` / `::1` / `localhost`，否则拒绝启动）。
+- **token**：启动时 `crypto.randomBytes(32).toString('hex')`；比较用 `timingSafeEqual`。来源：`AGENTSHELL_TOKEN` 环境变量（测试/脚本用）或自动生成并写入 `~/.agentshell/server.json`（0600）。浏览器侧：READY 行的 URL 带 `?token=`；前端启动时（`src/lib/token.ts`）把它存入 `localStorage`，并用 `history.replaceState` 从地址栏移除——token 既不进历史记录，也不进复制出来的链接。
+- 除 `GET /api/ping` 外，所有 `/api/*` 需要 `Authorization: Bearer <token>`。
+- **Host 校验**：`Host` 必须是 `127.0.0.1:<port>` 或 `localhost:<port>`（防 DNS rebinding）——否则 `403 forbidden`。
+- **Origin 校验**：所有非 GET 请求若带 `Origin`，必须是 `http://127.0.0.1:<port>` 或 `http://localhost:<port>`；不带 `Origin` 的（curl、脚本）放行（它们已过 token）。**不返回任何 CORS 头**。
+- **ticket**（给无法带 header 的浏览器原生加载）：`ticket = `${base64url(hmacSha256(token, `${scope}|${exp}`))}.${exp}`，TTL 300s，`exp` 毫秒；`scope` 形如 `session:<id>:file:<path>`。服务端验证签名、未过期、scope 匹配。v1 只有 `GET /api/sessions/:id/file` 接受 `?ticket=`。
+- token / ticket 永远不得写进日志、journal 或错误信息。
+
+### 12.2 文件访问沙箱（`src/server/paths.ts`）
+
+允许的根：会话 `cwd`、会话目录（`$AGENTSHELL_HOME/sessions/<id>`）、`/tmp`（realpath 后）、以及 `$AGENTSHELL_HOME/screenshots`（可无）。任何 `file` 接口：
+
+1. `path.resolve(cwd, raw)` → `fs.realpath`（不存在则报 404）；
+2. 必须位于某个允许根的 `realpath` 前缀内（注意分隔符边界，`/foo` 不能匹配 `/foobar`）；
+3. 拒绝符号链接逃逸（用 realpath 的结果做前缀判断即可）；
+4. 大小限制：文本 ≤ 2MB、图片 ≤ 4MB；HTML/SVG 以 `text/plain; charset=utf-8` + `X-Content-Type-Options: nosniff` 返回，绝不按 `text/html` 渲染；
+5. 越界 → `403 forbidden`。
+
+工具侧（`read/write/edit/glob/grep/bash` 的路径参数）同样走沙箱根（`cwd` + 会话目录）；`bash` 不受路径限制（它本来就是 shell），文档必须说明：**v1 没有沙箱，命令以你的用户权限运行。**
+
+### 12.3 其它
+
+- 凭据文件 `auth.json`、`server.json` 创建时 `mode: 0o600`，目录 `0o700`。
+- 请求体大小上限 10MB；JSON 解析失败 → 400。
+- 所有 SQL/命令拼接避免（不需要 SQL；git 调用一律 `Bun.spawn` 数组参数，不经过 shell 字符串拼接）。
+- 删除会话 = 移到 `trash/`，不 `rm -rf`。
+
+---
+
+## 13. CLI（`src/cli.ts`）
+
+- `bun run cli -- -p "<task>" [--cwd DIR] [--model provider/id]`：headless。复用 `runTurn`（不经过 HTTP），事件以人类可读格式打到 **stderr**，最终回复打到 **stdout**；退出码：`0` 成功、`1` 出错、`130` 被中断。
+- `bun run cli`（无 `-p`）：最小 REPL（读行 → 发消息 → 打印事件 → 等 turn 结束）。REPL 不需要花哨 TUI，但 Ctrl-C 要能中断当前 turn。
+- CLI 与 Web 共享同一套 `store.ts` / `SessionController`（无 HTTP 也要能 journal、快照）。
+
+---
+
+## 14. 测试与质量
+
+### 14.1 测试替身（`tests/fake-provider.ts`）
+
+```ts
+// 脚本化：按顺序返回若干个「回合」，每个回合要么是文本，要么是若干 tool_call
+const fake = scriptedProvider([
+  { toolCalls: [{ name: 'write', input: { path: 'a.txt', content: 'hi' } }] },
+  { text: 'Done.' },
+]);
+```
+
+- 支持多次 `stream()` 调用、延迟（可 `await` 一个外部 promise 以测试中断/steer 时序）、抛 `ProviderError({retryable:true})`。
+- 所有测试都不得访问网络；`fetch` 在测试里被替换（或 provider 只走 fake）。
+
+### 14.2 必须的测试
+
+| 范围 | 用例 |
+|---|---|
+| `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；`maxSteps`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；abort 在流中 / 工具中 → `interrupted` + `giveBack`；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入、`queue` 等 turn 结束 |
+| `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |
+| `context` | 截断边界；`estimateTokens`；压缩触发阈值、保留最近消息、`compaction` 记录；缓存断点位置（Anthropic 适配器） |
+| `store/replay` | journal 追加/截断尾行容错；`journalToEvents` 与实时事件同构（同一 turn 实时收集 vs 回放，`deepEqual`）；`open()` 形状；原子写；锁 |
+| `controller` | seq 严格递增；ring 覆盖内 `after` 补发、不重不漏；ring 外 → `snapshot`；`hello` 先于补发事件；订阅先于补读（并发注入测试）；`send` idle/steer/queue；`interrupt` 幂等；`approve` 未知 callId 404；`unqueued`/`returned` |
+| `server`（集成） | 起真实 HTTP（端口 0，临时 `AGENTSHELL_HOME`，FakeProvider）：`ping` 免鉴权；无 token → 401；错误 Host → 403；错误 Origin → 403；POST 建会话 → GET open → SSE → POST message → 收到 `hello`/`user`/`model_call`/`text`/`turn_end`；断线带 `after` 重连不丢；`history_changed` 409 路径；`file` 越界 403；ticket 过期被拒；DELETE → `deleted` 事件；`changes`/`undo` 对临时 git 仓库 |
+| `snapshot` | 首次 checkpoint；每 turn checkpoint；无变化不产生新 commit；undo 恢复修改/删除/新增；不改用户仓库（断言用户 `.git` HEAD 不变） |
+| `lib/reducer` | 见 §11.3 |
+| `lib/pacer` | 见 §11.4（纯逻辑部分） |
+| `lib/stream` | SSE 解析：半帧、跨 chunk UTF-8、多行 data、心跳注释、重连退避（注入 timer）、snapshot 重置 |
+| UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner` |
+| E2E（M5 起，可选 CI 任务） | Playwright：起服务 → 新会话 → 发消息 → 文本出现 → 工具组出现 → 审批 → 完成；刷新后历史一致；断网重连 |
+
+### 14.3 Eval（M6，可选但推荐）
+
+- `evals/` 下 10 个固定任务（小 fixture 仓库 + 一句任务描述 + 断言，如 `bun test` 通过 / 文件内容匹配）。
+- `bun run evals/run.ts` headless 跑每个任务，输出通过率、平均步数、平均费用、平均耗时。
+
+---
+
+## 15. 默认常量表
+
+| 常量 | 值 | 位置 |
+|---|---|---|
+| sessionId 随机位 | 6 hex | store |
+| ring 容量 `RING_MAX` | 2000 事件 | controller |
+| SSE 心跳 `PING_MS` | 15000 | sse |
+| SSE 重连退避 | 500ms 起，×2，上限 10s | stream.ts |
+| `MAX_STEPS` | 50 | loop |
+| 工具输出上限 | 30,000 字符（头 20,000 + 尾 9,500 + 提示行） | context.ts |
+| `read` 默认/最大行数 | 2000 / 2000 | tools/read |
+| `glob` 结果上限 | 200 | tools/glob |
+| `grep` 结果上限 | 100（最大 500） | tools/grep |
+| `bash` 默认/最大超时 | 120s / 600s | tools/bash |
+| 压缩阈值 | 0.7 × contextWindow | context.ts |
+| 压缩保留最近消息 | 4 条 | context.ts |
+| 重试次数 / 退避 | 3 / `min(30s, 1s·2^n)+jitter` | loop |
+| token 估算 | chars/4，图片 +1500 | context.ts |
+| ticket TTL | 300s | auth |
+| 无操作空闲退出（daemon） | 30 分钟且 0 个 SSE 连接 | daemon |
+| pacer | MIN_CPS 45，CATCHUP 1.5s，冷却 3× | pacer.ts |
+| 贴底阈值 | 48px | transcript |
+| `file` 预览上限 | 文本 2MB / 图片 4MB | routes |
+| 请求体上限 | 10MB | server |
+| 会话列表默认条数 | 50 | hub |
+
+---
+
+## 16. 里程碑与验收标准
+
+### M0 — 脚手架与骨架（已完成，2026-12-30）
+- [x] 按 §4.3 搭骨架：Vite 8 + React 19 + TanStack Router（SPA），`biome` / `tsconfig` strict 生效。
+- [x] `bun run dev` 能打开 `/`（欢迎页占位）与 `/settings`；`bun run lint`、`bun run typecheck`、`bun test` 全绿（41 个测试）。
+- [x] `GET /api/ping` 返回 `{ok:true, version}`；其余 `/api/*` 无 token 一律 401；Host / Origin 校验与路径穿越拒绝均有测试。
+- [x] 生产入口 `bun run start`：READY 行、`server.json`（0600）、`dist/` 静态文件 + SPA 回退、SIGTERM 退出，有端到端测试。
+- [x] CI：`.github/workflows/ci.yml`（lint → build → typecheck → test，macOS + Linux），在 `Neonity2020/agentshell` 的每次推送和 PR 上运行。
+
+### M1 — 引擎 + 工具 + CLI（约 2 天）
+- [ ] `src/shared/protocol.ts`、`src/agent/types.ts` 按 §6/§7 定义完整。
+- [ ] `runTurn` 按 §7.2 实现，通过 `FakeProvider` 的全部 `loop` 测试（含 steer/queue/abort/retry/审批）。
+- [ ] 六个工具按 §8 实现并通过 `tools` 测试；截断 + `outputs/` 落盘。
+- [ ] 系统提示 + context 块（§7.5）；`prompt.test.ts` 快照测试。
+- [ ] `bun run cli -- -p "…" --cwd /tmp/x` 用真实模型手动冒烟通过（不进 CI）；FakeProvider 版 CLI 测试进 CI。
+- [ ] **DoD**：全部 `loop`/`tools`/`prompt` 测试绿；`agent/` 无框架 import（可用 grep 断言）。
+
+### M2 — 会话服务：store / controller / SSE / API（约 2 天）
+- [ ] `store.ts`（会话目录、原子写、journal、锁）、`replay.ts`、`controller.ts`、`sse.ts`、`auth.ts`、`hub.ts`。
+- [ ] §9.4 的接口 1–13 全部实现并有集成测试（真实 HTTP + 临时 home + FakeProvider）。
+- [ ] `after` 重连、`snapshot` 重置、`history_changed`、`hello` 顺序、去重，全部有测试。
+- [ ] 打开流程：`GET open` → `events?after=seq` → 收到 `hello`；controller 懒加载；跨进程锁。
+- [ ] 删除会话移入 trash；`deleted` 广播。
+- [ ] **DoD**：集成测试覆盖 §14.2 的 `controller` 与 `server` 两行全部用例；`bun run start` 打印 READY 行并能用 curl 走通全流程。
+
+### M3 — Web UI：对话可用（约 2–3 天）
+- [ ] `lib/stream.ts`、`lib/reducer.ts`、`lib/api.ts` 完成并有单测。
+- [ ] 页面 `/s/$sessionId`：打开回放 → 实时流 → `UserMessage` / `AssistantMessage`（Markdown）/ `ToolGroup`+`ToolCard` / `ApprovalBar` / `Composer`（Enter/Mod+Enter/Stop）/ `ActivityLine` / `ConnectionBanner` / `Toasts`。
+- [ ] 新会话流程：`/` 输入 → `POST /api/sessions` → 跳转 → 自动发送首条消息。
+- [ ] 断线重连：杀服务重启后页面自动恢复到一致状态（manual + 注入测试）。
+- [ ] **DoD**：`tests/ui/*` 组件测试绿；Playwright smoke（起服务 + FakeProvider）走通「发消息 → 文本 → 工具 → 审批 → 完成」；§11.3 的 reducer 用例全绿。
+
+### M4 — 上下文、健壮性、快照（约 2 天）
+- [ ] 截断/`outputs/`、token 估算、`context` 事件、`ContextMeter`。
+- [ ] `compaction`（阈值、摘要调用、事件 + divider、journal）；测试。
+- [ ] 重试/退避/`retry`/`retry_end`/`turn_end.error`；崩溃恢复（补 tool_result）；测试。
+- [ ] 缓存断点（Anthropic）与提示缓存测试（请求体断言）。
+- [ ] `snapshot.ts`：每 turn checkpoint、`changes`、`undo`、`diff`；接口 11–13；`ChangesPanel` 最小可用；不改用户 `.git` 的断言测试。
+- [ ] tickets（接口 14）+ `file` 接口（15）+ 路径沙箱测试；`/settings` 页 + 接口 16–18。
+- [ ] **DoD**：§14.2 `context`/`store`/`snapshot` 行全绿；`file` 越界/HTML 不执行 测试绿。
+
+### M5 — 交互打磨（约 2 天）
+- [ ] `pacer.ts` 按 §11.4 接入 + 单测；`reduced-motion`、选中断流、flush 规则。
+- [ ] 贴底滚动 + `stuck` + 「New content」按钮（§11.5）。
+- [ ] `ToolGroup` 摘要文案（`Ran N commands · M failed` / `Running…`）、`ReasoningBlock` 折叠、turn 结束汇总行。
+- [ ] 队列条（queued/followups + 撤回）、`giveBack` 回填输入框、`Esc` 停止、快捷键表。
+- [ ] 会话侧栏（列表、切换、删除、按 cwd 分组）、标题自动生成（首条消息前 60 字）。
+- [ ] 主题变量 + dark/light 切换；`aria-live`、焦点管理（发消息后焦点留在输入框）。
+- [ ] `changes` 面板完善（逐文件 diff、split/wrap、Undo 按钮）。
+- [ ] **DoD**：§14.2 `lib/pacer`/`lib/stream`/UI 组件 行全绿；E2E 刷新一致性用例绿。
+
+### M6 — 可选增强（按需）
+- [ ] 桌面壳（Electron）：`desktop/main.js` 只做 `spawn(bun, [server, '--background'])` → 读 READY 行 → `loadURL(url)`；每 60s `GET /api/ping`，连续 2 次失败或版本变化且空闲时重启；`preload.js` 暴露 `pickFolder / notify / attention / platform`；草稿 `localStorage` 兜底即可。
+- [ ] daemon 化：`--background` 守护、`server.json` 复用、空闲退出。
+- [ ] `evals/` 10 任务 + 报告。
+- [ ] 分支/rewind、MCP、图片附件粘贴、`/compact` 手动命令、会话搜索。
+
+---
+
+## 17. 编码规范（写进仓库 `AGENTS.md` 的模板）
+
+```markdown
+# AGENTS.md
+
+- 先读 Spec.md；接口、事件名、文件布局以它为准，改动先改 Spec。
+- 命令：`bun install`；`bun test`；`bun run typecheck`；`bun run lint`（biome）；`bun run dev`。
+- 进程模型：一个 Bun 进程（`src/server/main.ts`）掌管监听、token、READY 行和 `server.json`，同时服务 `dist/` 和 `/api/*`；Vite 只在开发时代理 `/api`。agent 状态只放在 Bun 进程里。
+- 分层约束：src/agent 不 import react/@tanstack/server；src/shared/protocol.ts 是唯一协议来源；src/lib/reducer.ts 必须是纯函数。
+- 所有外部输入（HTTP body、工具参数、配置）用 zod 校验；任何 `as` 强转要在注释里说明理由。
+- 行宽 120；注释只写「为什么」，不写「做什么」；不加未要求的依赖。
+- 测试不访问网络、不调真实模型；用 tests/fake-provider.ts。改了行为就补/改测试。
+- 每次提交只包含一件事；提交信息用祈使句（"Add SSE replay buffer"）。
+- 不要修改 §8 的工具名、§9.3 的事件 type、§9.4 的路径。
+- 不把 token、ticket、API key 写进日志、journal、测试夹具。
+```
+
+**通用规则**
+
+- TypeScript strict；导出 API 上不出现 `any`（内部必要时 `unknown` + zod）。`exactOptionalPropertyTypes` 保持默认关闭即可。
+- 模块之间只通过 `shared/protocol.ts` 里的类型通信；不允许 UI 直接 import `src/agent`（CLI/测试例外）。
+- 错误处理：边界处捕获并转成 `{error:{code,message}}` 或 `turn_end.error`；不允许 `catch {}` 静默吞掉（除非注释说明"不影响主流程"）。
+- 文件 ≤ 600 行；超过就拆（`app.js` 那种 8000 行单文件是反面教材）。
+- 提交前跑 `bun run lint && bun run typecheck && bun test`。
+
+---
+
+## 18. 开放问题（v1 之后决定）
+
+1. 工具集是否收敛为单一 `bash` + 可编辑 `transcript.json` 的 Freehand 模式？（引擎已是工具注册表，加一个模式即可）
+2. `compaction` 用便宜模型还是当前模型（按 provider 能力）。
+3. `rewind` / 分支（消息树）是否值得引入（当前 journal 是线性的，改树需要 transcript 快照分叉）。
+4. 桌面壳用 Electron 还是 Tauri。
+5. 多会话并发时的内存上限（ring 容量 × 会话数）与 LRU 淘汰非活跃 Controller。
+6. 是否支持模型编辑 transcript（把 transcript.json 暴露给工具集，并把外部改动合并进下一轮）。
