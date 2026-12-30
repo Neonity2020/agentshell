@@ -95,7 +95,8 @@
 | `AGENTSHELL_WEB_PORT` | `5173` | 仅 `bun run dev`：Vite 开发服务器端口 |
 | `AGENTSHELL_EXTRA_ORIGINS` | 空 | 逗号分隔；非 GET 请求额外放行的 `Origin`（dev 启动器自动填入 Vite 的 origin） |
 | `AGENTSHELL_STATIC_DIR` | `dist` | SPA 构建产物目录（相对项目根）；`-` 关闭静态服务 |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — | provider 凭据（M1 起从 env 读；M4 起可存 `$AGENTSHELL_HOME/auth.json`，0600） |
+| `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — | provider 凭据（M1 起从 env 读；M4 起可存 `$AGENTSHELL_HOME/auth.json`，0600）；默认模型是 `deepseek/deepseek-flash`（1,000,000 上下文窗口），默认走 DeepSeek Anthropic 兼容端点 `https://api.deepseek.com/anthropic/v1`，以完整透传 thinking 块与工具调用 |
+| `DEEPSEEK_BASE_URL` | — | DeepSeek Anthropic 兼容服务根地址覆盖（末尾的 `/v1` 可省略，同 `ANTHROPIC_BASE_URL`）；显式配置的 `providers.deepseek.compatible: "openai"` 仍可切回 OpenAI 兼容端点 |
 | `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` | — | Anthropic 兼容服务根地址（末尾的 `/v1` 可省略）和可选 Bearer 认证，显式配置的 key 优先。配置文件中的 `providers.anthropic.baseURL` 直接作为 SDK 前缀使用 |
 
 `package.json` 脚本（强制）：
@@ -235,7 +236,7 @@ agentshell/
 ├── tests/
 │   ├── fake-provider.ts           # 脚本化 Provider（§14）
 │   ├── agent/  server/  lib/  ui/
-├── desktop/                       # M6：main.js + preload.js
+├── desktop/                       # M6：main.js + preload.js + icon.svg/icon.png
 └── evals/                         # M6：run.ts + tasks.ts（固定任务与断言）
 ```
 
@@ -460,8 +461,9 @@ export class ProviderError extends Error {
 ```jsonc
 // config.json
 {
-  "defaultModel": { "provider": "anthropic", "id": "claude-sonnet-4-6" },
+  "defaultModel": { "provider": "deepseek", "id": "deepseek-flash" },
   "providers": {
+    "deepseek":  { "apiKeyEnv": "DEEPSEEK_API_KEY", "baseURL": "https://api.deepseek.com/anthropic/v1" },
     "anthropic": { "apiKeyEnv": "ANTHROPIC_API_KEY" },
     "openai":    { "apiKeyEnv": "OPENAI_API_KEY", "baseURL": null },
     "local":     { "apiKeyEnv": "OPENAI_API_KEY", "baseURL": "http://localhost:11434/v1", "compatible": "openai" }
@@ -830,6 +832,7 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 | 16 | GET | `/api/settings` | — | `Settings` | §9.6，合并默认值 |
 | 17 | PUT | `/api/settings` | `Partial<Settings>` | `Settings` | zod 校验；改 `defaultModel` 只影响新会话 |
 | 18 | POST | `/api/sessions/:id/model` | `{model: ModelRef}` | `{state: SessionState}` | 空闲时切模型；busy 时 409 |
+| 19 | POST | `/api/settings/credentials` | `{provider: string, apiKey: string \| null}` | `Settings` | 仅写不回显：原子写入 `auth.json`（0600）并立即刷新内存凭据与脱敏器；`null` 清除已保存的 key |
 
 `SessionSummary`：`{id, title, cwd, createdAt, updatedAt, busy, model, turn, contextUsed, contextWindow, costUsd, lastMessage?: string}`。
 `SessionOpen`：`{session: SessionSummary, state: SessionState, seq: number, history: WireEvent[]}`（`history` 为回放事件，按时间升序；`WireEvent` 的类型见 §9.3）。
@@ -865,6 +868,7 @@ interface Settings {
   compactionThreshold: number       // 0.7
   compactionModel?: ModelRef
   providers: Record<string, ProviderConfig>   // 只回显 apiKeyEnv/baseURL 等，不回显 key 本身
+  credentials?: Record<string, 'env' | 'file'> // 只读：仅指示凭据来源，绝不回显 key
 }
 ```
 
@@ -876,8 +880,9 @@ interface Settings {
 - `models` 从本地已配置的模型、默认和摘要模型及注入 provider 的 `listModels()` 产生，不为枚举模型发网络请求。
   缺少凭据的真实 provider 不列出模型，仍可手填 ID。配置文件可选 `models: ModelInfo[]`。
 - `providers` 只含 `apiKeyEnv`、不带登录信息/查询/片段的 `baseURL` 和可选 `compatible: "openai"`。
-  API 不接受明文密钥。可选的 `auth.json` 为 provider 名到 API key 字符串的映射，仅服务端和 CLI 读取，
-  必须为 0600 的普通文件。环境变量优先。设置和模型变更都不能把凭据传给浏览器或写入 journal。
+  `deepseek` 与 `anthropic`、`openai` 一样是内置 provider，即使未写入 `config.json` 的 `providers`，只要配置了 `DEEPSEEK_API_KEY`（或 `auth.json`）即可使用。
+  `PUT /api/settings` 不接受明文密钥和只读 `credentials` 字段；本地向导通过 `POST /api/settings/credentials` 将 key 原子写入 `auth.json`（0600），
+  仅服务端和 CLI 读取，写入后立即加入内存凭据和脱敏器，无需重启服务。环境变量优先。设置和模型变更都不能把凭据传给浏览器或写入 journal。
 
 ---
 
@@ -926,13 +931,24 @@ interface Checkpoint { turn: number; commit: string; at: number }
 
 TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`src/routes/__root.tsx`、`index.tsx`、`s.$sessionId.tsx`、`settings.tsx`；路由树由 `@tanstack/router-plugin` 生成到 `src/routeTree.gen.ts`。API 不在这里——见 `src/server/routes/`。
 
-桌面模式通过 `bun run desktop` 启动，Electron 仅作开发依赖。主进程启动 `bun src/server/main.ts --background`，
-校验 READY 后加载页面。关闭桌面应用不终止服务。每 60 秒检查一次 ping 和原服务进程，连续两次失败或版本变化后，在空闲时
-重新启动或连接，不重发写请求。保留当前会话路径。按会话在桌面进程内存中暂存草稿文本，刷新和换端口重连后
-可恢复，发送成功后清除，退出应用后丢弃。等待发送结果时切走会话，成功后仍清除已发送的草稿，失败时保留。
+桌面模式通过 `bun run desktop` 启动，Electron 仅作开发依赖。主进程强制单实例锁（二次启动恢复并聚焦现有窗口），
+启动 `bun src/server/main.ts --background`，校验 READY 后加载页面。
+窗口行为对齐 Freehand：关闭窗口（`×` / `Cmd/Ctrl+W`）仅隐藏到 Dock/系统托盘以保持后台任务运行，
+点击 Dock 图标（`activate`）或托盘菜单可恢复窗口。普通退出（`Cmd/Ctrl+Q` / 菜单 `Quit AgentShell`）不终止后台服务；
+菜单与托盘另提供 `Restart Local Server`（重启本地服务并保留当前会话路径与内存草稿）和
+`Quit AgentShell Completely`（停止后台服务后退出）。
+macOS 上启用一体化标题栏（`titleBarStyle: 'hiddenInset'`），顶栏与侧栏品牌区可拖拽并避开交通灯区域。
+原生应用菜单提供新建会话（`Cmd/Ctrl+N`）、打开目录（`Cmd/Ctrl+O`）、搜索会话（`Cmd/Ctrl+K`）、
+切换侧栏（`Cmd/Ctrl+B`）、切换右侧面板（`Cmd/Ctrl+Shift+E`）和设置（`Cmd/Ctrl+,`），经 `onCommand` IPC 同步到界面。
+Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位置尺寸和最近打开的项目目录（`lastFolder`），
+启动时校验窗口边界仍在可见屏幕内、目录仍存在。
+每 60 秒检查一次 ping 和原服务进程，连续两次失败或版本变化后，在空闲时重新启动或连接，不重发写请求。保留当前会话路径。
+按会话在桌面进程内存中暂存草稿文本，刷新和换端口重连后可恢复，发送成功后清除，退出应用后丢弃。
+等待发送结果时切走会话，成功后仍清除已发送的草稿，失败时保留。
 在发送结果返回前切回原会话时，等请求结束后再恢复草稿，迟到的结果不能清除新输入的内容。
-图片不跨刷新保留。不把正文、附件或凭据写入日志。
-窗口使用隔离上下文、沙箱和禁用 Node 的渲染进程。仅向本地应用主页面开放选目录、通知、请求注意、平台信息和草稿读写。
+图片不跨刷新保留。不把正文、草稿、附件或凭据写入磁盘或日志。
+窗口使用隔离上下文、沙箱和禁用 Node 的渲染进程。仅向本地应用主页面开放选目录、最近目录读写、
+菜单命令订阅、通知、请求注意、平台信息和草稿读写。
 欢迎页可使用系统目录选择器，窗口失焦时审批请求和任务完成可触发桌面提示。
 
 ### 11.2 客户端流与重连（`src/lib/stream.ts`）
@@ -1050,7 +1066,8 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 | `ContextMeter` | `usedTokens / windowTokens` 进度条 + 百分比；`compaction` 事件触发时短暂高亮提示（`120K → 18K`） |
 | `ConnectionBanner` | `reconnecting` 时顶部一条「Connection interrupted — reconnecting…」；恢复后消失 |
 | `ChangesPanel`（M4 起） | 文件列表（A/M/D + +/- 行数）、逐文件 diff（split / wrap 可选）、Undo 按钮 |
-| `SettingsPage` | §9.6 字段表单；保存 `PUT /api/settings` |
+| `SettingsPage` | §9.6 字段表单；保存 `PUT /api/settings`；内置 DeepSeek API Key 配置状态与引导向导（`POST /api/settings/credentials`） |
+| `DeepSeekSetup` | 欢迎页 `/` 在默认模型为 `deepseek` 且未配置凭据时显示非阻塞引导卡片；3 步原生对话框向导（获取 Key → 隐藏输入并原子写入 `auth.json`（0600）→ 就绪） |
 | `Toasts` | 错误 / 成功提示（`role="status"`），3 秒自动消失，可手动关 |
 
 **键盘**：`Enter` / `Mod+Enter` / `Shift+Enter`（见上）；`Esc` 优先关闭弹层、右侧面板，再停止当前 turn。
@@ -1260,7 +1277,7 @@ const fake = scriptedProvider([
 测试使用临时目录、回环 HTTP 和 FakeProvider，未调用真实模型。
 
 ### M6 — 可选增强（v1.8 选定的三项已完成）
-- [x] 桌面壳（Electron）支持后台启动、READY 校验、空闲时重连、受限的 preload 接口与内存草稿（§11.1）。
+- [x] 桌面壳（Electron）支持后台启动、READY 校验、空闲时重连、受限的 preload 接口、内存草稿与原生窗口/Dock 图标（§11.1）。图标源为 `icon.svg`，运行时使用同目录的 PNG 资源。
 - [x] 后台服务支持 `--background` 启动、`server.json` 复用和空闲退出（§4.2）。
 - [x] `bun run eval` 运行 10 项离线任务，逐项报告结果并汇总通过率、步数、费用和耗时（§14.3）。
 

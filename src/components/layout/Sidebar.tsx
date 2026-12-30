@@ -2,18 +2,24 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch, errorMessage } from '../../lib/api'
 import { folder } from '../../lib/format'
-import { useSessions } from '../../lib/session'
+import { useDesktopCommand, useSessions } from '../../lib/session'
 import { okSchema, type SessionSummary } from '../../shared/protocol'
 import { Icon } from './Icon'
 import { Toasts } from './Status'
 import './sidebar.css'
 
-const shortcuts = [
+const baseShortcuts = [
   ['Enter', 'Send or steer the current turn'],
   ['Ctrl / ⌘ + Enter', 'Queue a follow-up while busy'],
   ['Shift + Enter', 'Insert a new line'],
   ['Ctrl / ⌘ + K', 'Search recent sessions'],
+  ['Ctrl / ⌘ + B', 'Toggle sidebar'],
   ['Esc', 'Close a dialog or panel, then stop the current turn'],
+]
+const desktopShortcuts = [
+  ['Ctrl / ⌘ + N', 'New session'],
+  ['Ctrl / ⌘ + O', 'Open folder'],
+  ['Ctrl / ⌘ + ,', 'Settings'],
 ]
 
 function SessionSearch({ sessions, close }: { sessions: SessionSummary[]; close(): void }) {
@@ -57,6 +63,10 @@ export function Sidebar({ open, theme, setTheme }: { open: boolean; theme: strin
   const [toast, setToast] = useState('')
   const [modal, setModal] = useState<'Search sessions' | 'Keyboard shortcuts'>()
   const dialog = useRef<HTMLDialogElement>(null)
+
+  useDesktopCommand('search', () => {
+    if (!document.querySelector('dialog[open]')) setModal('Search sessions')
+  })
 
   useEffect(() => {
     function search(event: KeyboardEvent) {
@@ -177,7 +187,7 @@ export function Sidebar({ open, theme, setTheme }: { open: boolean; theme: strin
         {modal === 'Search sessions' && <SessionSearch sessions={data ?? []} close={() => dialog.current?.close()} />}
         {modal === 'Keyboard shortcuts' && (
           <dl>
-            {shortcuts.map(([key, action]) => (
+            {(window.agentShell ? [...baseShortcuts, ...desktopShortcuts] : baseShortcuts).map(([key, action]) => (
               <div key={key}>
                 <dt>
                   <kbd>{key}</kbd>

@@ -4,6 +4,7 @@ import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
 import { APICallError } from 'ai'
 import { z } from 'zod'
+import { createProvider, DEFAULT_MODEL } from '../../src/agent/provider'
 import { aiSdkProvider, providerError, toModelMessages } from '../../src/agent/provider/ai-sdk'
 import { TOOLS, toolJsonSchemas } from '../../src/agent/tools/registry'
 import type { ModelRequest } from '../../src/agent/types'
@@ -167,6 +168,205 @@ test('OpenAI-compatible stream and usage run entirely against an in-memory respo
     { type: 'usage', usage: { inputTokens: 5, outputTokens: 2 } },
     { type: 'done', stopReason: 'end_turn' },
   ])
+})
+
+test('DeepSeek Flash defaults to the Anthropic-compatible endpoint and preserves thinking across tools', async () => {
+  using f = fixture()
+  const previous = globalThis.fetch
+  const originalKey = process.env.DEEPSEEK_API_KEY
+  const originalBase = process.env.DEEPSEEK_BASE_URL
+  const secret = crypto.randomUUID()
+  const calls: { url: string; apiKey: string | null; body: Record<string, unknown> }[] = []
+  const messageStart = {
+    type: 'message_start',
+    message: {
+      id: 'ds1',
+      role: 'assistant',
+      type: 'message',
+      content: [],
+      model: 'deepseek-flash',
+      usage: { input_tokens: 4, output_tokens: 0 },
+    },
+  }
+  const firstEvents = [
+    messageStart,
+    { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'inspect' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'ds-sig' } },
+    { type: 'content_block_stop', index: 0 },
+    {
+      type: 'content_block_start',
+      index: 1,
+      content_block: { type: 'tool_use', id: 'call1', name: 'read', input: {} },
+    },
+    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"path":"a.txt"}' } },
+    { type: 'content_block_stop', index: 1 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 6 } },
+    { type: 'message_stop' },
+  ]
+  const secondEvents = [
+    messageStart,
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Done' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
+    { type: 'message_stop' },
+  ]
+  const sse = (items: { type: string }[]) =>
+    new Response(items.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), {
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  delete process.env.DEEPSEEK_BASE_URL
+  process.env.DEEPSEEK_API_KEY = secret
+  globalThis.fetch = Object.assign(
+    async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(url),
+        apiKey: new Headers(init?.headers).get('x-api-key'),
+        body: JSON.parse(String(init?.body)),
+      })
+      return sse(calls.length === 1 ? firstEvents : secondEvents)
+    },
+    { preconnect: () => undefined },
+  )
+  try {
+    f.input.model = DEFAULT_MODEL
+    f.input.provider = createProvider({ model: DEFAULT_MODEL, sessionDir: f.sessionDir })
+    await Bun.write(`${f.cwd}/a.txt`, 'hello')
+    expect(await f.run()).toMatchObject({
+      status: 'done',
+      commands: 1,
+      failures: 0,
+      usage: { inputTokens: 8, outputTokens: 8 },
+    })
+    expect(calls).toHaveLength(2)
+    expect(calls[0]?.url).toBe('https://api.deepseek.com/anthropic/v1/messages')
+    expect(calls[0]?.apiKey).toBe(secret)
+    expect(calls[0]?.body).toMatchObject({ model: 'deepseek-flash', max_tokens: 32_768 })
+    expect(calls[1]?.body).toMatchObject({
+      messages: [
+        { role: 'user' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'inspect', signature: 'ds-sig' },
+            { type: 'tool_use', id: 'call1', name: 'read', input: { path: 'a.txt' } },
+          ],
+        },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call1', content: '     1\thello' }] },
+      ],
+    })
+    expect(f.events.filter((e) => e.type === 'reasoning')).toMatchObject([{ delta: 'inspect' }])
+    expect(JSON.stringify(f.events)).not.toContain('ds-sig')
+  } finally {
+    globalThis.fetch = previous
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = originalKey
+    if (originalBase === undefined) delete process.env.DEEPSEEK_BASE_URL
+    else process.env.DEEPSEEK_BASE_URL = originalBase
+  }
+})
+
+test('DeepSeek supports DEEPSEEK_BASE_URL normalization, auth.json fallback and missing-key errors', async () => {
+  using f = fixture()
+  const previous = globalThis.fetch
+  const originalKey = process.env.DEEPSEEK_API_KEY
+  const originalBase = process.env.DEEPSEEK_BASE_URL
+  const secret = crypto.randomUUID()
+  const urls: { url: string; apiKey: string | null }[] = []
+  const stream = [
+    {
+      type: 'message_start',
+      message: {
+        id: 'ds2',
+        role: 'assistant',
+        type: 'message',
+        content: [],
+        model: 'deepseek-flash',
+        usage: { input_tokens: 1, output_tokens: 0 },
+      },
+    },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Ok' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+    { type: 'message_stop' },
+  ]
+  globalThis.fetch = Object.assign(
+    async (url: RequestInfo | URL, init?: RequestInit) => {
+      urls.push({ url: String(url), apiKey: new Headers(init?.headers).get('x-api-key') })
+      return new Response(stream.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    },
+    { preconnect: () => undefined },
+  )
+  try {
+    delete process.env.DEEPSEEK_API_KEY
+    delete process.env.DEEPSEEK_BASE_URL
+    expect(() => createProvider({ model: DEFAULT_MODEL, sessionDir: f.sessionDir })).toThrow(/DeepSeek API key/i)
+    for (const root of ['https://example.invalid/anthropic', 'https://example.invalid/anthropic/v1/']) {
+      process.env.DEEPSEEK_BASE_URL = root
+      const provider = createProvider({ model: DEFAULT_MODEL, sessionDir: f.sessionDir, keys: { deepseek: secret } })
+      expect(await Array.fromAsync(provider.stream(request()))).toMatchObject([
+        { type: 'text_delta', text: 'Ok' },
+        { type: 'usage' },
+        { type: 'done', stopReason: 'end_turn' },
+      ])
+    }
+    expect(urls).toEqual([
+      { url: 'https://example.invalid/anthropic/v1/messages', apiKey: secret },
+      { url: 'https://example.invalid/anthropic/v1/messages', apiKey: secret },
+    ])
+  } finally {
+    globalThis.fetch = previous
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = originalKey
+    if (originalBase === undefined) delete process.env.DEEPSEEK_BASE_URL
+    else process.env.DEEPSEEK_BASE_URL = originalBase
+  }
+})
+
+test('DeepSeek explicit OpenAI-compatible override uses chat completions and bearer auth', async () => {
+  using f = fixture()
+  const previous = globalThis.fetch
+  const originalKey = process.env.DEEPSEEK_API_KEY
+  const secret = crypto.randomUUID()
+  const calls: { url: string; authorization: string | null }[] = []
+  process.env.DEEPSEEK_API_KEY = secret
+  globalThis.fetch = Object.assign(
+    async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(url), authorization: new Headers(init?.headers).get('authorization') })
+      const response = `${[
+        { choices: [{ index: 0, delta: { role: 'assistant', content: 'Works' }, finish_reason: null }] },
+        {
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+        },
+      ]
+        .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
+        .join('')}data: [DONE]\n\n`
+      return new Response(response, { headers: { 'content-type': 'text/event-stream' } })
+    },
+    { preconnect: () => undefined },
+  )
+  try {
+    const provider = createProvider({
+      model: DEFAULT_MODEL,
+      sessionDir: f.sessionDir,
+      providers: { deepseek: { compatible: 'openai' } },
+    })
+    expect(await Array.fromAsync(provider.stream(request()))).toMatchObject([
+      { type: 'text_delta', text: 'Works' },
+      { type: 'usage', usage: { inputTokens: 5, outputTokens: 2 } },
+      { type: 'done', stopReason: 'end_turn' },
+    ])
+    expect(calls).toEqual([{ url: 'https://api.deepseek.com/chat/completions', authorization: `Bearer ${secret}` }])
+  } finally {
+    globalThis.fetch = previous
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = originalKey
+  }
 })
 
 test('retry classification and provider error redaction', () => {

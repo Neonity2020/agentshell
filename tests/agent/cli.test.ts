@@ -48,7 +48,19 @@ test('CLI resolves Anthropic service roots with and without /v1 using an offline
   )
   for (const suffix of ['/', '/v1/']) {
     const proc = Bun.spawn(
-      [process.execPath, 'run', '--preload', preload, 'src/cli.ts', '-p', 'test', '--cwd', f.cwd],
+      [
+        process.execPath,
+        'run',
+        '--preload',
+        preload,
+        'src/cli.ts',
+        '-p',
+        'test',
+        '--cwd',
+        f.cwd,
+        '--model',
+        'anthropic/claude-sonnet-4-6',
+      ],
       {
         cwd: join(import.meta.dir, '../..'),
         env: {
@@ -63,6 +75,48 @@ test('CLI resolves Anthropic service roots with and without /v1 using an offline
     expect(await new Response(proc.stderr).text()).toContain('HTTP 403')
     expect(await proc.exited).toBe(1)
   }
+})
+
+test('CLI defaults to deepseek/deepseek-flash over Anthropic Messages and redacts DEEPSEEK_API_KEY', async () => {
+  using f = fixture()
+  const secret = crypto.randomUUID()
+  const preload = join(f.root, 'deepseek-transport.js')
+  writeFileSync(
+    preload,
+    `
+    globalThis.fetch = async (url, init) => {
+      if (String(url) !== 'https://api.deepseek.com/anthropic/v1/messages') throw new Error('Unexpected URL: ' + url)
+      if (new Headers(init.headers).get('x-api-key') !== process.env.DEEPSEEK_API_KEY) throw new Error('Missing key')
+      const body = JSON.parse(String(init.body))
+      if (body.model !== 'deepseek-flash') throw new Error('Unexpected model: ' + body.model)
+      const events = [
+        { type: 'message_start', message: { id: 'm1', role: 'assistant', type: 'message', content: [], model: 'deepseek-flash', usage: { input_tokens: 3, output_tokens: 0 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok ' + process.env.DEEPSEEK_API_KEY } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
+        { type: 'message_stop' },
+      ]
+      return new Response(events.map((e) => 'event: ' + e.type + '\\ndata: ' + JSON.stringify(e) + '\\n\\n').join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }
+  `,
+  )
+  const proc = Bun.spawn([process.execPath, 'run', '--preload', preload, 'src/cli.ts', '-p', 'hi', '--cwd', f.cwd], {
+    cwd: join(import.meta.dir, '../..'),
+    env: { ...process.env, AGENTSHELL_HOME: f.home, DEEPSEEK_API_KEY: secret },
+    stdout: 'pipe',
+    stderr: 'pipe',
+    stdin: 'ignore',
+  })
+  const out = await new Response(proc.stdout).text()
+  const err = await new Response(proc.stderr).text()
+  expect(await proc.exited).toBe(0)
+  expect(out).toBe('ok [redacted]\n')
+  expect(err).toContain('[model] deepseek/deepseek-flash')
+  const journal = readFileSync(join(sessionDir(f.home), 'journal.jsonl'), 'utf8')
+  for (const text of [out, err, journal]) expect(text.includes(secret)).toBe(false)
 })
 
 test('headless CLI prints only final answer to stdout and journals complete facts without provider metadata', async () => {

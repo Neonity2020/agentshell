@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   createdSessionSchema,
   okSchema,
@@ -14,16 +14,53 @@ import { watchSession } from './stream'
 
 const sessions = '/api/sessions'
 
+export type DesktopCommand = 'new-session' | 'open-folder' | 'search' | 'toggle-sidebar' | 'toggle-panel' | 'settings'
+
 declare global {
   interface Window {
     agentShell?: {
       platform: string
       pickFolder(): Promise<string | undefined>
+      lastFolder(): Promise<string | undefined>
+      rememberFolder(folder: string): void
+      onCommand(listener: (command: DesktopCommand) => void): () => void
       notify(kind: 'approval' | 'done' | 'error'): void
       attention(): void
       readDraft(id: string): Promise<string | undefined>
       saveDraft(id: string, text: string, expected?: string): void
     }
+  }
+}
+
+export function useDesktopCommand(command: DesktopCommand, handler: () => void) {
+  const ref = useRef(handler)
+  ref.current = handler
+  useEffect(() => {
+    const bridge = window.agentShell
+    if (!bridge) return
+    return bridge.onCommand((received) => {
+      if (received === command) ref.current()
+    })
+  }, [command])
+}
+
+let pendingFolder: string | undefined
+const folderListeners = new Set<(path: string) => void>()
+
+export function notifyFolderSelected(path: string) {
+  pendingFolder = path
+  for (const listener of folderListeners) listener(path)
+}
+
+export function subscribeFolderSelected(listener: (path: string) => void) {
+  folderListeners.add(listener)
+  if (pendingFolder !== undefined) {
+    const next = pendingFolder
+    pendingFolder = undefined
+    listener(next)
+  }
+  return () => {
+    folderListeners.delete(listener)
   }
 }
 

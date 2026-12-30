@@ -1,19 +1,22 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Composer } from '../components/chat/Composer'
+import { DeepSeekSetupCard, DeepSeekSetupDialog } from '../components/layout/DeepSeekSetup'
 import { Icon } from '../components/layout/Icon'
 import { Header, Toasts } from '../components/layout/Status'
 import { Terminal } from '../components/layout/Terminal'
 import { errorMessage } from '../lib/api'
 import { folder } from '../lib/format'
-import { createSession, type Draft, useDraft, useSessions } from '../lib/session'
+import { createSession, type Draft, subscribeFolderSelected, useDraft, useSessions, useSettings } from '../lib/session'
 
 function ProjectPicker({ cwd, select, projects }: { cwd: string; select(path: string): void; projects: string[] }) {
   const picker = useRef<HTMLDetailsElement>(null)
   const [failure, setFailure] = useState(false)
   function choose(path: string) {
+    const trimmed = path.trim()
     setFailure(false)
-    select(path.trim())
+    select(trimmed)
+    window.agentShell?.rememberFolder(trimmed)
     if (picker.current) picker.current.open = false
     picker.current?.querySelector('summary')?.focus()
   }
@@ -83,11 +86,40 @@ const prompts = [
 function Index() {
   const navigate = useNavigate()
   const [cwd, setCwd] = useState('')
+  const chosen = useRef(false)
   const { draft, setDraft } = useDraft('new')
   const [sending, setSending] = useState(false)
   const [toast, setToast] = useState('')
+  const [setupOpen, setSetupOpen] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
   const { data, error, isLoading, refetch } = useSessions()
+  const { data: settings } = useSettings()
   const projects = Array.from(new Set(data?.map((session) => session.cwd)))
+  const deepseekSource = settings?.credentials?.deepseek
+  const showSetup = settings?.defaultModel.provider === 'deepseek' && !deepseekSource && !dismissed
+
+  useEffect(() => {
+    const unsubscribe = subscribeFolderSelected((path) => {
+      chosen.current = true
+      setCwd(path)
+    })
+    let cancelled = false
+    void window.agentShell
+      ?.lastFolder()
+      .then((path) => {
+        if (!cancelled && !chosen.current && path) setCwd(path)
+      })
+      .catch(() => console.warn('Could not restore the last folder.'))
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [])
+
+  function selectCwd(path: string) {
+    chosen.current = true
+    setCwd(path)
+  }
 
   async function start(message: Draft) {
     setSending(true)
@@ -111,8 +143,9 @@ function Index() {
             <Terminal />
           </div>
           <h1>What are we building?</h1>
+          {showSetup && <DeepSeekSetupCard onOpen={() => setSetupOpen(true)} onDismiss={() => setDismissed(true)} />}
           <Composer draft={draft} onChange={setDraft} onSend={start} disabled={!!error} sending={sending}>
-            <ProjectPicker cwd={cwd} select={setCwd} projects={projects} />
+            <ProjectPicker cwd={cwd} select={selectCwd} projects={projects} />
           </Composer>
           {error ? (
             <p className="notice" role="alert">
@@ -141,6 +174,14 @@ function Index() {
           )}
         </section>
       </div>
+      <DeepSeekSetupDialog
+        open={setupOpen}
+        source={deepseekSource}
+        onClose={() => {
+          setSetupOpen(false)
+          requestAnimationFrame(() => document.querySelector('textarea')?.focus())
+        }}
+      />
       <Toasts message={toast} dismiss={setToast} />
     </>
   )

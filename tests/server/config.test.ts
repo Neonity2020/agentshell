@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import pkg from '../../package.json'
-import { ConfigError, loadConfig, PROJECT_ROOT } from '../../src/server/config'
+import { agentSettings, ConfigError, contextWindowFor, loadConfig, PROJECT_ROOT } from '../../src/server/config'
 import { formatReady, parseReady } from '../../src/server/ready'
 
 describe('loadConfig', () => {
@@ -45,6 +45,14 @@ describe('loadConfig', () => {
       loadConfig({ AGENTSHELL_EXTRA_ORIGINS: 'http://localhost:5173, http://127.0.0.1:5173 ,' }, []).extraOrigins,
     ).toEqual(['http://localhost:5173', 'http://127.0.0.1:5173'])
   })
+})
+
+test('agent defaults use DeepSeek Flash with a 1M window without polluting providers', () => {
+  const config = agentSettings('/tmp/agentshell-missing-home')
+  expect(config.defaultModel).toEqual({ provider: 'deepseek', id: 'deepseek-flash' })
+  expect(config.providers).toEqual({})
+  expect(config.models).toContainEqual({ provider: 'deepseek', id: 'deepseek-flash', contextWindow: 1_000_000 })
+  expect(contextWindowFor(config, config.defaultModel)).toBe(1_000_000)
 })
 
 describe('READY line', () => {

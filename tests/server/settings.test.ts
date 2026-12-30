@@ -67,3 +67,62 @@ test('a damaged config is not overwritten or applied and a subsequent write can 
   writeFileSync(path, '{}')
   expect((await settings.update({ compactionThreshold: 0.4 })).compactionThreshold).toBe(0.4)
 })
+
+test('default DeepSeek Flash model tracks DEEPSEEK_API_KEY and keeps its 1M window after updates', async () => {
+  using f = fixture()
+  const originalKey = process.env.DEEPSEEK_API_KEY
+  delete process.env.DEEPSEEK_API_KEY
+  try {
+    const model = { provider: 'deepseek', id: 'deepseek-flash' }
+    const settings = new SettingsStore(f.home)
+    expect(settings.view().defaultModel).toEqual(model)
+    expect(settings.view().models).not.toContainEqual(expect.objectContaining(model))
+    const store = await SessionStore.create(f.home, { cwd: f.cwd, model, approvalMode: 'ask' }, settings.redact)
+    try {
+      expect(settings.options(store).contextWindow).toBe(1_000_000)
+      process.env.DEEPSEEK_API_KEY = crypto.randomUUID()
+      expect(settings.view().models).toContainEqual({ ...model, contextWindow: 1_000_000 })
+      const updated = await settings.update({ approvalMode: 'auto' })
+      expect(updated.defaultModel).toEqual(model)
+      expect(updated.models).toContainEqual({ ...model, contextWindow: 1_000_000 })
+      expect(settings.options(store).contextWindow).toBe(1_000_000)
+    } finally {
+      store.release()
+    }
+  } finally {
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = originalKey
+  }
+})
+
+test('setCredential writes private auth.json, activates and redacts immediately, and removes cleanly', async () => {
+  using f = fixture()
+  const originalKey = process.env.DEEPSEEK_API_KEY
+  delete process.env.DEEPSEEK_API_KEY
+  const authPath = join(f.home, 'auth.json')
+  const other = crypto.randomUUID()
+  const secret = `sk-${crypto.randomUUID()}`
+  writeFileSync(authPath, JSON.stringify({ openai: other }), { mode: 0o600 })
+  try {
+    const settings = new SettingsStore(f.home)
+    expect(settings.view().credentials?.deepseek).toBeUndefined()
+    const saved = await settings.setCredential('deepseek', secret)
+    expect(saved.credentials).toMatchObject({ deepseek: 'file', openai: 'file' })
+    expect(saved.models).toContainEqual({ provider: 'deepseek', id: 'deepseek-flash', contextWindow: 1_000_000 })
+    expect(JSON.stringify(saved)).not.toContain(secret)
+    expect(settings.redact(`leak ${secret}`)).toBe('leak [redacted]')
+    expect(JSON.parse(readFileSync(authPath, 'utf8'))).toEqual({ openai: other, deepseek: secret })
+
+    const removed = await settings.setCredential('deepseek', null)
+    expect(removed.credentials?.deepseek).toBeUndefined()
+    expect(removed.credentials?.openai).toBe('file')
+    expect(JSON.parse(readFileSync(authPath, 'utf8'))).toEqual({ openai: other })
+
+    chmodSync(authPath, 0o644)
+    await expect(settings.setCredential('deepseek', secret)).rejects.toThrow(ConfigError)
+    expect(readFileSync(authPath, 'utf8')).toBe(`${JSON.stringify({ openai: other }, null, 2)}\n`)
+  } finally {
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = originalKey
+  }
+})

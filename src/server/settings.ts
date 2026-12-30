@@ -2,7 +2,14 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { configSchema, createProvider, credentials } from '../agent/provider'
 import type { Provider } from '../agent/types'
-import { type ModelInfo, type ModelRef, type Settings, type SettingsUpdate, settingsSchema } from '../shared/protocol'
+import {
+  type CredentialSource,
+  type ModelInfo,
+  type ModelRef,
+  type Settings,
+  type SettingsUpdate,
+  settingsSchema,
+} from '../shared/protocol'
 import { createRedactorWithValues } from './auth'
 import { agentSettings, ConfigError, contextWindowFor, readAgentConfig } from './config'
 import { readPrivateJson, writeFileAtomic } from './fs'
@@ -19,7 +26,7 @@ function readAuth(home: string): Record<string, string> {
 
 export class SettingsStore {
   config
-  private readonly keys
+  private keys: Record<string, string>
   private readonly secrets = new Set<string>()
   private filter
   private writing = Promise.resolve()
@@ -58,6 +65,22 @@ export class SettingsStore {
       const id = `${model.provider}/${model.id}`
       if (!models.has(id)) models.set(id, model)
     }
+    const credentialStatus: Record<string, CredentialSource> = {}
+    const candidates = new Set([
+      defaultModel.provider,
+      compactionModel?.provider,
+      'deepseek',
+      'anthropic',
+      'openai',
+      ...Object.keys(providers),
+      ...Object.keys(this.keys),
+    ])
+    for (const name of candidates) {
+      if (!name) continue
+      const env = credentials(name, providers, {})
+      if (env.apiKey || env.authToken) credentialStatus[name] = 'env'
+      else if (this.keys[name]) credentialStatus[name] = 'file'
+    }
     return settingsSchema.parse({
       defaultModel,
       providers,
@@ -66,6 +89,7 @@ export class SettingsStore {
       compactionModel,
       models: [...models.values()],
       contextWindow: contextWindowFor(this.config),
+      credentials: credentialStatus,
     })
   }
 
@@ -91,15 +115,41 @@ export class SettingsStore {
     return result
   }
 
+  setCredential(provider: string, apiKey: string | null): Promise<Settings> {
+    const result = this.writing.then(async () => {
+      const current = readAuth(this.home)
+      const next = { ...current }
+      if (apiKey === null) delete next[provider]
+      else next[provider] = apiKey
+      await writeFileAtomic(join(this.home, 'auth.json'), `${JSON.stringify(next, null, 2)}\n`, 0o600)
+      this.keys = next
+      if (apiKey !== null) this.secrets.add(apiKey)
+      this.filter = this.redactor()
+      return this.view()
+    })
+    // A failed write is returned to its caller and must not block later updates.
+    this.writing = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
+  }
+
   options(store: SessionStore) {
     const { model } = store.meta
-    const { providers, compactionModel, compactionThreshold } = this.config
+    const { compactionModel, compactionThreshold } = this.config
     // History must open even when the provider has no credentials yet.
     const providerFor = (ref: ModelRef): Provider =>
       this.provider ?? {
         id: ref.provider,
         listModels: () => [ref],
-        stream: (req) => createProvider({ model: ref, sessionDir: store.dir, providers, keys: this.keys }).stream(req),
+        stream: (req) =>
+          createProvider({
+            model: ref,
+            sessionDir: store.dir,
+            providers: this.config.providers,
+            keys: this.keys,
+          }).stream(req),
       }
     const summary = compactionModel?.provider === model.provider ? compactionModel : undefined
     return {

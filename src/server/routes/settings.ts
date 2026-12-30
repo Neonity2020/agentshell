@@ -1,5 +1,6 @@
-import { switchModelSchema, updateSettingsSchema } from '../../shared/protocol'
-import { body, json } from '../http'
+import { setCredentialSchema, switchModelSchema, updateSettingsSchema } from '../../shared/protocol'
+import { ConfigError } from '../config'
+import { ApiError, body, json } from '../http'
 import type { Router } from '../router'
 import type { RouteDeps } from './index'
 
@@ -8,6 +9,15 @@ export function registerSettingsRoutes(router: Router, { hub }: RouteDeps) {
   router.add('PUT', '/api/settings', async (req) =>
     json(await hub.settings.update(await body(req, updateSettingsSchema))),
   )
+  router.add('POST', '/api/settings/credentials', async (req) => {
+    const { provider, apiKey } = await body(req, setCredentialSchema)
+    try {
+      return json(await hub.settings.setCredential(provider, apiKey))
+    } catch (error) {
+      if (error instanceof ConfigError) throw new ApiError('conflict', error.message)
+      throw error
+    }
+  })
   router.add('POST', '/api/sessions/:id/model', async (req, { id = '' }) => {
     const { model } = await body(req, switchModelSchema)
     return json({ state: hub.get(id).setModel(model) })

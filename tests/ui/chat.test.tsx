@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderToStaticMarkup as render } from 'react-dom/server'
 import { AssistantMessage } from '../../src/components/chat/AssistantMessage'
 import { Composer, sendMode } from '../../src/components/chat/Composer'
 import { ApprovalBar, ToolGroup } from '../../src/components/chat/Tools'
+import { DEEPSEEK_CONSOLE_URL, DeepSeekSetupCard, DeepSeekSetupDialog } from '../../src/components/layout/DeepSeekSetup'
 import { ActivityLine, ConnectionBanner, ContextMeter } from '../../src/components/layout/Status'
 import { initialState, type ToolItem } from '../../src/lib/reducer'
 import { state } from '../lib/fixture'
@@ -125,4 +127,33 @@ test('ContextMeter shows real token counts, percentage, compacted range and fail
   expect(html).toContain('15%')
   expect(html).toContain('151K → 30K')
   expect(render(<ContextMeter state={{ ...state, compactionFailed: true }} />)).toContain('Compaction failed')
+})
+
+test('DeepSeek setup card and wizard steps guide users securely without echoing keys', () => {
+  const card = render(<DeepSeekSetupCard onOpen={() => {}} onDismiss={() => {}} />)
+  expect(card).toContain('Connect your DeepSeek API Key')
+  expect(card).toContain('Set up API Key')
+  expect(card).toContain('Dismiss')
+
+  const client = new QueryClient()
+  const step1 = render(
+    <QueryClientProvider client={client}>
+      <DeepSeekSetupDialog open initialStep={1} onClose={() => {}} />
+    </QueryClientProvider>,
+  )
+  expect(step1).toContain(`href="${DEEPSEEK_CONSOLE_URL}"`)
+  expect(step1).toContain('target="_blank" rel="noreferrer"')
+  expect(step1).toContain('I have my key')
+  expect(step1).toContain('aria-current="step"')
+
+  const step2 = render(
+    <QueryClientProvider client={client}>
+      <DeepSeekSetupDialog open initialStep={2} source="env" onClose={() => {}} />
+    </QueryClientProvider>,
+  )
+  expect(step2).toContain('type="password"')
+  expect(step2).toContain('aria-label="Show API key"')
+  expect(step2).toContain('~/.agentshell/auth.json')
+  expect(step2).toContain('DEEPSEEK_API_KEY')
+  expect(step2).toContain('Save API Key')
 })

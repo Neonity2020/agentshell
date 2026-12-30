@@ -11,7 +11,7 @@ import { SessionPath } from '../components/layout/PreviewImage'
 import { ActivityLine, ConnectionBanner, ContextMeter, Header, Toasts } from '../components/layout/Status'
 import { errorMessage, post } from '../lib/api'
 import { folder } from '../lib/format'
-import { useSession } from '../lib/session'
+import { useDesktopCommand, useSession } from '../lib/session'
 import { okSchema, stateResponseSchema } from '../shared/protocol'
 
 function Chat({ id }: { id: string }) {
@@ -21,6 +21,7 @@ function Chat({ id }: { id: string }) {
   const [acting, setActing] = useState(false)
   const [panel, setPanel] = useState<PanelView>()
   const openFile = useCallback((file: string) => setPanel({ tab: 'files', file }), [])
+  useDesktopCommand('toggle-panel', () => setPanel((current) => (current ? undefined : { tab: 'changes' })))
   const disabled = connection !== 'live' || !!state?.stopping
   async function action(operation: Promise<unknown>) {
     setActing(true)

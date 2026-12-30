@@ -587,3 +587,42 @@ test('settings apply to new sessions, switching idle models persists and broadca
   expect(JSON.parse(readFileSync(join(f.home, path, 'session.json'), 'utf8')).model).toEqual(model)
   await stream.close()
 })
+
+test('credentials endpoint writes auth.json privately without echoing keys and keeps PUT read-only', async () => {
+  using f = fixture()
+  const originalKey = process.env.DEEPSEEK_API_KEY
+  delete process.env.DEEPSEEK_API_KEY
+  await using api = serve(f)
+  const secret = `sk-${crypto.randomUUID()}`
+  const authPath = join(f.home, 'auth.json')
+  try {
+    expect(
+      (
+        await fetch(`${api.base}/settings/credentials`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ provider: 'deepseek', apiKey: secret }),
+        })
+      ).status,
+    ).toBe(401)
+    expect((await api.put({ credentials: { deepseek: 'file' } })).status).toBe(400)
+    expect((await api.post('/settings/credentials', { provider: 'deepseek', apiKey: '   ' })).status).toBe(400)
+
+    const savedRes = await api.post('/settings/credentials', { provider: 'deepseek', apiKey: secret })
+    expect(savedRes.status).toBe(200)
+    const savedText = await savedRes.text()
+    expect(savedText).not.toContain(secret)
+    const saved = JSON.parse(savedText)
+    expect(saved.credentials.deepseek).toBe('file')
+    expect(statSync(authPath).mode & 0o777).toBe(0o600)
+    expect(JSON.parse(readFileSync(authPath, 'utf8'))).toEqual({ deepseek: secret })
+
+    const clearedRes = await api.post('/settings/credentials', { provider: 'deepseek', apiKey: null })
+    expect(clearedRes.status).toBe(200)
+    expect((await data(clearedRes)).credentials.deepseek).toBeUndefined()
+    expect(JSON.parse(readFileSync(authPath, 'utf8'))).toEqual({})
+  } finally {
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = originalKey
+  }
+})

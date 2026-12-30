@@ -3,6 +3,13 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('agentShell', {
   platform: process.platform,
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
+  lastFolder: () => ipcRenderer.invoke('last-folder'),
+  rememberFolder: (folder) => ipcRenderer.send('remember-folder', folder),
+  onCommand: (listener) => {
+    const wrapped = (_event, command) => listener(command)
+    ipcRenderer.on('command', wrapped)
+    return () => ipcRenderer.off('command', wrapped)
+  },
   notify: (kind) => ipcRenderer.send('notify', kind),
   attention: () => ipcRenderer.send('attention'),
   readDraft: (id) => ipcRenderer.invoke('read-draft', id),

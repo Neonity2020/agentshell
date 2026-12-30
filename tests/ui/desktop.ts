@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { _electron } from 'playwright'
 import { readPrivateJson } from '../../src/server/fs'
@@ -9,9 +9,11 @@ import { fixture } from '../agent/fixture'
 
 using f = fixture()
 const record = join(f.home, 'server.json')
+const userData = join(f.root, 'electron')
+const desktopStateFile = join(userData, 'desktop-state.json')
 const server = () => serverIdentity.parse(readPrivateJson(record))
 const desktop = await _electron.launch({
-  args: ['desktop/main.js', `--user-data-dir=${join(f.root, 'electron')}`],
+  args: ['desktop/main.js', `--user-data-dir=${userData}`],
   env: {
     PATH: process.env.PATH ?? '',
     HOME: f.root,
@@ -32,6 +34,15 @@ try {
   await connected()
   assert(!page.url().includes('token'))
   assert.equal(await page.evaluate(() => window.agentShell?.platform), process.platform)
+  assert.equal(
+    await page.evaluate(
+      () =>
+        typeof window.agentShell?.lastFolder === 'function' &&
+        typeof window.agentShell?.rememberFolder === 'function' &&
+        typeof window.agentShell?.onCommand === 'function',
+    ),
+    true,
+  )
   assert(await page.evaluate(() => !('require' in window) && !('process' in window)))
   const first = server()
   await desktop.evaluate(({ BrowserWindow, dialog }, path) => {
@@ -43,6 +54,37 @@ try {
   await page.getByLabel('Choose project').click()
   await page.getByRole('button', { name: 'Browse folders…' }).click()
   await page.getByTitle(f.cwd, { exact: true }).waitFor()
+  await page.reload()
+  await connected()
+  await page.getByTitle(f.cwd, { exact: true }).waitFor()
+  assert(existsSync(desktopStateFile))
+  assert.equal(statSync(desktopStateFile).mode & 0o777, 0o600)
+  assert.equal(JSON.parse(readFileSync(desktopStateFile, 'utf8')).lastFolder, f.cwd)
+
+  const sendCommand = (command: string) =>
+    desktop.evaluate(({ BrowserWindow }, name) => {
+      BrowserWindow.getAllWindows()[0]?.webContents.send('command', name)
+    }, command)
+  await sendCommand('toggle-sidebar')
+  assert.equal(await page.getByRole('button', { name: 'Toggle sidebar' }).getAttribute('aria-expanded'), 'false')
+  await sendCommand('toggle-sidebar')
+  assert.equal(await page.getByRole('button', { name: 'Toggle sidebar' }).getAttribute('aria-expanded'), 'true')
+  await sendCommand('search')
+  await page.getByRole('dialog', { name: 'Search sessions' }).waitFor()
+  await page.keyboard.press('Escape')
+  await sendCommand('settings')
+  await page.waitForURL('**/settings')
+  await sendCommand('new-session')
+  await page.waitForURL((url) => url.pathname === '/')
+  await page.getByTitle(f.cwd, { exact: true }).waitFor()
+
+  const hiddenOnClose = await desktop.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    if (!win) return false
+    win.close()
+    return !win.isDestroyed() && !win.isVisible()
+  })
+  assert.equal(hiddenOnClose, true)
 
   const messages = '**/api/sessions/*/messages'
   let posts = 0
@@ -102,14 +144,27 @@ try {
     if (scenario === 'early return') await message.fill('Send before switching')
   }
   await message.fill('Unsent text')
-  console.log('Desktop launch, directory selection and per-session drafts passed. Checking version changes…')
+  const rawState = readFileSync(desktopStateFile, 'utf8')
+  const parsedState = JSON.parse(rawState)
+  assert.equal(parsedState.lastFolder, f.cwd)
+  assert(parsedState.bounds?.width >= 760 && parsedState.bounds?.height >= 520)
+  assert(!rawState.includes('Unsent text'))
+  assert(!rawState.includes('token'))
+  console.log('Desktop launch, commands, close-to-hide, directory persistence and drafts passed. Checking version…')
   const loaded = await page.evaluate(() => performance.timeOrigin)
-  const checkSession = async () => {
-    assert.equal(new URL(page.url()).pathname, path)
-    assert(await page.evaluate(async (id) => (await window.agentShell?.readDraft(id)) === 'Unsent text', session.id))
+  const checkSession = async (label: string) => {
+    assert.equal(new URL(page.url()).pathname, path, label)
+    const state = await page.evaluate(
+      async (id) => ({
+        draft: await window.agentShell?.readDraft(id),
+        textarea: document.querySelector('textarea')?.value,
+      }),
+      session.id,
+    )
+    assert.equal(state.draft, 'Unsent text', `${label}: ${JSON.stringify(state)}`)
     await hasDraft('Unsent text')
   }
-  await checkSession()
+  await checkSession('before version change')
   const probes = await desktop.evaluateHandle((_, session) => {
     const state = { checks: 0 }
     const original = globalThis.fetch
@@ -129,7 +184,7 @@ try {
   assert.equal(await probes.evaluate((state) => state.checks), 2)
   await probes.dispose()
   await connected()
-  await checkSession()
+  await checkSession('after version change')
   assert.equal(server().pid, first.pid)
   console.log('Version change deferred until idle. Waiting for two failed health checks…')
   process.kill(first.pid, 'SIGTERM')
@@ -139,7 +194,7 @@ try {
     timeout: 155000,
   })
   await connected()
-  await checkSession()
+  await checkSession('after server recovery')
   assert.equal(posts, 5)
   assert(!page.url().includes('token'))
   const next = server()
@@ -153,6 +208,11 @@ try {
   if (!closed) await desktop.close()
   if (existsSync(record)) {
     const { pid } = server()
-    if (pid !== stopped) process.kill(pid, 'SIGTERM')
+    try {
+      if (pid !== stopped) process.kill(pid, 'SIGTERM')
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH'))
+        console.warn('Could not stop test server.', error)
+    }
   }
 }

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>AgentShell</title>
+  <defs>
+    <linearGradient id="background" x1="112" y1="80" x2="904" y2="944" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#20283a"/>
+      <stop offset="0.52" stop-color="#121a29"/>
+      <stop offset="1" stop-color="#0b1019"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="270" y1="292" x2="760" y2="744" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8d73ff"/>
+      <stop offset="0.52" stop-color="#40d5e8"/>
+      <stop offset="1" stop-color="#7df0c5"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0" cy="0" r="1" gradientTransform="translate(512 430) rotate(90) scale(380)">
+      <stop stop-color="#536fff" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#536fff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="blur" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="36"/>
+    </filter>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%">
+      <feDropShadow dx="0" dy="24" stdDeviation="22" flood-color="#03060d" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+  <rect x="28" y="28" width="968" height="968" rx="238" fill="url(#background)" filter="url(#shadow)"/>
+  <rect x="64" y="64" width="896" height="896" rx="206" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="4"/>
+  <circle cx="512" cy="430" r="330" fill="url(#halo)" filter="url(#blur)"/>
+  <path d="M286 320 478 512 286 704" fill="none" stroke="url(#accent)" stroke-linecap="round" stroke-linejoin="round" stroke-width="74"/>
+  <path d="M574 704h182" fill="none" stroke="#f4f7ff" stroke-linecap="round" stroke-width="74"/>
+</svg>

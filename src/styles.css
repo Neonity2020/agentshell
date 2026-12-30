@@ -522,3 +522,23 @@ button:hover:not(:disabled),
   font-size: 13px;
   margin-top: 0;
 }
+:root[data-desktop="darwin"] .sidebar {
+  padding-top: 34px;
+}
+:root[data-desktop="darwin"] .brand {
+  padding-top: 10px;
+  padding-bottom: 18px;
+  -webkit-app-region: drag;
+}
+:root[data-desktop="darwin"] .topbar {
+  -webkit-app-region: drag;
+}
+:root[data-desktop="darwin"] :is(.topbar, .brand) :is(button, a, input, select, summary, [role="button"]) {
+  -webkit-app-region: no-drag;
+}
+:root[data-desktop="darwin"] .shell[data-sidebar="closed"] .toggle {
+  left: 84px;
+}
+:root[data-desktop="darwin"] .shell[data-sidebar="closed"] .topbar {
+  padding-left: 124px;
+}

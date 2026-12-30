@@ -47,6 +47,8 @@ const providerConfig = z.strictObject({
   baseURL: providerUrlSchema.nullish(),
   compatible: z.literal('openai').optional(),
 })
+export const credentialSourceSchema = z.enum(['env', 'file'])
+export type CredentialSource = z.infer<typeof credentialSourceSchema>
 export const settingsSchema = z.strictObject({
   defaultModel: modelRefSchema,
   models: z.array(modelInfo),
@@ -55,10 +57,19 @@ export const settingsSchema = z.strictObject({
   compactionThreshold: z.number().positive().max(1),
   compactionModel: modelRefSchema.optional(),
   providers: z.record(providerName, providerConfig),
+  credentials: z.record(providerName, credentialSourceSchema).optional(),
 })
 export type Settings = z.infer<typeof settingsSchema>
-export const updateSettingsSchema = settingsSchema.partial().extend({ compactionModel: modelRefSchema.nullish() })
+export const updateSettingsSchema = settingsSchema
+  .omit({ credentials: true })
+  .partial()
+  .extend({ compactionModel: modelRefSchema.nullish() })
 export type SettingsUpdate = z.infer<typeof updateSettingsSchema>
+export const setCredentialSchema = z.strictObject({
+  provider: providerName,
+  apiKey: z.string().trim().min(1).max(512).nullable(),
+})
+export type SetCredentialInput = z.infer<typeof setCredentialSchema>
 export const switchModelSchema = z.strictObject({ model: modelRefSchema })
 const usageSchema = z.object({
   inputTokens: z.number(),

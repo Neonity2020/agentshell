@@ -120,7 +120,12 @@ export function providerError(err: unknown): ProviderError {
   })
 }
 
-export function aiSdkProvider(ref: ModelRef, model: LanguageModel, sessionDir: string): Provider {
+export function aiSdkProvider(
+  ref: ModelRef,
+  model: LanguageModel,
+  sessionDir: string,
+  defaultMaxTokens?: number,
+): Provider {
   return {
     id: ref.provider,
     listModels: () => [ref],
@@ -140,7 +145,7 @@ export function aiSdkProvider(ref: ModelRef, model: LanguageModel, sessionDir: s
         messages,
         system: { role: 'system', content: req.system, providerOptions: req.cacheHints?.system ? cache : undefined },
         abortSignal: req.signal,
-        maxOutputTokens: req.maxTokens,
+        maxOutputTokens: req.maxTokens ?? defaultMaxTokens,
         maxRetries: 0,
         streamRetries: 0,
         onError: () => undefined,

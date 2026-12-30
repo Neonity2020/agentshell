@@ -3,11 +3,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import pkg from '../../package.json'
-import { type AgentConfig, configSchema } from '../agent/provider'
+import { type AgentConfig, configSchema, DEFAULT_DEEPSEEK_CONTEXT_WINDOW, DEFAULT_MODEL } from '../agent/provider'
 import { approvalModeSchema, type ModelRef } from '../shared/protocol'
 import { loopbackHost, serverToken } from './ready'
 
 export const PROJECT_ROOT = resolve(import.meta.dir, '..', '..')
+export { DEFAULT_MODEL }
 
 export interface ServerConfig {
   background: boolean
@@ -98,9 +99,11 @@ export function readAgentConfig(home: string) {
 export function agentSettings(home: string, config = readAgentConfig(home)) {
   const approval = approvalModeSchema.safeParse(config.approvalMode ?? process.env.AGENTSHELL_APPROVAL ?? 'ask')
   if (!approval.success) throw new ConfigError('Invalid approval mode.')
+  const defaultModel = config.defaultModel ?? DEFAULT_MODEL
   return {
     ...config,
-    defaultModel: config.defaultModel ?? { provider: 'anthropic', id: 'claude-sonnet-4-6' },
+    defaultModel,
+    models: config.models ?? [{ ...DEFAULT_MODEL, contextWindow: DEFAULT_DEEPSEEK_CONTEXT_WINDOW }],
     approvalMode: approval.data,
     compactionThreshold: config.compactionThreshold ?? 0.7,
     providers: config.providers ?? {},
