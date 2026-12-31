@@ -8,6 +8,7 @@ import { serverIdentity } from '../../src/server/ready'
 import { SessionStore } from '../../src/server/store'
 import { createdSessionSchema, pingSchema } from '../../src/shared/protocol'
 import { fixture } from '../agent/fixture'
+import { checkExtensions } from './extensions'
 
 using f = fixture()
 const record = join(f.home, 'server.json')
@@ -186,6 +187,7 @@ try {
   assert.equal(await englishDialog.getByLabel('Provider name').inputValue(), '网关')
   assert.equal(await englishDialog.getByLabel('API protocol').inputValue(), 'openai-responses')
   await englishDialog.getByRole('button', { name: 'Cancel' }).click()
+  await checkExtensions(page, f.home)
   await page.getByText('Use provider/model for each model ID.').waitFor()
   assert.equal(await page.getByLabel('Language', { exact: true }).inputValue(), 'en')
   assert.equal(await page.getByLabel('Default model').inputValue(), 'unsaved')
@@ -376,6 +378,13 @@ try {
     await home.getByRole('link', { name: '设置' }).click()
     await home.waitForURL('**/settings')
     assert.equal(await home.getByLabel('语言', { exact: true }).inputValue(), 'zh-CN')
+    const extensions = home.getByRole('region', { name: '扩展' })
+    await extensions.getByRole('button', { name: '添加 MCP 服务', exact: true }).waitFor()
+    const savedServer = extensions.getByRole('region', { name: 'demo' })
+    await savedServer.getByText('stdio ·').waitFor()
+    assert.equal(await savedServer.getAttribute('data-enabled'), 'true')
+    assert(await savedServer.getByRole('checkbox', { name: '已启用' }).isChecked())
+    await extensions.getByRole('region', { name: 'unit-tests' }).getByText('Review extension coverage').waitFor()
   } finally {
     await restarted.close()
   }

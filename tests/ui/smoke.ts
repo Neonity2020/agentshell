@@ -5,6 +5,7 @@ import { chromium } from 'playwright'
 import { createApp } from '../../src/server/app'
 import { fixture } from '../agent/fixture'
 import { checkCollections } from './collections'
+import { checkExtensions } from './extensions'
 import { checkProviderSetup } from './providers'
 
 const write = (path: string) => ({ name: 'write', input: { path, content: 'Hello from AgentShell!\n' } })
@@ -138,9 +139,12 @@ try {
     { outlineStyle: 'none', appearance: 'base-select' },
   )
   await checkProviderSetup(page, f.home)
+  await checkExtensions(page, f.home)
   await theme.selectOption('light')
   await page.reload()
   await connected()
+  await page.getByRole('region', { name: 'Extensions' }).getByRole('region', { name: 'demo' }).waitFor()
+  await page.getByRole('region', { name: 'Extensions' }).getByRole('region', { name: 'unit-tests' }).waitFor()
   assert.equal(await activeTheme(), 'light')
   assert.equal(await theme.inputValue(), 'light')
   await theme.selectOption('system')
