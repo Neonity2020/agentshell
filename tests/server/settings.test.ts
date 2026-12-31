@@ -15,7 +15,94 @@ test('malformed provider URLs fail validation without throwing on the client', (
     'https://user@example.org',
     'https://example.org?#',
   ]) {
-    expect(updateSettingsSchema.safeParse({ providers: { custom: { baseURL } } }).success).toBe(false)
+    expect(updateSettingsSchema.safeParse({ providers: { custom: { baseURL, compatible: 'openai' } } }).success).toBe(
+      false,
+    )
+  }
+})
+
+test('custom provider updates require a protocol and a clean base address and reject reserved names', () => {
+  const config = { compatible: 'anthropic', baseURL: 'https://gateway.invalid/v1', modelId: 'team/chat' }
+  for (const invalid of [
+    { compatible: 'openai' },
+    { baseURL: config.baseURL },
+    { ...config, compatible: 'unsupported' },
+    { ...config, modelId: ' ' },
+    { ...config, apiKeyEnv: 'invalid name' },
+    { ...config, apiKey: crypto.randomUUID() },
+    ...['/messages/', '/chat/completions', '/responses', '/a b', '\\other'].map((suffix) => ({
+      ...config,
+      baseURL: config.baseURL + suffix,
+    })),
+  ]) {
+    expect(updateSettingsSchema.safeParse({ providers: { gateway: invalid } }).success).toBe(false)
+  }
+  for (const name of [
+    '__proto__',
+    'constructor',
+    'toString',
+    'bad name',
+    'bad/name',
+    'openai',
+    'anthropic',
+    'deepseek',
+  ]) {
+    expect(updateSettingsSchema.safeParse({ providers: { [name]: config } }).success).toBe(false)
+  }
+})
+
+test('saved provider models survive restart, isolate credentials and keep per-model window overrides', async () => {
+  using f = fixture()
+  const apiKeyEnv = 'AGENTSHELL_TEST_GATEWAY_KEY'
+  const original = process.env[apiKeyEnv]
+  const stored = crypto.randomUUID()
+  const supplied = crypto.randomUUID()
+  const baseURL = 'https://gateway.invalid/v1'
+  const model = { provider: 'gateway', id: 'org/chat' }
+  const other = { provider: 'second', id: model.id }
+  const entry = { ...model, contextWindow: 8192 }
+  const path = join(f.home, 'config.json')
+  const auth = join(f.home, 'auth.json')
+  try {
+    delete process.env[apiKeyEnv]
+    const settings = new SettingsStore(f.home)
+    const patch = updateSettingsSchema.parse({
+      models: [entry],
+      providers: {
+        gateway: { apiKeyEnv, baseURL, compatible: 'openai-responses', modelId: model.id },
+        second: { baseURL: 'https://second.invalid/v1', compatible: 'anthropic', modelId: other.id },
+      },
+    })
+    const initial = await settings.update(patch)
+    expect(initial.models).not.toContainEqual(entry)
+    await settings.setCredential('gateway', stored, baseURL)
+    const reloaded = new SettingsStore(f.home)
+    expect(reloaded.view().credentials?.gateway).toBe('file')
+    expect(reloaded.view().models.filter((m) => m.provider === 'gateway')).toEqual([entry])
+    expect(reloaded.view().models).not.toContainEqual(other)
+    expect(reloaded.view().defaultModel).toEqual(initial.defaultModel)
+    expect(reloaded.redact(stored)).toBe('[redacted]')
+    const changed = { ...patch.providers?.gateway, baseURL: 'https://other.invalid/v1' }
+    await expect(reloaded.update({ providers: { gateway: changed } })).rejects.toThrow(/saved key/)
+    expect(reloaded.view().providers.gateway?.baseURL).toBe(baseURL)
+    await reloaded.setCredential('gateway', null)
+    await reloaded.update({ providers: { gateway: changed } })
+    await expect(reloaded.setCredential('gateway', stored, baseURL)).rejects.toThrow(/address changed/)
+    expect(JSON.parse(readFileSync(auth, 'utf8'))).toEqual({})
+    process.env[apiKeyEnv] = supplied
+    const fromEnv = new SettingsStore(f.home)
+    expect(fromEnv.view().credentials?.gateway).toBe('env')
+    expect(fromEnv.redact(supplied)).toBe('[redacted]')
+    const saved = await fromEnv.setCredential('second', stored)
+    expect(saved.models).toContainEqual(other)
+    expect(saved.models).toContainEqual(entry)
+    for (const secret of [stored, supplied]) {
+      expect(JSON.stringify(saved).includes(secret)).toBe(false)
+      expect(readFileSync(path, 'utf8').includes(secret)).toBe(false)
+    }
+  } finally {
+    if (original === undefined) delete process.env[apiKeyEnv]
+    else process.env[apiKeyEnv] = original
   }
 })
 

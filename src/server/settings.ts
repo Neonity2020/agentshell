@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { configSchema, createProvider, credentials } from '../agent/provider'
 import type { Provider } from '../agent/types'
 import {
+  builtinProviders,
   type CredentialSource,
   type ModelInfo,
   type ModelRef,
@@ -13,6 +14,7 @@ import {
 import { createRedactorWithValues } from './auth'
 import { agentSettings, ConfigError, contextWindowFor, readAgentConfig } from './config'
 import { readPrivateJson, writeFileAtomic } from './fs'
+import { ApiError } from './http'
 import type { SessionStore } from './store'
 
 function readAuth(home: string): Record<string, string> {
@@ -58,7 +60,10 @@ export class SettingsStore {
     const { defaultModel, providers, approvalMode, compactionThreshold, compactionModel } = this.config
     const models = new Map<string, ModelInfo>()
     for (const model of this.provider?.listModels() ?? []) models.set(`${model.provider}/${model.id}`, model)
-    for (const model of [...(this.config.models ?? []), defaultModel, compactionModel]) {
+    const configured = Object.entries(providers).flatMap(([provider, { modelId }]) =>
+      modelId ? [{ provider, id: modelId }] : [],
+    )
+    for (const model of [...this.config.models, ...configured, defaultModel, compactionModel]) {
       if (!model) continue
       const { apiKey, authToken } = credentials(model.provider, providers, this.keys)
       if (model.provider !== this.provider?.id && !apiKey && !authToken) continue
@@ -69,9 +74,7 @@ export class SettingsStore {
     const candidates = new Set([
       defaultModel.provider,
       compactionModel?.provider,
-      'deepseek',
-      'anthropic',
-      'openai',
+      ...builtinProviders,
       ...Object.keys(providers),
       ...Object.keys(this.keys),
     ])
@@ -97,7 +100,15 @@ export class SettingsStore {
     const result = this.writing.then(async () => {
       const current = readAgentConfig(this.home)
       const next = { ...current, ...patch }
-      if (patch.providers) next.providers = { ...current.providers, ...patch.providers }
+      if (patch.providers) {
+        for (const [name, provider] of Object.entries(patch.providers)) {
+          if (builtinProviders.includes(name) || !this.keys[name]) continue
+          const previous = current.providers?.[name]?.baseURL
+          if (previous && provider.baseURL && new URL(previous).origin !== new URL(provider.baseURL).origin)
+            throw new ApiError('conflict', 'Remove the saved key before changing the provider host.')
+        }
+        next.providers = { ...current.providers, ...patch.providers }
+      }
       if (patch.contextWindow !== undefined && typeof current.contextWindow === 'object')
         next.contextWindow = { ...current.contextWindow, default: patch.contextWindow }
       if (next.compactionModel === null) delete next.compactionModel
@@ -115,8 +126,11 @@ export class SettingsStore {
     return result
   }
 
-  setCredential(provider: string, apiKey: string | null): Promise<Settings> {
+  setCredential(provider: string, apiKey: string | null, baseURL?: string): Promise<Settings> {
     const result = this.writing.then(async () => {
+      // Another settings tab may have changed the destination between the two saves.
+      if (baseURL && baseURL !== this.config.providers[provider]?.baseURL)
+        throw new ApiError('conflict', 'The provider address changed. Reload Settings and try again.')
       const current = readAuth(this.home)
       const next = { ...current }
       if (apiKey === null) delete next[provider]

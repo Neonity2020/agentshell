@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.12 · 状态：支持 Windows 桌面客户端与独立打包
+> 版本：v1.13 · 状态：支持在设置中接入第三方模型 API
+>
+> **v1.13**：设置页可添加和编辑具名第三方模型服务，选择 OpenAI Chat Completions、OpenAI Responses 或
+> Anthropic Messages，指定地址、模型 ID 和独立凭据。Web、桌面端和 CLI 共用配置。工具、事件和 HTTP 路径不变。
 >
 > **v1.12**：新增 Windows 桌面客户端支持（§11.1、§16 M7）。独立打包产物内嵌 Bun 运行时、服务端与 SPA，
 > 不要求最终用户预装 Bun 或 Node；Windows 上的 `bash` 工具优先发现 Git Bash，缺失时回退 PowerShell/cmd，
@@ -242,10 +245,11 @@ agentshell/
 │   ├── routes/                    # 页面：__root.tsx, index.tsx, s.$sessionId.tsx, settings.tsx
 │   ├── components/
 │   │   ├── chat/                  # Transcript, UserMessage, AssistantMessage, Reasoning, ToolGroup, ToolCard, Composer, ...
-│   │   └── layout/                # Sidebar, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField
+│   │   └── layout/                # Sidebar, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField, ProviderSetup
 │   └── lib/
 │       ├── api.ts                 # fetch 封装（带 token、错误归一）
 │       ├── messages.ts            # 桌面原生界面和 SPA 共用的中英文文案
+│       ├── provider-messages.ts   # 模型服务商的中英文文案
 │       ├── i18n.ts                # React 界面语言上下文
 │       ├── token.ts               # 启动链接与浏览器凭据
 │       ├── session.ts             # 打开会话、订阅与首条消息交接
@@ -255,6 +259,7 @@ agentshell/
 │       └── format.ts              # 时间、token、时长、路径格式化
 ├── tests/
 │   ├── fake-provider.ts           # 脚本化 Provider（§14）
+│   ├── ui/providers.ts           # 浏览器冒烟测试中的第三方模型设置流程
 │   ├── agent/  server/  lib/  ui/
 ├── desktop/                       # M6：main.js + preload.js + icon.svg/icon.png
 └── evals/                         # M6：run.ts + tasks.ts（固定任务与断言）
@@ -500,7 +505,8 @@ export class ProviderError extends Error {
     "deepseek":  { "apiKeyEnv": "DEEPSEEK_API_KEY", "baseURL": "https://api.deepseek.com/anthropic/v1" },
     "anthropic": { "apiKeyEnv": "ANTHROPIC_API_KEY" },
     "openai":    { "apiKeyEnv": "OPENAI_API_KEY", "baseURL": null },
-    "local":     { "apiKeyEnv": "OPENAI_API_KEY", "baseURL": "http://localhost:11434/v1", "compatible": "openai" }
+    "gateway":   { "apiKeyEnv": "GATEWAY_API_KEY", "baseURL": "https://example.org/v1",
+                   "compatible": "openai", "modelId": "team/chat" }
   },
   "approvalMode": "ask",
   "contextWindow": { "default": 200000 },
@@ -510,6 +516,19 @@ export class ProviderError extends Error {
 
 适配器按 SDK 的推理块 ID 收集 `reasoning-start`、`reasoning-delta`、`reasoning-end` 上最后一次出现的
 `providerMetadata`，在块结束时一次性交给引擎。只有签名的空增量不发给 UI。
+
+自定义服务的 `compatible` 决定流式请求协议。地址为包含版本等路径的服务前缀，末尾斜杠可省略，不填下表的接口后缀。
+只将 `ModelRef.id` 发给上游，保留 ID 中的斜杠。所有协议复用现有适配器、工具调用和用量统计。
+
+| compatible | 协议 | 追加路径 | 认证 |
+|---|---|---|---|
+| `openai` | OpenAI Chat Completions | `/chat/completions` | Bearer |
+| `openai-responses` | OpenAI Responses | `/responses` | Bearer |
+| `anthropic` | Anthropic Messages | `/messages` | x-api-key |
+
+自定义服务只使用显式的 `apiKeyEnv` 或 `auth.json` 中同名凭据，不继承内置服务的环境变量、密钥或地址。
+缺少地址、协议或凭据时不发送请求。请求不跟随重定向。旧配置若依赖隐式的 `OPENAI_API_KEY`，
+需明确写入 `apiKeyEnv`。内置服务保留原来的默认值及兼容模式。
 
 ### 7.2 Turn 生命周期（`runTurn`）
 
@@ -868,7 +887,7 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 | 16 | GET | `/api/settings` | — | `Settings` | §9.6，合并默认值 |
 | 17 | PUT | `/api/settings` | `Partial<Settings>` | `Settings` | zod 校验；改 `defaultModel` 只影响新会话 |
 | 18 | POST | `/api/sessions/:id/model` | `{model: ModelRef}` | `{state: SessionState}` | 空闲时切模型；busy 时 409 |
-| 19 | POST | `/api/settings/credentials` | `{provider: string, apiKey: string \| null}` | `Settings` | 仅写不回显：原子写入 `auth.json`（0600）并立即刷新内存凭据与脱敏器；`null` 清除已保存的 key |
+| 19 | POST | `/api/settings/credentials` | `{provider: string, apiKey: string \| null, baseURL?: string}` | `Settings` | 仅写不回显：原子写入 `auth.json`（0600）并立即刷新内存凭据与脱敏器；`null` 清除已保存的 key。第三方设置表单写入密钥时带上预期地址，若配置地址已变则返回 409，不写入。 |
 
 `SessionSummary`：`{id, title, cwd, bot?: string, createdAt, updatedAt, busy, model, turn, contextUsed, contextWindow, costUsd, lastMessage?: string}`。
 `SessionOpen`：`{session: SessionSummary, state: SessionState, seq: number, history: WireEvent[]}`（`history` 为回放事件，按时间升序；`WireEvent` 的类型见 §9.3）。
@@ -913,9 +932,13 @@ interface Settings {
   `providers` 按供应商名合并，`models` 在 GET 中包含派生项，只有明确提供该字段才替换磁盘列表。
 - 默认模型和审批模式只影响新会话。已打开会话沿用自己的模型和审批模式。窗口、阈值和供应商配置在下次运行时使用。
   模型切换需空闲，持久化后推送 `state`。摘要模型仅在与当前模型同 provider 时使用，否则沿用当前模型。
-- `models` 从本地已配置的模型、默认和摘要模型及注入 provider 的 `listModels()` 产生，不为枚举模型发网络请求。
+- `models` 从本地已配置的模型、服务商的可选 `modelId`、默认和摘要模型及注入 provider 的 `listModels()` 产生，不为枚举模型发网络请求。
   缺少凭据的真实 provider 不列出模型，仍可手填 ID。配置文件可选 `models: ModelInfo[]`。
-- `providers` 只含 `apiKeyEnv`、不带登录信息/查询/片段的 `baseURL` 和可选 `compatible: "openai"`。
+- `providers` 只含 `apiKeyEnv`、不带登录信息/查询/片段的 HTTP(S) `baseURL`、`compatible`（§7.1）和可选 `modelId`。
+  自定义服务的新增或修改需要地址和协议。磁盘上缺字段的旧配置仍可读取和修复。
+  切换自定义服务的源（协议、主机或端口）前须移除已保存的密钥，避免原凭据被发往新地址。
+  界面先保存非敏感配置，再独立提交密钥。若第二步失败，保留配置并提示重试。
+  `modelId` 只提供候选项，不限制手填模型，不覆盖 `models` 的上下文窗口。服务商名不能包含空白、斜杠或使用原型属性名。
   `deepseek` 与 `anthropic`、`openai` 一样是内置 provider，即使未写入 `config.json` 的 `providers`，只要配置了 `DEEPSEEK_API_KEY`（或 `auth.json`）即可使用。
   `PUT /api/settings` 不接受明文密钥和只读 `credentials` 字段；`pricing` 仅从 `config.json` 读取并经 zod 校验，不在 `GET /api/settings` 中回显；本地向导通过 `POST /api/settings/credentials` 将 key 原子写入 `auth.json`（0600），
   仅服务端和 CLI 读取，写入后立即加入内存凭据和脱敏器，无需重启服务。环境变量优先。设置和模型变更都不能把凭据传给浏览器或写入 journal。
@@ -1128,6 +1151,7 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 | `ChangesPanel`（M4 起） | 文件列表（A/M/D + +/- 行数）、逐文件 diff（split / wrap 可选）、Undo 按钮 |
 | `SettingsPage` | 界面偏好（主题与桌面语言，即时生效）；§9.6 字段表单；保存 `PUT /api/settings`；内置 DeepSeek API Key 配置状态与引导向导（`POST /api/settings/credentials`） |
 | `DeepSeekSetup` | 欢迎页 `/` 在默认模型为 `deepseek` 且未配置凭据时显示非阻塞引导卡片；3 步原生对话框向导（获取 Key → 隐藏输入并原子写入 `auth.json`（0600）→ 就绪） |
+| `ProviderSetup` | 设置页可添加、编辑第三方 API，指定唯一服务商名、协议、地址、模型 ID、隐藏输入的密钥或环境变量名，可设为新会话默认模型。显示凭据来源，支持替换、移除已保存的密钥。密钥只通过接口 19 提交，配置使用接口 17。保存时不请求上游。 |
 | `Toasts` | 错误 / 成功提示（`role="status"`），3 秒自动消失，可手动关 |
 
 **键盘**：`Enter` / `Mod+Enter` / `Shift+Enter`（见上）；`Esc` 优先关闭弹层、右侧面板，再停止当前 turn。
@@ -1212,6 +1236,7 @@ const fake = scriptedProvider([
 
 | 范围 | 用例 |
 |---|---|
+| 第三方模型 | 离线验证三种协议的请求地址、认证、模型 ID 和流式响应。覆盖凭据隔离、配置校验、保存后重载、模型候选和设置页添加、编辑与移除密钥。 |
 | Bots 工作空间 | 同名共享文件、异名隔离、默认名称大小写冲突、工作目录列表、写入和快照撤销、重新打开和删除保留文件、显式项目和旧会话兼容、CLI 选择 Bot、桌面最近项目排除 Bot 目录和浏览器选择器 |
 | `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；`maxSteps`：最后一步的 tool_call 不执行、补 `step_limit` 结果。**队列去向**：turn 以 `done`/`max_steps` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
 | `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |

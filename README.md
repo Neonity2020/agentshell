@@ -152,9 +152,38 @@ Non-interactive approval defaults to denial unless `AGENTSHELL_APPROVAL=auto` or
 | `OPENAI_API_KEY` | — | Credential for built-in `openai` provider |
 | `OPENAI_BASE_URL` | — | Optional override for OpenAI-compatible base URL |
 
+### Connect a third-party model API
+
+1. Open **Settings → Third-party model APIs → Add provider**. Pick a unique name such as `gateway`.
+2. Select the protocol supported by the service. Enter its **Base URL** including any version prefix,
+   for example `https://models.example.org/v1`. AgentShell appends the endpoint path.
+3. Enter the exact **Model ID** accepted by the service, such as `team/chat`. Paste the API key into the masked
+   field or enter the name of an environment variable available to the server.
+4. Select **Use this model for new sessions** if desired, then **Save provider**. In an idle chat, use
+   **Switch model** to select `gateway/team/chat`. The CLI uses the same configuration with `--model gateway/team/chat`.
+
+| Protocol | `compatible` in config.json | Appended path | Authentication |
+| --- | --- | --- | --- |
+| OpenAI Chat Completions | `openai` | `/chat/completions` | Bearer |
+| OpenAI Responses | `openai-responses` | `/responses` | Bearer |
+| Anthropic Messages | `anthropic` | `/messages` | x-api-key |
+
+Choose a trusted streaming endpoint with tool support. It receives conversation history and tool output.
+Use HTTPS for remote services. URLs cannot contain credentials, query strings or fragments. Third-party requests
+do not follow redirects. Saving settings makes no upstream request. The first message uses the new connection.
+
+**Edit provider** lets you change the suggested model or replace a key. A blank key field keeps the saved key.
+Use **Remove key** before changing the URL scheme, host or port. Key storage is separate from the other settings.
+If storing the key fails, retry in the dialog. Environment variables take precedence over saved keys.
+
+**Existing custom providers** now require their own base URL and credentials. If a provider previously relied on
+the implicit `OPENAI_API_KEY`, explicitly set its `apiKeyEnv` to `OPENAI_API_KEY` only if that service should receive it.
+Built-in provider defaults are unchanged.
+
 ### Default model, providers, and pricing (`$AGENTSHELL_HOME/config.json`)
 
-The default model is `deepseek/deepseek-flash` (1,000,000-token context window) over DeepSeek's Anthropic-compatible Messages endpoint (`https://api.deepseek.com/anthropic/v1`). Built-in providers are `deepseek`, `anthropic`, and `openai`; custom OpenAI-compatible providers can be added with `"compatible": "openai"`.
+The default model is `deepseek/deepseek-flash` (1,000,000-token context window) over DeepSeek's Anthropic-compatible Messages endpoint (`https://api.deepseek.com/anthropic/v1`). Built-in providers are `deepseek`, `anthropic`, and `openai`.
+For custom providers, `modelId` adds a suggestion to the model picker. You can still enter other model IDs manually.
 
 ```json
 {
@@ -163,9 +192,10 @@ The default model is `deepseek/deepseek-flash` (1,000,000-token context window) 
   "contextWindow": { "default": 200000, "deepseek/deepseek-flash": 1000000 },
   "compactionThreshold": 0.7,
   "providers": {
-    "local": {
-      "apiKeyEnv": "OPENAI_API_KEY",
-      "baseURL": "http://localhost:11434/v1",
+    "gateway": {
+      "apiKeyEnv": "GATEWAY_API_KEY",
+      "baseURL": "https://models.example.org/v1",
+      "modelId": "team/chat",
       "compatible": "openai"
     }
   },

@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 import { createApp } from '../../src/server/app'
 import { fixture } from '../agent/fixture'
+import { checkProviderSetup } from './providers'
 
 const write = (path: string) => ({ name: 'write', input: { path, content: 'Hello from AgentShell!\n' } })
 const finishStep = Promise.withResolvers<void>()
@@ -133,9 +134,7 @@ try {
     }),
     { outlineStyle: 'none', appearance: 'base-select' },
   )
-  const defaultModelInput = page.getByLabel('Default model')
-  await defaultModelInput.focus()
-  assert.equal(await defaultModelInput.evaluate((el) => getComputedStyle(el).outlineStyle), 'none')
+  await checkProviderSetup(page, f.home)
   await theme.selectOption('light')
   await page.reload()
   await connected()
