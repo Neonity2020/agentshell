@@ -22,12 +22,14 @@
   padding: 0;
 }
 .settings-form :where(fieldset) p,
+.persona-form p,
 .model-dialog p {
   font-size: 13px;
   color: var(--muted);
   margin: var(--gap) 0 0;
 }
 .settings-form :where(p) + label,
+.persona-form label,
 .model-dialog label {
   margin-top: var(--pad);
 }
@@ -97,6 +99,7 @@
   accent-color: var(--accent);
 }
 .settings-form input:where(:not([type="checkbox"])),
+.settings-form textarea,
 .settings-form select,
 .model-dialog :is(input, textarea),
 .files-form input {
@@ -310,20 +313,23 @@
   vertical-align: text-bottom;
   margin-right: 6px;
 }
-.persona-dialog textarea {
+.persona-form textarea {
   resize: vertical;
   min-height: 96px;
 }
-.persona-dialog :is(input, textarea)::placeholder {
+.persona-form :is(input, textarea)::placeholder {
   color: var(--muted);
 }
-.persona-dialog :is(input, textarea):focus {
+.persona-form :is(input, textarea):focus {
   border-color: var(--accent);
 }
-.persona-dialog .form-actions {
+.persona-form .danger {
+  color: var(--danger);
+}
+.persona-form .form-actions {
   flex-wrap: wrap;
 }
-.persona-dialog .form-actions button:first-child {
+.persona-form .form-actions button:first-child:not(.save) {
   margin-right: auto;
 }
 .model-button {

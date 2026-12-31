@@ -30,48 +30,15 @@ export function PersonaButton({ bot, notify }: Props) {
 }
 
 function PersonaDialog({ bot, notify, close }: Props & { close(): void }) {
-  const t = useMessages()
   const p = personaMessages[useContext(Language)]
   const dialog = useRef<HTMLDialogElement>(null)
-  const role = useRef<HTMLInputElement>(null)
-  const cache = useQueryClient()
-  const path = `/api/settings?bot=${encodeURIComponent(bot)}`
-  const { data, error, refetch, isSuccess } = useQuery({
-    queryKey: ['persona', bot],
-    queryFn: ({ signal }) => apiFetch(path, botPersonaSchema, { signal }),
-    gcTime: 0,
-    retry: false,
-    refetchOnWindowFocus: false,
+  const editor = usePersona(bot, (message) => {
+    notify(message)
+    dialog.current?.close()
   })
-  const [draft, setDraft] = useState<BotPersona>()
-  const [failure, setFailure] = useState<Notice>('')
-  const [saving, setSaving] = useState(false)
-  const fields = draft ?? data
-  const hasText = fields && Object.values(fields).some((text) => text.trim())
-
   useEffect(() => {
     dialog.current?.showModal()
   }, [])
-  useEffect(() => {
-    if (isSuccess) role.current?.focus()
-  }, [isSuccess])
-
-  async function save() {
-    if (!fields || saving) return
-    setSaving(true)
-    setFailure('')
-    try {
-      const saved = await apiFetch(path, botPersonaSchema, { method: 'PUT', body: JSON.stringify(fields) })
-      void cache.invalidateQueries({ queryKey: ['sessions'] })
-      notify(Object.values(saved).some(Boolean) ? p.saved : p.cleared)
-      dialog.current?.close()
-    } catch (cause) {
-      setFailure(errorMessage(cause))
-    } finally {
-      setSaving(false)
-    }
-  }
-
   return (
     <dialog
       className="model-dialog persona-dialog"
@@ -79,7 +46,7 @@ function PersonaDialog({ bot, notify, close }: Props & { close(): void }) {
       ref={dialog}
       onClose={close}
       onCancel={(event) => {
-        if (saving) event.preventDefault()
+        if (editor.saving) event.preventDefault()
       }}
     >
       <header className="setup-header">
@@ -89,87 +56,141 @@ function PersonaDialog({ bot, notify, close }: Props & { close(): void }) {
           {bot}
         </span>
       </header>
+      <PersonaForm editor={editor} cancel={() => dialog.current?.close()} />
+    </dialog>
+  )
+}
+
+export function usePersona(bot: string, notify: Props['notify']) {
+  const p = personaMessages[useContext(Language)]
+  const cache = useQueryClient()
+  const path = `/api/settings?bot=${encodeURIComponent(bot)}`
+  const queryKey = ['persona', bot]
+  const { data, error, refetch } = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => apiFetch(path, botPersonaSchema, { signal }),
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+  const [draft, setDraft] = useState<BotPersona>()
+  const [failure, setFailure] = useState<Notice>('')
+  const [saving, setSaving] = useState(false)
+  const fields = draft ?? data
+  const dirty =
+    !!draft && (draft.role !== data?.role || draft.style !== data?.style || draft.instructions !== data?.instructions)
+
+  function edit(value?: BotPersona) {
+    setDraft(value)
+    setFailure('')
+  }
+
+  async function save() {
+    if (!dirty || saving || error) return
+    setSaving(true)
+    try {
+      const saved = await apiFetch(path, botPersonaSchema, { method: 'PUT', body: JSON.stringify(draft) })
+      cache.setQueryData(queryKey, saved)
+      edit()
+      void cache.invalidateQueries({ queryKey: ['sessions'] })
+      notify(Object.values(saved).some(Boolean) ? p.saved : p.cleared)
+    } catch (cause) {
+      setFailure(errorMessage(cause))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return { fields, dirty, edit, saving, save, failure, error, refetch }
+}
+
+export function PersonaForm({ editor, cancel }: { editor: ReturnType<typeof usePersona>; cancel?(): void }) {
+  const t = useMessages()
+  const p = personaMessages[useContext(Language)]
+  const { fields, dirty, edit, saving, save, failure, error, refetch } = editor
+  const role = useRef<HTMLInputElement>(null)
+  const focusRole = !!cancel && !!fields
+  const hasText = fields && Object.values(fields).some((text) => text.trim())
+  useEffect(() => {
+    if (focusRole) role.current?.focus()
+  }, [focusRole])
+
+  return (
+    <form
+      className="persona-form"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void save()
+      }}
+    >
       <p>{p.scope}</p>
       {error && (
         <p role="alert" className="danger">
           {noticeText(t, errorMessage(error))}
         </p>
       )}
-      {!data && !error && <p role="status">{t.loading}</p>}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault()
-          void save()
-        }}
-      >
-        {fields && (
-          <>
-            <label>
-              {p.role}
-              <input
-                ref={role}
-                value={fields.role}
-                placeholder={p.example.role}
-                maxLength={botPersonaSchema.shape.role.maxLength ?? undefined}
-                disabled={saving}
-                onChange={(event) => setDraft({ ...fields, role: event.target.value })}
-              />
-            </label>
-            <label>
-              {p.style}
-              <input
-                value={fields.style}
-                placeholder={p.example.style}
-                maxLength={botPersonaSchema.shape.style.maxLength ?? undefined}
-                disabled={saving}
-                onChange={(event) => setDraft({ ...fields, style: event.target.value })}
-              />
-            </label>
-            <label>
-              {p.instructions}
-              <textarea
-                rows={5}
-                value={fields.instructions}
-                placeholder={p.example.instructions}
-                maxLength={botPersonaSchema.shape.instructions.maxLength ?? undefined}
-                disabled={saving}
-                onChange={(event) => setDraft({ ...fields, instructions: event.target.value })}
-              />
-            </label>
-          </>
-        )}
-        {failure && (
-          <p role="alert" className="danger">
-            {noticeText(t, failure)}
-          </p>
-        )}
-        <div className="form-actions">
-          {fields && (
-            <button
-              type="button"
+      {!fields && !error && <p role="status">{t.loading}</p>}
+      {fields && (
+        <>
+          <label>
+            {p.role}
+            <input
+              ref={role}
+              value={fields.role}
+              placeholder={p.example.role}
+              maxLength={botPersonaSchema.shape.role.maxLength ?? undefined}
               disabled={saving}
-              onClick={() => {
-                setDraft(hasText ? emptyPersona : p.example)
-                setFailure('')
-              }}
-            >
-              {hasText ? p.clear : p.fill}
-            </button>
-          )}
-          <button type="button" disabled={saving} onClick={() => dialog.current?.close()}>
-            {t.cancel}
+              onChange={(event) => edit({ ...fields, role: event.target.value })}
+            />
+          </label>
+          <label>
+            {p.style}
+            <input
+              value={fields.style}
+              placeholder={p.example.style}
+              maxLength={botPersonaSchema.shape.style.maxLength ?? undefined}
+              disabled={saving}
+              onChange={(event) => edit({ ...fields, style: event.target.value })}
+            />
+          </label>
+          <label>
+            {p.instructions}
+            <textarea
+              rows={cancel ? 5 : 7}
+              value={fields.instructions}
+              placeholder={p.example.instructions}
+              maxLength={botPersonaSchema.shape.instructions.maxLength ?? undefined}
+              disabled={saving}
+              onChange={(event) => edit({ ...fields, instructions: event.target.value })}
+            />
+          </label>
+        </>
+      )}
+      {failure && (
+        <p role="alert" className="danger">
+          {noticeText(t, failure)}
+        </p>
+      )}
+      <div className="form-actions">
+        {fields && (
+          <button type="button" disabled={saving} onClick={() => edit(hasText ? emptyPersona : p.example)}>
+            {hasText ? p.clear : p.fill}
           </button>
-          {error ? (
-            <button className="save" type="button" onClick={() => void refetch()}>
-              {t.retry}
-            </button>
-          ) : (
-            <button className="save" type="submit" disabled={!draft || saving}>
-              {saving ? t.saving : p.save}
-            </button>
-          )}
-        </div>
-      </form>
-    </dialog>
+        )}
+        {(cancel || dirty) && (
+          <button type="button" disabled={saving} onClick={cancel ?? (() => edit())}>
+            {cancel ? t.cancel : p.discard}
+          </button>
+        )}
+        {error ? (
+          <button className="save" type="button" onClick={() => void refetch()}>
+            {t.retry}
+          </button>
+        ) : (
+          <button className="save" type="submit" disabled={!dirty || saving}>
+            {saving ? t.saving : p.save}
+          </button>
+        )}
+      </div>
+    </form>
   )
 }

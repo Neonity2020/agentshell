@@ -1,6 +1,12 @@
 import type { Locale } from '../shared/protocol'
 
 const en = {
+  general: 'General',
+  page: 'Bot persona',
+  bot: 'Bot',
+  discard: 'Discard changes',
+  confirmDiscard: (bot: string) => `Discard unsaved persona changes for “${bot}”?`,
+  unsaved: 'Unsaved changes',
   title: 'Bot persona',
   scope: 'Applies to all chats with this bot starting next turn. These preferences go to the model, so omit secrets.',
   role: 'Role',
@@ -20,6 +26,12 @@ const en = {
 }
 
 const zhCN: typeof en = {
+  general: '常规',
+  page: 'Bot 人格设定',
+  bot: 'Bot',
+  discard: '放弃修改',
+  confirmDiscard: (bot) => `要放弃对「${bot}」人格设定的未保存修改吗？`,
+  unsaved: '有未保存的修改',
   title: '人格设定',
   scope: '从下一轮起对该 Bot 的所有对话生效。设定会发送给模型，请勿填写密钥等敏感信息。',
   role: '角色定位',

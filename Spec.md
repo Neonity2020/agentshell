@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.16 · 状态：支持按 Bot 设定人格
+> 版本：v1.17 · 状态：设置中可按 Bot 编辑人格
+>
+> **v1.17**：「设置」新增独立的「Bot 人格设定」页，支持选择 Bot，与欢迎页和对话框共用编辑表单及保存流程。
+> 只新增前端页面，沿用 §9.6 的存储和接口。
 >
 > **v1.16**：欢迎页和 Bot 对话可编辑角色定位、表达风格和行为偏好。同名 Bot 的所有对话从下一轮起共用设置。
 > 显式项目和未设定人格的 Bot 沿用原提示。工具、事件和 HTTP 路径不变。
@@ -258,10 +261,11 @@ agentshell/
 │   │   └── routes/                # API 路由注册：index.ts + ping / sessions / files / settings（§9）
 │   ├── cli.ts                     # headless + REPL
 │   ├── main.tsx  router.tsx  routeTree.gen.ts   # 入口；路由树由 router-plugin 生成，不入 lint
-│   ├── routes/                    # 页面：__root.tsx, index.tsx, s.$sessionId.tsx, settings.tsx
+│   ├── routes/                    # 页面：__root.tsx, index.tsx, s.$sessionId.tsx, settings.tsx, settings.persona.tsx
 │   ├── components/
 │   │   ├── chat/                  # Transcript, UserMessage, AssistantMessage, Reasoning, ToolGroup, ToolCard, Composer, ...
 │   │   └── layout/                # Sidebar, ProjectOptions, BotPersona, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField, ProviderSetup
+│   │       └── persona.css        # 设置导航、人格页面与共用编辑表单
 │   └── lib/
 │       ├── api.ts                 # fetch 封装（带 token、错误归一）
 │       ├── messages.ts            # 桌面原生界面和 SPA 共用的中英文文案
@@ -1022,9 +1026,10 @@ interface Checkpoint { turn: number; commit: string; at: number }
 |---|---|
 | `/` | 欢迎页：默认选中 Bots 工作空间。选择器可切到显式项目或切回 Bots。发送时按选择创建会话并跳转 `/s/<id>` |
 | `/s/$sessionId` | 主界面：左侧会话侧栏，中间对话，右侧可折叠面板（Changes / Files，M4 起） |
-| `/settings` | 界面偏好（主题、桌面语言，即时生效）、模型（provider / model / key env 提示）、审批模式、上下文阈值 |
+| `/settings` | 常规设置：界面偏好（主题、桌面语言，即时生效）、模型（provider / model / key env 提示）、审批模式、上下文阈值 |
+| `/settings/persona` | Bot 人格设定：选择 Bot，直接编辑角色定位、表达风格和行为偏好，独立保存 |
 
-TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`src/routes/__root.tsx`、`index.tsx`、`s.$sessionId.tsx`、`settings.tsx`；路由树由 `@tanstack/router-plugin` 生成到 `src/routeTree.gen.ts`。API 不在这里——见 `src/server/routes/`。
+TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`src/routes/__root.tsx`、`index.tsx`、`s.$sessionId.tsx`、`settings.tsx`、`settings.persona.tsx`；路由树由 `@tanstack/router-plugin` 生成到 `src/routeTree.gen.ts`。API 不在这里——见 `src/server/routes/`。
 
 桌面模式通过 `bun run desktop` 启动，Electron 仅作开发依赖。主进程强制单实例锁（二次启动恢复并聚焦现有窗口），
 启动 `bun src/server/main.ts --background`，校验 READY 后加载页面。
@@ -1072,6 +1077,12 @@ Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位�
 欢迎页选中 Bot 后及已有 Bot 对话的输入框旁显示「人格设定」。对话框标明当前 Bot 和生效范围，
 加载失败可重试，成功后焦点落在角色定位，支持编辑、填入示例、清空后保存和取消。切换语言及保存失败保留编辑内容。
 对话框内的操作（包括拖入文件）不改变聊天草稿和附件。输入框旁的长 Bot 名称优先截短，保留审批模式提示。
+
+「设置」顶部提供「常规」与「Bot 人格设定」导航。人格页默认选中当前 Bot，候选项与欢迎页一致，
+包括 Default、已有 Bot 目录和当前尚未发送消息的 Bot。仅切换编辑对象不改变聊天工作空间，不创建目录或会话。
+页面与弹窗共用 §9.6 的读写、示例、清空、失败重试逻辑。放弃修改恢复已保存值，切换 Bot 或离开前提示未保存的修改。
+保存只更新所选 Bot，保留常规设置表单中的未提交内容。人格文本不进入 URL 或浏览器持久存储。
+
 项目只提交 `cwd`，Bot 只提交 `bot`。空白路径在选择时提示，无效目录在发送时保留草稿并报错，禁止回退到 Bot。
 桌面端保存和恢复最近项目时，按实际路径排除 Bots 根目录、子目录及指向它们的链接。无效选择保留原有最近项目。
 侧栏分为「Bot 合集」和「项目」（§11.6）。会话输入框显示 Bot 名或项目名，悬停可查看真实路径。
@@ -1207,6 +1218,7 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 | `ConnectionBanner` | `reconnecting` 时顶部一条「Connection interrupted — reconnecting…」；恢复后消失 |
 | `ChangesPanel`（M4 起） | 文件列表（A/M/D + +/- 行数）、逐文件 diff（split / wrap 可选）、Undo 按钮 |
 | `SettingsPage` | 界面偏好（主题与桌面语言，即时生效）；§9.6 字段表单；保存 `PUT /api/settings`；内置 DeepSeek API Key 配置状态与引导向导（`POST /api/settings/credentials`） |
+| `PersonaSettings` | 在设置内按 Bot 选择并编辑人格，复用 `PersonaForm` 和 `GET/PUT /api/settings?bot=名称` |
 | `DeepSeekSetup` | 欢迎页 `/` 在默认模型为 `deepseek` 且未配置凭据时显示非阻塞引导卡片；3 步原生对话框向导（获取 Key → 隐藏输入并原子写入 `auth.json`（0600）→ 就绪） |
 | `ProviderSetup` | 设置页可添加、编辑第三方 API，指定唯一服务商名、协议、地址、模型 ID、隐藏输入的密钥或环境变量名，可设为新会话默认模型。显示凭据来源，支持替换、移除已保存的密钥。密钥只通过接口 19 提交，配置使用接口 17。保存时不请求上游。 |
 | `Toasts` | 错误 / 成功提示（`role="status"`），3 秒自动消失，可手动关 |
@@ -1306,6 +1318,7 @@ const fake = scriptedProvider([
 | Bots 工作空间 | 同名共享文件、异名隔离、默认名称大小写冲突、工作目录列表、写入和快照撤销、重新打开和删除保留文件、显式项目和旧会话兼容、CLI 选择 Bot、桌面最近项目排除 Bot 目录和浏览器选择器 |
 | Bot 合集 | 按 Bot 计数与排序、超过 50 条、排除归档、同名项目分离、独立折叠、搜索定位当前会话、追问和切换会话时的运行指示、首条消息失败仍可见、删除后更新、桌面中英文切换 |
 | Bot 人格 | 读取与保存校验、私有文件保护、跨会话与重启、撤销与删除保留人格、不同 Bot 和项目隔离、快照与重试期间固定、排队与下一轮生效、自动摘要隔离、CLI、提示快照、编辑与取消、清空和保存失败重试 |
+| 人格设置页 | 导航与刷新、Bot 选择和隔离、草稿保护、独立保存和恢复、聊天弹窗互通、桌面中英文切换 |
 | 新建对话 | 空侧栏双入口、取消保留草稿、空白路径提示、项目和最近目录同时可选、从已有项目新建、输入焦点、目录错误不回退、切回未发送过消息的 Bot、桌面端浏览目录与中英文入口 |
 | `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；`maxSteps`：最后一步的 tool_call 不执行、补 `step_limit` 结果。**队列去向**：turn 以 `done`/`max_steps` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
 | `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |

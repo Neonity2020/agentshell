@@ -25,10 +25,11 @@ The picker remembers your choice while you navigate the app, even before your fi
 Sending the first message or saving a nonempty persona creates `$AGENTSHELL_HOME/bots/<name>/`.
 Select **New bot chat** in the sidebar to start another conversation with the same bot.
 
-Select **Bot persona** beside the workspace picker or in a bot chat to set a role, communication style and
-working preferences. **Use example** fills the empty form with an editable tutor persona. Choose **Save persona**
-to apply the changes to every chat with that bot from its next turn, including CLI sessions. A reply already
-in progress keeps its original preferences. **Clear fields** followed by **Save persona** restores the default.
+Open **Settings → Bot persona** and choose a bot to edit its role, communication style and working preferences.
+Changing the selection here leaves the workspace for your next chat unchanged. You can also open **Bot persona**
+beside the workspace picker or in a bot chat. **Use example** fills the empty form with an editable tutor persona.
+Choose **Save persona** to apply the changes to every chat with that bot from its next turn, including CLI sessions.
+A reply in progress keeps its original preferences. **Clear fields** followed by **Save persona** restores the default.
 
 Personas live in the private file `$AGENTSHELL_HOME/bot-personas.json`, outside the shared workspace.
 The selected model receives the preferences in its system prompt. Keep credentials and sensitive details out of them.

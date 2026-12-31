@@ -139,6 +139,22 @@ try {
   await page.locator('html[data-theme="dark"]').waitFor()
   await page.getByRole('button', { name: 'Save settings' }).click()
   await page.getByText('Use provider/model for each model ID.').waitFor()
+  await page.getByRole('link', { name: 'Bot persona' }).click()
+  await page.getByRole('combobox', { name: 'Bot', exact: true }).selectOption('Notes')
+  await page.getByLabel('Role', { exact: true }).fill('笔记助手')
+  const switchToChinese = () =>
+    desktop.evaluate(({ Menu }) => {
+      const view = Menu.getApplicationMenu()?.items.find((item) => item.label === 'View')?.submenu
+      const languages = view?.items.find((item) => item.label === 'Language')?.submenu
+      languages?.items.find((item) => item.label === '简体中文')?.click()
+    })
+  await switchToChinese()
+  const personas = page.getByRole('region', { name: 'Bot 人格设定' })
+  assert.equal(await personas.getByLabel('角色定位').inputValue(), '笔记助手')
+  await personas.getByRole('button', { name: '保存设定' }).click()
+  await page.getByText('人格设定已保存，从下一轮生效。').waitFor()
+  await page.getByRole('link', { name: '常规' }).click()
+  await page.getByLabel('语言', { exact: true }).selectOption('en')
   await page.getByLabel('Language', { exact: true }).selectOption('zh-CN')
   await page.getByText('每个模型 ID 都须使用 provider/model 格式。').waitFor()
   assert.equal(await page.getByLabel('默认模型').inputValue(), 'unsaved')
@@ -262,11 +278,7 @@ try {
   page.on('request', (request) => {
     if (new URL(request.url()).pathname.endsWith('/events')) newStreams++
   })
-  await desktop.evaluate(({ Menu }) => {
-    const view = Menu.getApplicationMenu()?.items.find((item) => item.label === 'View')?.submenu
-    const languages = view?.items.find((item) => item.label === 'Language')?.submenu
-    languages?.items.find((item) => item.label === '简体中文')?.click()
-  })
+  await switchToChinese()
   const translated = page.getByRole('dialog', { name: '人格设定' })
   assert.equal(await translated.getByLabel('角色定位').inputValue(), '语言导师')
   await translated.getByLabel('表达风格').fill('简洁')
