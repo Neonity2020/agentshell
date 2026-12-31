@@ -6,7 +6,7 @@ import { findGit, resolveShell, samePath } from './shell'
 
 export function workspaceEnv(cwd: string, home: string) {
   const parent = dirname(cwd)
-  if (basename(parent).toLowerCase() !== 'bots' || !samePath(parent, join(realpathSync(home), 'bots')))
+  if (basename(parent).toLowerCase() !== 'bots' || !samePath(parent, join(realpathSync.native(home), 'bots')))
     return process.env
   // A custom home may itself be inside the project that launched AgentShell.
   const env = { ...process.env }
