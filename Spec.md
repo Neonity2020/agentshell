@@ -1,6 +1,11 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.11 · 状态：新会话默认使用独立的 Bots 工作空间
+> 版本：v1.12 · 状态：支持 Windows 桌面客户端与独立打包
+>
+> **v1.12**：新增 Windows 桌面客户端支持（§11.1、§16 M7）。独立打包产物内嵌 Bun 运行时、服务端与 SPA，
+> 不要求最终用户预装 Bun 或 Node；Windows 上的 `bash` 工具优先发现 Git Bash，缺失时回退 PowerShell/cmd，
+> 并以进程树方式终止命令；私有文件校验、临时目录、Git 路径与原子写按平台语义处理。
+> HTTP 路径、SSE 事件名、工具名与 POSIX 行为保持不变。
 >
 > **v1.11**：未指定项目时，Web、桌面端和 CLI 使用所选 Bot 的工作空间。同一 Bot 的会话共享文件，聊天记录彼此独立。
 > 显式选择项目或指定 `cwd` 时继续使用项目目录。旧会话保持原目录，HTTP 路径、工具名和 SSE 事件名不变。
@@ -102,6 +107,8 @@
 | `AGENTSHELL_WEB_PORT` | `5173` | 仅 `bun run dev`：Vite 开发服务器端口 |
 | `AGENTSHELL_EXTRA_ORIGINS` | 空 | 逗号分隔；非 GET 请求额外放行的 `Origin`（dev 启动器自动填入 Vite 的 origin） |
 | `AGENTSHELL_STATIC_DIR` | `dist` | SPA 构建产物目录（相对项目根）；`-` 关闭静态服务 |
+| `AGENTSHELL_SHELL` | 自动 | 可选：强制 `bash` 工具使用的 shell（Git Bash 路径、PowerShell 或 cmd）；Windows 缺省按 Git Bash → PowerShell → cmd 发现 |
+| `AGENTSHELL_GIT` | 自动 | 可选：指定 `git` 可执行文件；`-` 禁用 Git 发现（快照随之禁用） |
 | `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — | provider 凭据（M1 起从 env 读；M4 起可存 `$AGENTSHELL_HOME/auth.json`，0600）；默认模型是 `deepseek/deepseek-flash`（1,000,000 上下文窗口），默认走 DeepSeek Anthropic 兼容端点 `https://api.deepseek.com/anthropic/v1`，以完整透传 thinking 块与工具调用 |
 | `DEEPSEEK_BASE_URL` | — | DeepSeek Anthropic 兼容服务根地址覆盖（末尾的 `/v1` 可省略，同 `ANTHROPIC_BASE_URL`）；显式配置的 `providers.deepseek.compatible: "openai"` 仍可切回 OpenAI 兼容端点 |
 | `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` | — | Anthropic 兼容服务根地址（末尾的 `/v1` 可省略）和可选 Bearer 认证，显式配置的 key 优先。配置文件中的 `providers.anthropic.baseURL` 直接作为 SDK 前缀使用 |
@@ -123,7 +130,9 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "desktop": "bun run build && electron desktop/main.js",
+    "package:win": "bun run build && bun run scripts/package-windows.ts",
     "smoke:desktop": "bun run build && bun run tests/ui/desktop.ts",
+    "smoke:desktop:win": "bun run tests/ui/desktop-package.ts", // 需先 package:win（M7）
     "eval": "bun run evals/run.ts"           // M6
   }
 }
@@ -189,12 +198,14 @@ agentshell/
 ├── Spec.md
 ├── package.json  tsconfig.json  biome.json  vite.config.ts  index.html
 ├── scripts/dev.ts                # bun run dev：API + Vite 两个子进程（§4.2）
+├── scripts/package-windows.ts    # bun run package:win：独立 Windows 客户端目录与 zip（§11.1）
 ├── .github/workflows/ci.yml      # lint → build → typecheck → test（macos-26-intel + ubuntu-latest）
 ├── src/
 │   ├── shared/
 │   │   └── protocol.ts            # 全部 wire 类型 + zod schema（§6.3、§9.2、§9.3）
 │   ├── agent/
 │   │   ├── types.ts               # Message/Part/Tool/Provider 接口
+│   │   ├── shell.ts               # 平台 shell / Git 发现与进程树终止（§8）
 │   │   ├── loop.ts                # runTurn（async generator）
 │   │   ├── prompt.ts              # buildSystemPrompt / buildContextBlock
 │   │   ├── context.ts             # token 估算、截断、压缩（compact）
@@ -641,6 +652,7 @@ Rules:
 cwd: {cwd}
 os: {platform} {release} ({arch})
 shell: {SHELL} (commands run in bash -lc)
+# Windows 上 {SHELL} 为实际使用的 Git Bash 或 PowerShell/cmd，括号内写明调用方式
 date: {YYYY-MM-DD}
 git: {branch or "not a git repository"}
 </context>
@@ -673,7 +685,7 @@ git: {branch or "not a git repository"}
 | `read` | ✅ | `{ path: string, offset?: number, limit?: number }` | 带行号输出（`%6d\t<line>`），`offset` 1-based，`limit` 默认 2000 行、最大 2000；目录 → 报错并列出前 50 个条目；文件不存在 → `isError`；二进制（前 8KB 含 NUL）→ 报错 "binary file, N bytes"；成功后记录 `(mtimeMs, size, sha256 前 16 位)` 到会话级 `readRegistry` |
 | `write` | ❌ | `{ path: string, content: string }` | 自动建父目录；**覆盖已存在的文件要求它本会话内被 read 过且磁盘未变**，否则报错 "file changed on disk; read it again"；新建文件允许；返回 `Wrote <n> bytes to <path>` |
 | `edit` | ❌ | `{ path: string, oldText: string, newText: string, replaceAll?: boolean }` | 必须本会话内 read 过且未变；`oldText` 精确匹配（含空白）；出现 0 次 → `isError` "oldText not found"（附前 200 字提示）；>1 次且未 `replaceAll` → `isError` "found N matches; add context or set replaceAll"；成功返回变更行号范围 + `-old / +new` 摘要（≤ 20 行） |
-| `bash` | ❌ | `{ command: string, description: string, timeoutSec?: number }` | `Bun.spawn(['bash','-lc',command], {cwd, detached:true})`；`description` 必填（模型写的主动语态一句话，UI 用它当标题）；超时默认 120s、最大 600s；stdout+stderr 合并流式转发为 `tool_output` 增量；超时/中断 → kill 进程组（`-pid`, SIGKILL）；输出截断按 §7.4；返回 `exit code: N` + 输出；`timeoutSec` 超出范围按范围夹取 |
+| `bash` | ❌ | `{ command: string, description: string, timeoutSec?: number }` | POSIX：`Bun.spawn(['bash','-lc',command], {cwd, detached:true})`，超时/中断 → kill 进程组（`-pid`, SIGKILL）。Windows：按 `AGENTSHELL_SHELL` → Git Bash → PowerShell → cmd 顺序选择 shell，`taskkill /T /F` 终止整棵进程树（§16 M7）。`description` 必填（模型写的主动语态一句话，UI 用它当标题）；超时默认 120s、最大 600s；stdout+stderr 合并流式转发为 `tool_output` 增量；输出截断按 §7.4；返回 `exit code: N` + 输出；`timeoutSec` 超出范围按范围夹取 |
 | `glob` | ✅ | `{ pattern: string, path?: string }` | `Bun.Glob` 在 `path`（默认 cwd）下匹配，跳过 `.git`、`node_modules`；按 mtime 降序；最多 200 条；输出每行一个相对路径 |
 | `grep` | ✅ | `{ pattern: string, path?: string, glob?: string, ignoreCase?: boolean, contextLines?: number, maxResults?: number }` | 优先 `rg --json`（不存在则 JS 递归回退，跳过 `.git`/`node_modules`）；输出 `path:line: text`；`maxResults` 默认 100、最大 500；`contextLines` 0–3；无匹配返回 `No matches.` |
 
@@ -965,6 +977,16 @@ TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`sr
 macOS 上启用一体化标题栏（`titleBarStyle: 'hiddenInset'`），顶栏与侧栏品牌区可拖拽并避开交通灯区域。
 原生应用菜单提供新建会话（`Cmd/Ctrl+N`）、打开目录（`Cmd/Ctrl+O`）、搜索会话（`Cmd/Ctrl+K`）、
 切换侧栏（`Cmd/Ctrl+B`）、切换右侧面板（`Cmd/Ctrl+Shift+E`）和设置（`Cmd/Ctrl+,`），经 `onCommand` IPC 同步到界面。
+Windows 下 `bun run package:win` 生成 `release/AgentShell-win32-x64/` 与同名 zip：Electron 运行时（`AgentShell.exe`）、
+打包后的桌面主进程（`resources/app/`）、打包后的 Bun 服务端（`resources/server/main.js`）、SPA（`resources/web/`）
+与 Bun 运行时（`resources/runtime/bun.exe`）。桌面壳启动内嵌服务时使用该 `bun.exe` 与 `AGENTSHELL_STATIC_DIR=resources/web`，
+不读取系统中的 Bun、Node 或项目 `dist/`。`Restart Local Server` / `Quit AgentShell Completely` 在 Windows 上用
+`taskkill /PID <pid> /T /F` 停止服务进程树。打包脚本仅用 devDependencies 中的 `rcedit` 与 `png-to-ico`
+写入 exe 图标和版本资源；打包产物未签名，首次运行可能触发 SmartScreen 提示。`bun run smoke:desktop:win`
+用临时 home 与 Electron 用户目录启动打包产物，验证内嵌运行时、界面、一次离线回合、托盘隐藏、服务复用和彻底退出。
+Windows 与 macOS 的完整打包方案、产物布局、签名/公证和 CI 矩阵见 `docs/packaging.md`：Windows 方案已由 `package:win`
+实现；macOS 方案需在 macOS 构建机实现并完成 Developer ID 签名与公证，复用同一套 `resources/{app,server,web,runtime}` 布局。
+
 Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位置尺寸、最近打开的项目目录（`lastFolder`）和语言偏好（`locale`），
 启动时校验窗口边界仍在可见屏幕内、目录仍存在。
 新建会话默认沿用当前 Bot，未选择时用 `Default`。在选择器中确认 Bot 即更新当前选择，
@@ -1139,7 +1161,7 @@ M4 右侧面板按需打开。点击本地文件链接或输入路径预览文�
 
 ### 12.2 文件访问沙箱（`src/server/paths.ts`）
 
-允许的根：会话 `cwd`、会话目录（`$AGENTSHELL_HOME/sessions/<id>`）、`/tmp`（realpath 后）、以及 `$AGENTSHELL_HOME/screenshots`（可无）。任何 `file` 接口：
+允许的根：会话 `cwd`、会话目录（`$AGENTSHELL_HOME/sessions/<id>`）、系统临时目录（POSIX 为 `/tmp`，Windows 为 `os.tmpdir()`，均取 realpath 后）、以及 `$AGENTSHELL_HOME/screenshots`（可无）。任何 `file` 接口：
 
 1. `path.resolve(cwd, raw)` → `fs.realpath`（不存在则报 404）；
 2. 必须位于某个允许根的 `realpath` 前缀内（注意分隔符边界，`/foo` 不能匹配 `/foobar`）；
@@ -1325,6 +1347,17 @@ const fake = scriptedProvider([
 
 分支/rewind、MCP 和 `/compact` 手动命令未纳入 v1.8。
 
+### M7 — Windows 桌面客户端（v1.12）
+- [x] 修复 Windows 运行时：私有文件读取不依赖 POSIX mode/uid（拒绝符号链接）、临时目录使用 `os.tmpdir()`、
+  Git 根与路径比较按平台规范化、锁与进程存活检测兼容 Windows。
+- [x] `bash` 工具在 Windows 上发现 Git Bash（含未加入 PATH 的标准安装目录），否则回退 PowerShell 或 cmd；
+  超时、中断与清理用 `taskkill /T /F` 终止整棵进程树；上下文块如实报告所用 shell。
+- [x] 桌面壳在 Windows 上使用内嵌 Bun 与打包服务，后台进程不弹出控制台窗口，设置 AppUserModelID，
+  重启/彻底退出时终止服务进程树；关闭窗口隐藏到系统托盘，服务继续运行。
+- [x] `bun run package:win` 产出可独立运行的 `release/AgentShell-win32-x64/AgentShell.exe` 与 zip，
+  不依赖开发目录或系统 Bun；桌面冒烟测试在 Windows 上通过。
+- [x] Windows 下 `bun run lint`、`bun run typecheck`、`bun test` 全绿，CI 增加 `windows-latest`。
+
 本地通过 lint、生产构建、类型检查、171 项测试和 Playwright Chromium、Electron 冒烟测试。
 桌面端验证了目录选择、发送期间切换会话、版本变化后等待空闲、连续两次探测失败后换端口恢复会话与草稿。
 重连没有重复发送消息，关闭窗口后后台服务仍可用。
@@ -1365,6 +1398,7 @@ const fake = scriptedProvider([
 
 1. 工具集是否收敛为单一 `bash` + 可编辑 `transcript.json` 的 Freehand 模式？（引擎已是工具注册表，加一个模式即可）
 2. `compaction` 用便宜模型还是当前模型（按 provider 能力）。
+   （Windows 客户端内置 Bun；Git Bash 与 git 仍为可选外部依赖，未安装时分别回退 PowerShell 与禁用快照。）
 3. `rewind` / 分支（消息树）是否值得引入（当前 journal 是线性的，改树需要 transcript 快照分叉）。
 4. 桌面壳用 Electron 还是 Tauri。
 5. 多会话并发时的内存上限（ring 容量 × 会话数）与 LRU 淘汰非活跃 Controller。

@@ -11,7 +11,7 @@ Dependencies flow strictly downward:
 - **Agent (`src/agent/`)**: Pure TypeScript loop (`loop.ts`), context/compaction (`context.ts`), pricing (`pricing.ts`), git checkpoints (`snapshot.ts`), AI SDK provider adapters (`provider/`), and the six tools (`read`, `write`, `edit`, `bash`, `glob`, `grep` in `tools/`). No React, TanStack, server, or UI imports.
 - **Server (`src/server/`)**: Single `Bun.serve` process (`main.ts`, `app.ts`, `router.ts`) serving both `/api/*` and built `dist/` static assets, plus `daemon.ts` background lifecycle, `SessionController`, `SessionStore` (`journal.jsonl` + `transcript.json`), SSE replay buffer, auth/tickets, and file sandbox.
 - **Web UI (`src/routes/`, `src/components/`, `src/lib/`)**: Client-side React 19 + TanStack Router SPA with pure event reducer (`reducer.ts`), fetch-based SSE client (`stream.ts`), paced streaming renderer (`pacer.ts`), diff/changes panel, file preview, and settings.
-- **Desktop (`desktop/`)**: Thin Electron wrapper managing the background server, window/tray lifecycle, native menus, in-memory draft preservation across restarts, and instant `en` / `zh-CN` UI switching.
+- **Desktop (`desktop/`, `scripts/package-windows.ts`)**: Thin Electron wrapper managing the background server, window/tray lifecycle, native menus, in-memory draft preservation across restarts, and instant `en` / `zh-CN` UI switching. `bun run package:win` builds a self-contained Windows client with its own Bun runtime, bundled server and SPA.
 - **CLI (`src/cli.ts`)**: Headless and minimal REPL entrypoints using the same `SessionStore` and `SessionController` without HTTP.
 - **Shared protocol (`src/shared/protocol.ts`)**: Single source of truth for wire types and zod schemas.
 
@@ -34,7 +34,7 @@ Workspace selection sets the working directory. Bash still runs with your OS use
 
 ## Requirements
 
-- **OS**: macOS or Linux (v1's `bash` tool runs `bash -lc` and kills detached process groups; Windows is not supported).
+- **OS**: Windows 10/11, macOS or Linux. On POSIX the `bash` tool runs `bash -lc` and kills detached process groups. On Windows it prefers Git Bash (including standard Git for Windows installs that are not on `PATH`), then falls back to PowerShell, then `cmd`, and terminates the whole process group/tree on timeout or interrupt. Set `AGENTSHELL_SHELL` to force a specific shell.
 - **Bun**: `>= 1.5`.
 - **git**: Optional at runtime, required for workspace checkpoints, diffs, and undo.
 - **ripgrep (`rg`)**: Optional; `grep` uses `rg --json` when available and falls back to a JS recursive search.
@@ -75,7 +75,33 @@ The background server exits automatically after 30 minutes with no active HTTP r
 bun run desktop
 ```
 
-Builds the SPA and launches Electron backed by `bun src/server/main.ts --background`. Closing the window hides it to the Dock/tray so running tasks continue; normal quit leaves the daemon alive, while the menu/tray also offers **Restart Local Server** and **Quit AgentShell Completely**. The desktop UI supports instant switching between **English** and **简体中文** from Settings → Interface or **View → Language** (the browser UI stays English).
+Builds the SPA and launches Electron backed by `bun src/server/main.ts --background`. Closing the window hides it to the Dock/tray so running tasks continue; normal quit leaves the daemon alive, while the menu/tray also offers **Restart Local Server** and **Quit AgentShell Completely**. The desktop UI supports instant switching between **English** and **简体中文** from Settings → Interface or **View → Language** (the browser UI stays English). `bun run desktop` is the development path and needs Bun plus the Electron dev dependency.
+
+### Windows desktop client (standalone)
+
+> Full packaging schemes for both platforms — file layouts, signing/notarization, and CI matrices — are documented in [docs/packaging.md](./docs/packaging.md). Windows is implemented; macOS is a macOS-host plan.
+
+On Windows, build the self-contained portable client (requires Bun and the repo on the build machine only):
+
+```powershell
+bun install
+bun run package:win
+```
+
+Outputs:
+
+- `release/AgentShell-win32-x64/AgentShell.exe` — double-click to run; the folder is portable.
+- `release/AgentShell-0.1.0-win32-x64.zip` — the same folder zipped for copying to another Windows PC.
+
+The package embeds Electron, the Bun runtime (`resources/runtime/bun.exe`), the bundled server (`resources/server/main.js`) and the built SPA (`resources/web/`). End users do not need Bun, Node, or this repository. The app starts its own loopback server, hides to the system tray on close, keeps background tasks running, and offers **Restart Local Server** and **Quit AgentShell Completely** in the menu/tray. State lives under `%USERPROFILE%\.agentshell`.
+
+Git for Windows is optional but recommended: Git Bash gives the agent POSIX shell syntax and `git` enables checkpoints, diffs, and undo. Without Git Bash, commands fall back to PowerShell. The build is not code-signed, so Windows SmartScreen may warn on first launch.
+
+Verify the packaged client with the offline smoke test:
+
+```bash
+bun run smoke:desktop:win
+```
 
 ### CLI
 
@@ -116,6 +142,8 @@ Non-interactive approval defaults to denial unless `AGENTSHELL_APPROVAL=auto` or
 | `AGENTSHELL_WEB_PORT` | `5173` | Vite port used by `bun run dev` |
 | `AGENTSHELL_EXTRA_ORIGINS` | empty | Comma-separated extra origins permitted on non-GET requests |
 | `AGENTSHELL_STATIC_DIR` | `dist` | SPA directory (`-` disables static serving) |
+| `AGENTSHELL_SHELL` | auto | Optional shell override for the `bash` tool (Git Bash path, PowerShell, or cmd); auto-detected on Windows |
+| `AGENTSHELL_GIT` | auto | Optional `git` executable override; `-` disables Git discovery and snapshots |
 | `DEEPSEEK_API_KEY` | — | Credential for built-in `deepseek` provider |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com/anthropic/v1` | Optional override for DeepSeek Anthropic-compatible root (trailing `/v1` optional) |
 | `ANTHROPIC_API_KEY` | — | Credential for built-in `anthropic` provider |
@@ -160,12 +188,12 @@ API keys can be provided via environment variables (which take precedence) or st
 
 ## Security & Limitations
 
-> **No bash sandbox in v1**: Commands run by the `bash` tool execute via `bash -lc` with your current OS user's permissions. Keep `approvalMode` set to `ask` (default) unless you trust the task and workspace.
+> **No bash sandbox in v1**: Commands run by the `bash` tool execute with your current OS user's permissions — via `bash -lc` on POSIX and Git Bash, or via PowerShell/cmd when Git Bash is unavailable on Windows. Keep `approvalMode` set to `ask` (default) unless you trust the task and workspace.
 
 - **Loopback only**: Server refuses non-loopback `AGENTSHELL_HOST` values.
 - **Auth & origin checks**: Every `/api/*` route except `GET /api/ping` requires `Authorization: Bearer <token>` (compared with `timingSafeEqual`). `Host` must be loopback with the active port; non-GET requests carrying an `Origin` header must match the server (or `AGENTSHELL_EXTRA_ORIGINS`). No CORS headers are emitted.
-- **Scoped file previews & tickets**: File tools and `GET /api/sessions/:id/file` enforce `realpath`-based root boundaries (session `cwd`, session directory, `/tmp` for previews) and size limits (2MB text / 4MB image). HTML and SVG are served as `text/plain; charset=utf-8` with `X-Content-Type-Options: nosniff`. Scoped HMAC tickets expire after 300 seconds.
-- **Private storage & redaction**: `auth.json`, `server.json`, and state files use mode `0600` (directories `0700`). Configured secrets, tokens, tickets, and nested auth keys are redacted from journals, metadata, and CLI output.
+- **Scoped file previews & tickets**: File tools and `GET /api/sessions/:id/file` enforce `realpath`-based root boundaries (session `cwd`, session directory, `/tmp` on POSIX or the user's temp directory on Windows for previews) and size limits (2MB text / 4MB image). HTML and SVG are served as `text/plain; charset=utf-8` with `X-Content-Type-Options: nosniff`. Scoped HMAC tickets expire after 300 seconds.
+- **Private storage & redaction**: On POSIX, `auth.json`, `server.json`, and state files use mode `0600` (directories `0700`). Windows has no POSIX owner/mode bits, so private JSON files are validated as regular non-symlink files there. Configured secrets, tokens, tickets, and nested auth keys are redacted from journals, metadata, and CLI output.
 - **Git checkpoint isolation**: Checkpoints and undo operate exclusively on a private bare git directory under `$AGENTSHELL_HOME/snapshots/` and a per-session index, never mutating your repository's `.git` HEAD or index.
 
 ## Development & Verification
@@ -176,8 +204,9 @@ bun run build          # Vite production build + routeTree.gen.ts
 bun run typecheck      # tsc --noEmit (strict)
 bun test               # Unit and loopback HTTP integration tests (offline)
 bun run eval           # 10 offline scripted-provider engine evals
-bun run smoke          # Playwright Chromium E2E smoke test (offline)
-bun run smoke:desktop  # Electron desktop shell smoke test (offline)
+bun run smoke             # Playwright Chromium E2E smoke test (offline)
+bun run smoke:desktop     # Electron desktop shell smoke test (offline; ~4 min on Windows)
+bun run smoke:desktop:win # Packaged Windows client smoke test (run after `bun run package:win`)
 ```
 
 All tests use temporary `AGENTSHELL_HOME` directories and offline scripted providers; they never access the network, real models, or `~/.agentshell`.

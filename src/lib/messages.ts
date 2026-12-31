@@ -48,6 +48,7 @@ export const en = {
     window: 'Window',
     minimize: 'Minimize',
     zoom: 'Zoom',
+    maximize: 'Maximize',
     show: 'Show AgentShell',
     startupError: 'Could not open the local server. Check Bun, the build and your server settings.',
     notification: {
@@ -343,6 +344,7 @@ const zhCN: Messages = {
     window: '窗口',
     minimize: '最小化',
     zoom: '缩放',
+    maximize: '最大化',
     show: '显示 AgentShell',
     startupError: '无法启动本地服务。请检查 Bun、构建产物和服务设置。',
     notification: {

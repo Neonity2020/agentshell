@@ -64,7 +64,17 @@ export function fixture(steps: Parameters<typeof scriptedProvider>[0] = []) {
     [Symbol.dispose]() {
       if (oldHome === undefined) delete process.env.AGENTSHELL_HOME
       else process.env.AGENTSHELL_HOME = oldHome
-      rmSync(root, { recursive: true, force: true })
+      // Windows releases a killed process's working-directory handle shortly after exit; retry the removal ourselves
+      // because Bun's rmSync does not always honor maxRetries.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          rmSync(root, { recursive: true, force: true })
+          break
+        } catch (error) {
+          if (attempt >= 40) throw error
+          Bun.sleepSync(25)
+        }
+      }
     },
   }
 }

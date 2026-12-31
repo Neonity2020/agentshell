@@ -342,7 +342,10 @@ test('tickets only authorize the exact session file until expiry, and previews s
   writeFileSync(join(f.cwd, 'logo.svg'), '<svg/>')
   writeFileSync(join(f.cwd, 'big.txt'), Buffer.alloc(2 * 1024 * 1024 + 1))
   writeFileSync(join(f.cwd, 'big.png'), Buffer.alloc(4 * 1024 * 1024 + 1))
-  symlinkSync('/etc/hosts', join(f.cwd, 'outside'))
+  // Use a real system file outside the temp root so the escape target exists on Windows too.
+  const outsideFile =
+    process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'win.ini') : '/etc/hosts'
+  symlinkSync(outsideFile, join(f.cwd, 'outside'))
   await using api = serve(f)
   const path = await api.create()
   const id = path.split('/').at(-1)
@@ -372,7 +375,7 @@ test('tickets only authorize the exact session file until expiry, and previews s
   expect((await api.request(`${path}/file?path=missing`)).status).toBe(404)
   for (const name of ['big.png', 'big.txt']) expect((await api.request(`${path}/file?path=${name}`)).status).toBe(413)
   writeFileSync(join(f.home, 'server.json'), '{}')
-  for (const file of ['/etc/hosts', 'outside', join(f.home, 'server.json')]) {
+  for (const file of [outsideFile, 'outside', join(f.home, 'server.json')]) {
     expect((await api.request(`${path}/file?path=${encodeURIComponent(file)}`)).status).toBe(403)
   }
   expect(
@@ -549,7 +552,7 @@ test('settings merge defaults, preserve private configuration and reject unsafe 
   })
   expect((await data(await api.put({ compactionModel: null }))).compactionModel).toBeUndefined()
   const saved = readFileSync(file, 'utf8')
-  expect(statSync(file).mode & 0o777).toBe(0o600)
+  if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
   expect(saved.includes(credential)).toBe(false)
   expect(JSON.parse(saved)).toEqual({
     approvalMode: 'ask',
@@ -614,7 +617,7 @@ test('credentials endpoint writes auth.json privately without echoing keys and k
     expect(savedText).not.toContain(secret)
     const saved = JSON.parse(savedText)
     expect(saved.credentials.deepseek).toBe('file')
-    expect(statSync(authPath).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') expect(statSync(authPath).mode & 0o777).toBe(0o600)
     expect(JSON.parse(readFileSync(authPath, 'utf8'))).toEqual({ deepseek: secret })
 
     const clearedRes = await api.post('/settings/credentials', { provider: 'deepseek', apiKey: null })

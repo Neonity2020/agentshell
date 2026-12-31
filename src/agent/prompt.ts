@@ -1,11 +1,13 @@
 import { realpathSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
 import { arch, platform, release } from 'node:os'
-import { basename, delimiter, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join, resolve } from 'node:path'
+import { findGit, resolveShell, samePath } from './shell'
 
 export function workspaceEnv(cwd: string, home: string) {
   const parent = dirname(cwd)
-  if (basename(parent) !== 'bots' || parent !== join(realpathSync(home), 'bots')) return process.env
+  if (basename(parent).toLowerCase() !== 'bots' || !samePath(parent, join(realpathSync(home), 'bots')))
+    return process.env
   // A custom home may itself be inside the project that launched AgentShell.
   const env = { ...process.env }
   delete env.GIT_DIR
@@ -35,23 +37,32 @@ async function instructions(path: string) {
 }
 
 export async function buildContextBlock(cwd: string, home: string, now = Date.now()): Promise<string> {
-  const git = Bun.which('git')
+  const git = findGit()
   const env = workspaceEnv(cwd, home)
   async function gitOutput(...args: string[]) {
     if (!git) return ''
-    const proc = Bun.spawn([git, ...args], { cwd, env, stdout: 'pipe', stderr: 'ignore' })
+    const proc = Bun.spawn([git, ...args], {
+      cwd,
+      env,
+      stdout: 'pipe',
+      stderr: 'ignore',
+      stdin: 'ignore',
+      windowsHide: true,
+    })
     const text = await new Response(proc.stdout).text()
     return (await proc.exited) === 0 ? text.trim() : ''
   }
-  const root = await gitOutput('rev-parse', '--show-toplevel')
+  const reportedRoot = await gitOutput('rev-parse', '--show-toplevel')
+  // Git for Windows reports C:/... while realpath returns backslashes and canonical case.
+  const root = reportedRoot ? await realpath(reportedRoot).catch(() => resolve(reportedRoot)) : ''
   const branch = root ? await gitOutput('symbolic-ref', '--short', 'HEAD') : ''
   const dirs = [await realpath(cwd)]
   if (root) {
-    for (let d = dirs[0]; d && d !== root && dirname(d) !== d; ) {
+    for (let d = dirs[0]; d && !samePath(d, root) && dirname(d) !== d; ) {
       d = dirname(d)
       dirs.unshift(d)
     }
-    if (dirs[0] !== root) dirs.splice(0, dirs.length - 1)
+    if (!samePath(dirs[0] ?? '', root)) dirs.splice(0, dirs.length - 1)
   }
   const files = [await instructions(join(home, 'AGENTS.md'))]
   for (const dir of dirs) {
@@ -60,7 +71,7 @@ export async function buildContextBlock(cwd: string, home: string, now = Date.no
   return `<context>
 cwd: ${cwd}
 os: ${platform()} ${release()} (${arch()})
-shell: ${process.env.SHELL ?? 'bash'} (commands run in bash -lc)
+shell: ${resolveShell().context}
 date: ${new Date(now).toISOString().slice(0, 10)}
 git: ${root ? branch || 'HEAD' : 'not a git repository'}
 </context>

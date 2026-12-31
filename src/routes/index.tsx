@@ -104,7 +104,7 @@ function WorkspacePicker({ target: { cwd, bot }, select, bots, projects }: Picke
             key={cwd}
             name="path"
             aria-label={t.projectPath}
-            placeholder="/path/to/project"
+            placeholder={window.agentShell?.platform === 'win32' ? 'C:\\path\\to\\project' : '/path/to/project'}
             defaultValue={cwd}
             required
           />

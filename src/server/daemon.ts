@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { pingSchema } from '../shared/protocol'
 import type { ServerConfig } from './config'
@@ -30,8 +30,11 @@ async function existingServer({ home, version }: ServerConfig) {
 
 async function spawnServer() {
   const ready = Promise.withResolvers<string | null>()
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, 'main.ts'), ...process.argv.slice(2)], {
+  // argv[1] is the running entry file (source main.ts in development, bundled main.js in the desktop package).
+  const entry = resolve(process.argv[1] ?? join(import.meta.dir, 'main.ts'))
+  const child = Bun.spawn([process.execPath, entry, ...process.argv.slice(2)], {
     detached: true,
+    windowsHide: true,
     stdio: ['ignore', 'ignore', 'ignore'],
     ipc(line: unknown) {
       ready.resolve(typeof line === 'string' && parseReady(line)?.pid === child.pid ? line : null)

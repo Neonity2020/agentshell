@@ -65,6 +65,23 @@ function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, 'utf8'))
 }
 
+// Windows can briefly refuse a rename while another reader or scanner holds the destination.
+function replaceSync(from: string, to: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(from, to)
+      return
+    } catch (err) {
+      const code = err instanceof Error && 'code' in err ? err.code : undefined
+      if ((code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') && attempt < 20) {
+        Bun.sleepSync(10)
+        continue
+      }
+      throw err
+    }
+  }
+}
+
 export function acquireLock(path: string) {
   const lock = JSON.stringify({ pid: process.pid, startedAt: Date.now() })
   const create = () => writeFileSync(path, lock, { mode: 0o600, flag: 'wx' })
@@ -475,7 +492,7 @@ export class SessionStore {
     const path = join(this.dir, name)
     const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`
     writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
-    renameSync(tmp, path)
+    replaceSync(tmp, path)
   }
 
   saveState(state: StoredState) {

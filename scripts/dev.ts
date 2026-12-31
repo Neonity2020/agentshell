@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { killProcessTree } from '../src/agent/shell'
 import { parseReady, READY_PREFIX } from '../src/server/ready'
 
 /**
@@ -19,7 +20,7 @@ const root = resolve(import.meta.dir, '..')
 const webOrigins = [`http://localhost:${webPort}`, `http://127.0.0.1:${webPort}`].join(',')
 
 // Each child leads its own process group, so a stop reaches what Vite or the server may have started itself.
-const api = Bun.spawn(['bun', 'run', 'src/server/main.ts'], {
+const api = Bun.spawn([process.execPath, 'run', 'src/server/main.ts'], {
   cwd: root,
   env: { ...process.env, AGENTSHELL_PORT: String(apiPort), AGENTSHELL_EXTRA_ORIGINS: webOrigins },
   detached: true,
@@ -39,8 +40,13 @@ function stop(code: number): void {
   if (stopping) return
   stopping = true
   for (const child of [api, web]) {
+    if (child.pid === undefined) continue
+    if (process.platform === 'win32') {
+      killProcessTree(child.pid)
+      continue
+    }
     try {
-      if (child.pid !== undefined) process.kill(-child.pid, 'SIGTERM')
+      process.kill(-child.pid, 'SIGTERM')
     } catch {
       // Already gone.
     }

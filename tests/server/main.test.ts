@@ -55,8 +55,10 @@ test('the server announces itself and writes server.json', async () => {
     const { token: stored, ...metadata } = JSON.parse(await readFile(statePath, 'utf8'))
     expect(stored === token).toBe(true)
     expect(metadata).toMatchObject({ port: ready.port, pid: proc.pid, version: pkg.version })
-    expect((await stat(statePath)).mode & 0o777).toBe(0o600)
-    expect((await stat(home)).mode & 0o777).toBe(0o700)
+    if (process.platform !== 'win32') {
+      expect((await stat(statePath)).mode & 0o777).toBe(0o600)
+      expect((await stat(home)).mode & 0o777).toBe(0o700)
+    }
 
     const ping = await fetch(`http://127.0.0.1:${ready.port}/api/ping`)
     expect(await ping.json()).toEqual({ ok: true, version: pkg.version })
@@ -113,12 +115,14 @@ test('concurrent background launchers return the same detached server and recove
     expect(existsSync(sessionLock)).toBe(true)
     process.kill(first.pid, 'SIGTERM')
     servers.delete(first.pid)
-    for (let i = 0; i < 100 && existsSync(sessionLock); i++) await Bun.sleep(20)
-    expect(existsSync(sessionLock)).toBe(false)
+    if (process.platform !== 'win32') {
+      for (let i = 0; i < 100 && existsSync(sessionLock); i++) await Bun.sleep(20)
+      expect(existsSync(sessionLock)).toBe(false)
+    }
     const restarted = await launch()
     expect(restarted.pid).not.toBe(first.pid)
     expect(restarted.url !== first.url).toBe(true)
-    expect((await stat(record)).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') expect((await stat(record)).mode & 0o777).toBe(0o600)
   } finally {
     for (const pid of servers) process.kill(pid, 'SIGTERM')
   }
@@ -158,11 +162,19 @@ test('reuse requires a private record and a direct, credential-free ping for the
   })
   try {
     const record = { pid: process.pid, port: live.port, token: crypto.randomUUID(), startedAt: Date.now() }
-    for (const { version, mode } of [
-      { version: pkg.version, mode: 0o644 },
-      { version: 'old', mode: 0o600 },
-      { version: pkg.version, mode: 0o600 },
-    ]) {
+    // Windows has no POSIX mode bits, so a regular server.json is private regardless of chmod.
+    const cases =
+      process.platform === 'win32'
+        ? [
+            { version: 'old', mode: 0o600 },
+            { version: pkg.version, mode: 0o600 },
+          ]
+        : [
+            { version: pkg.version, mode: 0o644 },
+            { version: 'old', mode: 0o600 },
+            { version: pkg.version, mode: 0o600 },
+          ]
+    for (const { version, mode } of cases) {
       const data = JSON.stringify({ ...record, version })
       await writeFile(path, data, { mode: 0o600 })
       await chmod(path, mode)

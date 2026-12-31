@@ -18,8 +18,10 @@ const launch = () =>
   _electron.launch({
     args: ['desktop/main.js', `--user-data-dir=${userData}`],
     env: {
+      ...process.env,
       PATH: process.env.PATH ?? '',
       HOME: f.root,
+      USERPROFILE: f.root,
       AGENTSHELL_HOME: f.home,
       AGENTSHELL_STATIC_DIR: resolve('dist'),
       AGENTSHELL_PORT: '0',
@@ -81,7 +83,7 @@ try {
   await page.getByRole('button', { name: f.cwd, exact: true }).click()
   await project.waitFor()
   assert(existsSync(desktopStateFile))
-  assert.equal(statSync(desktopStateFile).mode & 0o777, 0o600)
+  if (process.platform !== 'win32') assert.equal(statSync(desktopStateFile).mode & 0o777, 0o600)
   assert.equal(JSON.parse(readFileSync(desktopStateFile, 'utf8')).lastFolder, f.cwd)
   const bots = join(f.home, 'bots')
   const alias = join(f.root, 'linked-bot')

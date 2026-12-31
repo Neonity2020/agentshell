@@ -11,7 +11,9 @@
     "build": "vite build",
     "start": "bun run src/server/main.ts",
     "desktop": "bun run build && electron desktop/main.js",
+    "package:win": "bun run build && bun run scripts/package-windows.ts",
     "smoke:desktop": "bun run build && bun run tests/ui/desktop.ts",
+    "smoke:desktop:win": "bun run tests/ui/desktop-package.ts",
     "eval": "bun run evals/run.ts",
     "cli": "bun run src/cli.ts",
     "typecheck": "tsc --noEmit",
@@ -42,6 +44,8 @@
     "@vitejs/plugin-react": "^6.4.0",
     "electron": "45.8.3",
     "playwright": "^1.66.1",
+    "png-to-ico": "3.0.2",
+    "rcedit": "5.0.2",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   }

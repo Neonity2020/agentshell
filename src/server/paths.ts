@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { constants, lstatSync, realpathSync, writeFileSync } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { attachmentPath, type ImageInput, MAX_IMAGE, type QueuedEntry } from '../shared/protocol'
 import { ApiError } from './http'
@@ -15,8 +16,12 @@ const images = new Map([
 ])
 const forbidden = () => new ApiError('forbidden', 'File is outside this session.')
 const missing = () => new ApiError('not_found', 'File not found.')
+// Windows canonical paths may still differ in case between a symlink target and a joined path.
+const fold = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path)
 function inside(root: string, path: string) {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
+  const base = fold(root)
+  const target = fold(path)
+  return target === base || target.startsWith(base.endsWith(sep) ? base : base + sep)
 }
 
 export function saveImages(store: SessionStore, inputs: ImageInput[] = []): QueuedEntry['images'] {
@@ -56,7 +61,7 @@ export async function preview(store: SessionStore, raw: string) {
   const path = await realpath(resolve(root, raw)).catch(() => null)
   if (!path) throw missing()
   const home = await realpath(store.home)
-  if (attachment && path !== join(home, 'sessions', store.meta.id, raw)) throw forbidden()
+  if (attachment && fold(path) !== fold(join(home, 'sessions', store.meta.id, raw))) throw forbidden()
   if (inside(home, path)) {
     if (
       !inside(join(home, 'sessions', store.meta.id), path) &&
@@ -64,7 +69,11 @@ export async function preview(store: SessionStore, raw: string) {
       !(store.meta.bot && inside(store.meta.cwd, path))
     )
       throw forbidden()
-  } else if (!inside(store.meta.cwd, path) && !inside(await realpath('/tmp'), path)) throw forbidden()
+  } else {
+    // POSIX previews have always allowed /tmp; Windows uses its per-user temp directory.
+    const temp = await realpath(process.platform === 'win32' ? tmpdir() : '/tmp').catch(() => null)
+    if (!inside(store.meta.cwd, path) && !(temp && inside(temp, path))) throw forbidden()
+  }
   const image = images.get(extname(path).toLowerCase())
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null)
   if (!file) throw missing()

@@ -23,9 +23,12 @@ test('auth.json must be a private regular file, never a symlink', () => {
   using f = fixture()
   const file = join(f.home, 'auth.json')
   writeFileSync(file, '{}', { mode: 0o600 })
-  chmodSync(file, 0o644)
-  expect(() => new SettingsStore(f.home)).toThrow(ConfigError)
-  chmodSync(file, 0o600)
+  // Windows does not expose POSIX owner/mode bits; the link check below applies on every platform.
+  if (process.platform !== 'win32') {
+    chmodSync(file, 0o644)
+    expect(() => new SettingsStore(f.home)).toThrow(ConfigError)
+    chmodSync(file, 0o600)
+  }
   expect(() => new SettingsStore(f.home)).not.toThrow()
   const target = join(f.home, 'other')
   renameSync(file, target)
@@ -118,9 +121,11 @@ test('setCredential writes private auth.json, activates and redacts immediately,
     expect(removed.credentials?.openai).toBe('file')
     expect(JSON.parse(readFileSync(authPath, 'utf8'))).toEqual({ openai: other })
 
-    chmodSync(authPath, 0o644)
-    await expect(settings.setCredential('deepseek', secret)).rejects.toThrow(ConfigError)
-    expect(readFileSync(authPath, 'utf8')).toBe(`${JSON.stringify({ openai: other }, null, 2)}\n`)
+    if (process.platform !== 'win32') {
+      chmodSync(authPath, 0o644)
+      await expect(settings.setCredential('deepseek', secret)).rejects.toThrow(ConfigError)
+      expect(readFileSync(authPath, 'utf8')).toBe(`${JSON.stringify({ openai: other }, null, 2)}\n`)
+    }
   } finally {
     if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY
     else process.env.DEEPSEEK_API_KEY = originalKey
