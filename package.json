@@ -27,6 +27,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^4",
     "@ai-sdk/openai": "^4",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@tanstack/react-query": "^5.109.0",
     "@tanstack/react-router": "^1.172.1",
     "ai": "^7",

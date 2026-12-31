@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.17 · 状态：设置中可按 Bot 编辑人格
+> 版本：v1.18 · 状态：可按 Bot 编辑人格，支持 MCP 工具与 Skill 管理
+>
+> **v1.18**：合并 MCP 工具与 Skill 管理。桌面设置可管理 MCP 服务与导入的 SKILL.md，Agent、Web 会话和 CLI
+> 按轮加载已启用的扩展，复用已有审批、工具事件和结果截断逻辑。详见 §8.1、§9.7、§11.1。
 >
 > **v1.17**：「设置」新增独立的「Bot 人格设定」页，支持选择 Bot，与欢迎页和对话框共用编辑表单及保存流程。
 > 只新增前端页面，沿用 §9.6 的存储和接口。
@@ -84,7 +87,7 @@
 - 多用户 / 远程访问 / 云端部署。
 - 内置沙箱（v1 的 bash 以当前用户权限运行；文档必须明说）。
 - 子 agent、plan mode、todo 工具、自动审批策略学习。
-- 插件市场、MCP 客户端、LSP 集成、向量记忆。
+- 插件市场、MCP 资源与提示模板、LSP 集成、向量记忆。
 - 移动端、桌面中英文以外的多语言支持、主题商店。
 - 多模型并发编排（一个会话同一时刻只跑一个 turn）。
 
@@ -228,6 +231,8 @@ agentshell/
 │   ├── agent/
 │   │   ├── types.ts               # Message/Part/Tool/Provider 接口
 │   │   ├── shell.ts               # 平台 shell / Git 发现与进程树终止（§8）
+│   │   ├── extensions.ts          # 每轮扩展、Skill 选择和按需加载
+│   │   ├── mcp.ts                 # 官方 MCP SDK 客户端和 ToolDef 桥接
 │   │   ├── loop.ts                # runTurn（async generator）
 │   │   ├── prompt.ts              # buildSystemPrompt / buildContextBlock
 │   │   ├── context.ts             # token 估算、截断、压缩（compact）
@@ -244,6 +249,8 @@ agentshell/
 │   │   ├── main.ts                # 生产入口：读配置 → Bun.serve → READY 行 + server.json（§4.2）
 │   │   ├── daemon.ts              # 后台启动、已有实例复用和空闲计时
 │   │   ├── app.ts                 # 唯一的 fetch 处理器：Host → Origin → token → 路由 / 静态文件
+│   │   ├── extensions.ts          # 私有扩展配置和 SKILL.md 校验
+│   │   ├── routes/extensions.ts   # 扩展管理与连接测试
 │   │   ├── settings.ts            # 设置合并、凭据读取、会话模型配置
 │   │   ├── config.ts              # 环境变量与 --port → ServerConfig（非 loopback 直接拒绝）
 │   │   ├── ready.ts               # READY 行的编解码
@@ -315,6 +322,7 @@ agentshell/
 ```
 $AGENTSHELL_HOME/                      # 默认 ~/.agentshell，0700
 ├── config.json                        # 全局设置（§9.6）
+├── extensions.json                  # 可选：MCP 服务和导入的 SKILL.md 副本，0600
 ├── auth.json                          # 可选：API key（0600）
 ├── bot-personas.json                  # 可选：按 Bot 名保存的人格设定（0600，§9.6）
 ├── server.json                        # 运行中服务 {port,token,pid,version,startedAt}（0600）
@@ -454,6 +462,7 @@ export interface ToolDef<I = unknown> {
   name: string
   description: string
   schema: z.ZodType<I>                       // 传给模型前 z.toJSONSchema(schema)
+  parameters?: Record<string, unknown>       // MCP 保留服务提供的 JSON Schema
   readOnly: boolean                          // true: 并发执行、不审批、不触发快照
   execute(input: I, ctx: ToolContext): Promise<ToolResult>
 }
@@ -750,6 +759,20 @@ git: {branch or "not a git repository"}
 
 **工具注册表**导出两种形态：`TOOLS: ToolDef[]`（给引擎）和 `toolJsonSchemas(TOOLS)`（给模型，`[{type:'function', name, description, parameters: z.toJSONSchema(schema)}]`）。
 
+### 8.1 MCP 与 Skills
+
+- 每轮固定一次扩展配置，不改变内置的六个工具。只连接用户启用的服务。官方 `@modelcontextprotocol/sdk`
+  负责 stdio 和 Streamable HTTP 的握手、工具发现和调用。stdio 在工作目录直接启动用户指定的可信命令，
+  参数按数组传递，使用 SDK 的基本环境与显式允许的变量。HTTP 只接受 HTTPS 或回环 HTTP，
+  Bearer 凭据仅按环境变量名引用，不允许 URL 包含认证信息、查询串或片段。
+- MCP 工具名以 `mcp__<服务名>__` 开头，保留输入 JSON Schema，校验后执行。
+  按可能有副作用的工具处理，ask 模式逐次确认，不沿用其它服务配置的授权。结果以文本或 JSON 回传。
+  停止、超时和结束时释放连接。某个服务不可用不影响内置工具、其它服务或 Skill。
+- 仅加载手动导入且启用的 SKILL.md。校验 YAML 头的 name、description 和 Markdown 正文。
+  默认在 `load_skill` 只读工具中提供名称和用途，模型按需获取正文。用户用 `$名称` 点名时，
+  本轮直接提供对应指令。Skill 无权更改工具或审批策略，不自动执行脚本，不扫描项目目录。
+  导入仅复制单个文件，删除不影响源文件。
+
 ---
 
 ## 9. 服务端（`src/server/`）
@@ -981,6 +1004,15 @@ interface Settings {
   `PUT /api/settings` 不接受明文密钥和只读 `credentials` 字段；`pricing` 仅从 `config.json` 读取并经 zod 校验，不在 `GET /api/settings` 中回显；本地向导通过 `POST /api/settings/credentials` 将 key 原子写入 `auth.json`（0600），
   仅服务端和 CLI 读取，写入后立即加入内存凭据和脱敏器，无需重启服务。环境变量优先。设置和模型变更都不能把凭据传给浏览器或写入 journal。
 
+### 9.7 扩展管理
+
+复用既有鉴权和错误格式。新增路径不改变 §9.4 的契约。协议定义集中在 `src/shared/protocol.ts`。
+
+- GET `/api/extensions` 返回 `{revision, servers, skills}`，含启用状态、Skill 原文与解析出的名称和描述。
+- PUT `/api/extensions` 传 `{revision, servers, skills: [{source, enabled}]}`。拒绝重名、无效配置或过期版本，
+  原子保存并返回新视图。原配置不可读时禁止覆盖。连接凭据不存入配置。
+- POST `/api/extensions/test` 接收单个服务配置，显式连接并列出工具，返回 `{tools: string[]}`，不保存或执行工具。
+
 ---
 
 ## 10. 快照、撤销与变更（`src/agent/snapshot.ts`）
@@ -1101,6 +1133,9 @@ Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位�
 切换立即更新页面、`html.lang`、应用菜单、托盘菜单及后续通知，保留路由、会话流、草稿和未提交的表单。
 应用内的提示、计数、快捷键说明和无障碍标签按当前语言渲染。用户内容、模型回复、工具名和输出、
 路径、服务端原始诊断保持原文。系统控件由操作系统本地化。浏览器版沿用英文。
+
+桌面设置的扩展管理界面使用 `src/components/layout/Extensions.tsx`，提供中英双语的 MCP 和 Skill 管理。
+支持新建、编辑、启停、确认删除、测试 MCP 连接并查看工具，以及导入和编辑 SKILL.md。更改从下一轮生效。
 
 ### 11.2 客户端流与重连（`src/lib/stream.ts`）
 
@@ -1315,6 +1350,7 @@ const fake = scriptedProvider([
 | 范围 | 用例 |
 |---|---|
 | 第三方模型 | 离线验证三种协议的请求地址、认证、模型 ID 和流式响应。覆盖凭据隔离、配置校验、保存后重载、模型候选和设置页添加、编辑与移除密钥。 |
+| MCP 与 Skill | 真实本地 stdio、离线 HTTP 替身、参数与审批、中断和清理、异常隔离、技能导入和按需加载、桌面管理与重启 |
 | Bots 工作空间 | 同名共享文件、异名隔离、默认名称大小写冲突、工作目录列表、写入和快照撤销、重新打开和删除保留文件、显式项目和旧会话兼容、CLI 选择 Bot、桌面最近项目排除 Bot 目录和浏览器选择器 |
 | Bot 合集 | 按 Bot 计数与排序、超过 50 条、排除归档、同名项目分离、独立折叠、搜索定位当前会话、追问和切换会话时的运行指示、首条消息失败仍可见、删除后更新、桌面中英文切换 |
 | Bot 人格 | 读取与保存校验、私有文件保护、跨会话与重启、撤销与删除保留人格、不同 Bot 和项目隔离、快照与重试期间固定、排队与下一轮生效、自动摘要隔离、CLI、提示快照、编辑与取消、清空和保存失败重试 |

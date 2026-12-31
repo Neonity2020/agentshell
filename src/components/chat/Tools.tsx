@@ -31,28 +31,31 @@ interface ApprovalProps {
 export function ApprovalBar({ request, disabled, decide }: ApprovalProps) {
   const t = useMessages()
   const [remember, setRemember] = useState(false)
+  const mcp = request.name.startsWith('mcp__')
   return (
     <section className="approval" aria-label={t.approvalRequired}>
       <strong>
         <Icon name="shield" size={18} /> {t.allowTool(request.name)}
       </strong>
       <div>{toolTitle(request)}</div>
-      <pre>{argumentsText(request.input)}</pre>
+      <pre>{mcp ? JSON.stringify(request.input, null, 2) : argumentsText(request.input)}</pre>
       {request.name === 'bash' && <p>{t.commandWarning}</p>}
       <div className="actions">
-        <label>
-          <input
-            type="checkbox"
-            checked={remember}
-            disabled={disabled}
-            onChange={(event) => setRemember(event.target.checked)}
-          />
-          {t.rememberTool}
-        </label>
+        {!mcp && (
+          <label>
+            <input
+              type="checkbox"
+              checked={remember}
+              disabled={disabled}
+              onChange={(event) => setRemember(event.target.checked)}
+            />
+            {t.rememberTool}
+          </label>
+        )}
         <button type="button" disabled={disabled} onClick={() => decide('deny', false)}>
           {t.deny}
         </button>
-        <button type="button" className="primary" disabled={disabled} onClick={() => decide('allow', remember)}>
+        <button type="button" className="primary" disabled={disabled} onClick={() => decide('allow', !mcp && remember)}>
           {t.allow}
         </button>
       </div>

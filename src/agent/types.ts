@@ -3,6 +3,7 @@ import type {
   ApprovalMode,
   ApprovalRequest,
   BotPersona,
+  Extensions,
   LoopEvent,
   Message,
   ModelInfo,
@@ -33,6 +34,7 @@ export interface ToolDef<I = unknown> {
   name: string
   description: string
   schema: z.ZodType<I>
+  parameters?: Record<string, unknown>
   readOnly: boolean
   execute(input: I, ctx: ToolContext): Promise<ToolResult>
 }
@@ -116,6 +118,7 @@ export interface RunTurnInput {
     readRegistry?: Map<string, string>
     home?: string
     persona?: BotPersona | Error
+    extensions?: () => Extensions
     retryMax?: number
     sleep?: (ms: number, signal: AbortSignal) => Promise<void>
     persist?: () => Promise<void>
