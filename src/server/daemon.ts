@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { pingSchema } from '../shared/protocol'
@@ -13,7 +14,7 @@ const serverFile = serverIdentity.extend({
   startedAt: z.int().nonnegative(),
 })
 
-async function existingServer({ home, version }: ServerConfig) {
+async function existingServer({ home, version, staticDir }: ServerConfig) {
   try {
     const info = serverFile.parse(readPrivateJson(join(home, 'server.json')))
     if (info.version !== version) return
@@ -21,7 +22,13 @@ async function existingServer({ home, version }: ServerConfig) {
     const origin = serverOrigin(info.host, info.port)
     // A recycled PID alone does not identify a server. Never send credentials to a stale port.
     const ping = await fetch(`${origin}/api/ping`, { redirect: 'error', signal: AbortSignal.timeout(1500) })
-    if (ping.ok && pingSchema.parse(await ping.json()).version === version) return formatReady({ ...info, origin })
+    if (!ping.ok || pingSchema.parse(await ping.json()).version !== version) return
+    // An API-only instance also passes ping, but cannot open the desktop window.
+    if (staticDir && existsSync(join(staticDir, 'index.html'))) {
+      const page = await fetch(origin, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(1500) })
+      if (page.status !== 200 || !page.headers.get('content-type')?.startsWith('text/html')) return
+    }
+    return formatReady({ ...info, origin })
   } catch {
     // A missing, stale or unusable record is replaced only after a successful bind.
     return

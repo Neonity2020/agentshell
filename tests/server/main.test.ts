@@ -70,10 +70,10 @@ test('the server announces itself and writes server.json', async () => {
   }
 }, 30_000)
 
-function background(home: string, port = 0) {
+function background(home: string, port = 0, staticDir = '-') {
   return Bun.spawn([process.execPath, 'src/server/main.ts', '--background', '--port', String(port)], {
     cwd: PROJECT_ROOT,
-    env: { PATH: process.env.PATH, AGENTSHELL_HOME: home, AGENTSHELL_STATIC_DIR: '-' },
+    env: { PATH: process.env.PATH, AGENTSHELL_HOME: home, AGENTSHELL_STATIC_DIR: staticDir },
     stdout: 'pipe',
     stderr: 'pipe',
   })
@@ -128,6 +128,29 @@ test('concurrent background launchers return the same detached server and recove
   }
 }, 30_000)
 
+test('a desktop launch skips an API-only server and then reuses the server with the UI', async () => {
+  using f = fixture()
+  await writeFile(join(f.cwd, 'index.html'), '<title>AgentShell</title>')
+  const servers = new Set<number>()
+  async function launch(staticDir?: string) {
+    const proc = background(f.home, 0, staticDir)
+    const ready = parseReady((await new Response(proc.stdout).text()).trim())
+    if (!ready) throw new Error('Missing READY line.')
+    servers.add(ready.pid)
+    return { pid: ready.pid, origin: new URL(ready.url).origin }
+  }
+  try {
+    const api = await launch()
+    const web = await launch(f.cwd)
+    expect(web.pid).not.toBe(api.pid)
+    expect((await fetch(`${api.origin}/api/ping`)).status).toBe(200)
+    expect(await (await fetch(web.origin)).text()).toBe('<title>AgentShell</title>')
+    expect(await launch(f.cwd)).toEqual(web)
+  } finally {
+    for (const pid of servers) process.kill(pid, 'SIGTERM')
+  }
+}, 30_000)
+
 test('failed background bind exits without a READY line or startup lock', async () => {
   using f = fixture()
   const busy = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() })
@@ -143,19 +166,20 @@ test('failed background bind exits without a READY line or startup lock', async 
   }
 }, 30_000)
 
-test('reuse requires a private record and a direct, credential-free ping for the same version', async () => {
+test('reuse requires a private record and direct, credential-free probes for the same version', async () => {
   using f = fixture()
   const path = join(f.home, 'server.json')
   const probes: string[] = []
   let sentAuth = false
+  let redirectPath = '/api/ping'
   const live = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     fetch(req) {
       const url = new URL(req.url)
-      probes.push(url.pathname)
+      probes.push(`${req.method} ${url.pathname}`)
       sentAuth ||= req.headers.has('authorization') || !!url.search
-      return url.pathname === '/api/ping'
+      return url.pathname === redirectPath
         ? Response.redirect(new URL('/other', url))
         : Response.json({ ok: true, version: pkg.version })
     },
@@ -183,7 +207,15 @@ test('reuse requires a private record and a direct, credential-free ping for the
       expect((await new Response(proc.stdout).text()).length).toBe(0)
       expect((await readFile(path, 'utf8')) === data).toBe(true)
     }
-    expect(probes).toEqual(['/api/ping'])
+    expect(probes).toEqual(['GET /api/ping'])
+    await writeFile(join(f.cwd, 'index.html'), '<title>AgentShell</title>')
+    for (redirectPath of ['/', '']) {
+      probes.length = 0
+      const proc = background(f.home, live.port, f.cwd)
+      expect(await proc.exited).toBe(1)
+      expect((await new Response(proc.stdout).text()).length).toBe(0)
+      expect(probes).toEqual(['GET /api/ping', 'HEAD /'])
+    }
     expect(sentAuth).toBe(false)
   } finally {
     await live.stop(true)
