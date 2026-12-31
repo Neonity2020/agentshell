@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { extname, resolve, sep } from 'node:path'
 import { error } from './http'
+
+declare const AGENTSHELL_WEB_FILES: string[]
+const packagedFiles = typeof AGENTSHELL_WEB_FILES === 'undefined' ? undefined : AGENTSHELL_WEB_FILES
 
 const BASE_HEADERS = {
   'x-content-type-options': 'nosniff',
@@ -7,10 +11,24 @@ const BASE_HEADERS = {
 }
 
 /** Serves the built SPA from a directory, with a fallback to index.html for client-side routes. */
-export function createStaticHandler(root: string) {
+export function createStaticHandler(root: string, files = packagedFiles) {
   const base = resolve(root)
   const indexPath = resolve(base, 'index.html')
-  const withCache = (file: ReturnType<typeof Bun.file>, cacheControl: string) =>
+  // A packaged daemon can outlive the installation path, including pages it has never served.
+  let assets: Map<string, Blob> | undefined
+  if (files) {
+    assets = new Map()
+    for (const name of files) {
+      const path = resolve(base, name)
+      assets.set(path, new Blob([readFileSync(path)], { type: Bun.file(path).type }))
+    }
+  }
+  const lookup = async (path: string) => {
+    if (assets) return assets.get(path)
+    const file = Bun.file(path)
+    return (await file.exists()) ? file : undefined
+  }
+  const withCache = (file: Blob, cacheControl: string) =>
     new Response(file, { headers: { ...BASE_HEADERS, 'cache-control': cacheControl } })
 
   return async function serve(pathname: string): Promise<Response> {
@@ -26,26 +44,16 @@ export function createStaticHandler(root: string) {
     if (target !== base && !target.startsWith(base + sep)) {
       return error('forbidden', 'Path escapes the web root')
     }
-    // The entry page references hashed asset names, so it must never be a stale copy: not stored at all, whichever
-    // way it is reached (/, /index.html, or the fallback for a client route such as /s/<id>).
-    if (target === indexPath) {
-      const index = Bun.file(indexPath)
-      if (!(await index.exists())) {
-        return error('internal', 'The web UI has not been built; run `bun run build` or use `bun run dev`')
-      }
-      return withCache(index, 'no-store')
-    }
-    const file = Bun.file(target)
-    if (await file.exists()) {
+    if (target !== indexPath) {
+      const file = await lookup(target)
       // Vite emits content-hashed filenames under /assets/: those can be cached forever, nothing else can.
-      return withCache(file, pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
+      if (file)
+        return withCache(file, pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
+      if (extname(target)) return error('not_found', 'Not found')
     }
-    // A path without an extension is a client route (/s/<id>, /settings): the browser router resolves it.
-    if (extname(target) === '') {
-      const index = Bun.file(indexPath)
-      if (await index.exists()) return withCache(index, 'no-store')
-      return error('internal', 'The web UI has not been built; run `bun run build` or use `bun run dev`')
-    }
-    return error('not_found', 'Not found')
+    // The entry page references hashed assets and must be fresh even on client-side routes.
+    const index = await lookup(indexPath)
+    if (index) return withCache(index, 'no-store')
+    return error('internal', 'The web UI has not been built; run `bun run build` or use `bun run dev`')
   }
 }

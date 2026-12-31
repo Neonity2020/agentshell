@@ -25,9 +25,11 @@ export function electronRuntime() {
 
 export async function buildResources(resources: string) {
   rmSync(join(resources, 'default_app.asar'), { force: true })
-  cpSync(join(root, 'dist'), join(resources, 'web'), { recursive: true })
+  const web = join(resources, 'web')
+  cpSync(join(root, 'dist'), web, { recursive: true })
   const serverBuild = await Bun.build({
     entrypoints: [join(root, 'src', 'server', 'main.ts')],
+    define: { AGENTSHELL_WEB_FILES: JSON.stringify([...new Bun.Glob('**/*').scanSync(web)]) },
     outdir: join(resources, 'server'),
     target: 'bun',
     naming: 'main.js',

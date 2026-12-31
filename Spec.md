@@ -1022,6 +1022,8 @@ macOS 下 `bun run package:mac` 按当前 Bun 架构（arm64 或 x64）构建，
 主应用 ID 为 `com.agentshell.desktop`，版本取自 package.json，保留 Electron 的最低系统版本。
 主程序、图标和 Helper 使用 AgentShell 品牌；`Contents/Resources/{app,server,web,runtime}` 复用 Windows 布局，
 运行时为可执行的 `runtime/bun`，无需系统安装 Bun、Node 或源码。DMG 提供拖入 Applications 的快捷方式。
+两个平台的独立客户端在打包时记录 SPA 文件清单。内嵌服务启动时将清单中的文件读入内存，
+普通退出后移动应用，重开时仍可复用原进程、继续原会话并加载尚未访问的页面。开发态和普通 Web 服务仍从磁盘读取。
 先签名嵌套代码再签名应用，校验通过后打包。默认使用 ad-hoc 签名，禁止自动提交公证。
 公开分发须显式指定 `--notarize`、Developer ID Application 身份和钥匙串配置名，启用 hardened runtime，
 经 Apple 公证和装订后重新生成 ZIP，再制作、签名、公证和装订 DMG。失败时退出，不能回退为本地构建。
@@ -1268,7 +1270,7 @@ const fake = scriptedProvider([
 | UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner` |
 | 后台服务 | 临时 home 启动、并发复用、首页不可用时跳过复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁 |
 | 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
-| 独立客户端 | `smoke:desktop:mac` / `smoke:desktop:win` 用临时 home 和用户目录启动实际产物，检查内嵌运行时和静态资源、回环模型工具回合、关闭隐藏、普通退出后复用服务和彻底退出。支持指定 `AGENTSHELL_PACKAGE_DIR` 验证解压目录。 |
+| 独立客户端 | `smoke:desktop:mac` / `smoke:desktop:win` 用临时 home 和用户目录启动实际产物，检查内嵌运行时和静态资源、回环模型工具回合、关闭隐藏、普通退出后复用服务、恢复会话和彻底退出。支持指定 `AGENTSHELL_PACKAGE_DIR` 验证解压目录。另测试资源目录移动后的首页、路由回退与延迟加载。 |
 | 桌面语言 | 中英文切换、原生菜单同步、保留草稿和表单、换端口和重启后恢复、非法语言值回退、历史摘要按当前语言渲染 |
 | 离线评测 | 十项任务及汇总报告，单项准备、执行或断言失败后继续执行其余任务并返回非零退出码 |
 | E2E（M5 起，可选 CI 任务） | Playwright：起服务 → 新会话 → 发消息 → 文本出现 → 工具组出现 → 审批 → 完成；刷新后历史一致；断网重连 |

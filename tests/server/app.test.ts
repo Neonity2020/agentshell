@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pkg from '../../package.json'
 import { type App, createApp } from '../../src/server/app'
+import { createStaticHandler } from '../../src/server/static'
 import type { ErrorBody } from '../../src/shared/protocol'
 
 const TOKEN = crypto.randomUUID()
@@ -132,6 +133,30 @@ describe('host and origin checks', () => {
 })
 
 describe('static files', () => {
+  test('a packaged server keeps the whole SPA when the app moves, including unvisited routes', async () => {
+    const web = join(tmp, 'web')
+    await mkdir(join(web, 'assets'), { recursive: true })
+    await writeFile(join(web, 'index.html'), '<title>Original</title>')
+    await writeFile(join(web, 'assets', 'lazy.js'), 'export default 42')
+    const serve = createStaticHandler(web, ['index.html', 'assets/lazy.js'])
+    await rename(web, join(tmp, 'moved'))
+    await mkdir(web)
+    await writeFile(join(web, 'index.html'), 'replacement')
+    await writeFile(join(web, 'extra.txt'), 'new file')
+
+    for (const route of ['/', '/settings']) {
+      const response = await serve(route)
+      expect(response.headers.get('content-type')).toContain('text/html')
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(await response.text()).toBe('<title>Original</title>')
+    }
+    const asset = await serve('/assets/lazy.js')
+    expect(asset.headers.get('content-type')).toContain('javascript')
+    expect(asset.headers.get('cache-control')).toContain('immutable')
+    expect(await asset.text()).toBe('export default 42')
+    expect((await serve('/extra.txt')).status).toBe(404)
+  })
+
   test('serves index.html at / and as the fallback for client routes, never stored', async () => {
     await mkdir(join(tmp, 'assets'))
     await writeFile(join(tmp, 'index.html'), '<!doctype html><title>shell</title>')
