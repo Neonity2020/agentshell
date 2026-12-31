@@ -253,6 +253,7 @@ try {
   await second.getByText('Connected', { exact: true }).waitFor()
   assert.equal(server().pid, first.pid)
   assert.equal(server().port, first.port)
+  await second.getByRole('button', { name: 'Default, 1 session', expanded: false }).click()
   await second.locator(`a[href="/s/${sessionId}"]`).click()
   await second.getByText('Packaged check complete.').waitFor()
   const followUp = second.getByRole('textbox', { name: 'Message' })

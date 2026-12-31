@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import type { OpenDialogOptions } from 'electron'
 import { _electron } from 'playwright'
 import { readPrivateJson } from '../../src/server/fs'
 import { serverIdentity } from '../../src/server/ready'
+import { SessionStore } from '../../src/server/store'
 import { createdSessionSchema, pingSchema } from '../../src/shared/protocol'
 import { fixture } from '../agent/fixture'
 
@@ -12,6 +14,10 @@ const record = join(f.home, 'server.json')
 const userData = join(f.root, 'electron')
 const desktopStateFile = join(userData, 'desktop-state.json')
 const server = () => serverIdentity.parse(readPrivateJson(record))
+const previous = join(f.root, 'previous project')
+mkdirSync(previous)
+const history = await SessionStore.create(f.home, { cwd: previous, model: f.input.model, approvalMode: 'ask' })
+history.release()
 mkdirSync(userData)
 writeFileSync(desktopStateFile, JSON.stringify({ locale: 'unsupported', lastFolder: f.root }), { mode: 0o600 })
 const launch = () =>
@@ -48,7 +54,7 @@ try {
     await page.waitForURL('**/settings')
     await page.getByLabel('语言', { exact: true }).selectOption('en')
     await page.getByLabel('Language', { exact: true }).waitFor()
-    await page.getByRole('link', { name: 'New session' }).click()
+    await page.getByRole('link', { name: 'New bot chat' }).click()
     await page.waitForURL((url) => url.pathname === '/')
     await defaultBot.waitFor()
   }
@@ -70,10 +76,21 @@ try {
     const win = BrowserWindow.getAllWindows()[0]
     win?.webContents.setBackgroundThrottling(false)
     win?.hide()
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+    dialog.showOpenDialog = async (_window, options?: OpenDialogOptions) => {
+      if (!options?.properties?.includes('openDirectory')) throw new Error('Expected the folder picker')
+      if (process.platform === 'darwin' && !options.properties.includes('createDirectory'))
+        throw new Error('Missing folder creation')
+      return { canceled: false, filePaths: [path] }
+    }
   }, f.cwd)
-  await page.getByLabel('Choose workspace').click()
+  await page.getByRole('button', { name: 'New project' }).click()
+  const projectPath = page.getByRole('dialog', { name: 'New project' }).getByLabel('Project path')
+  assert.equal(
+    await projectPath.getAttribute('placeholder'),
+    process.platform === 'win32' ? 'C:\\path\\to\\project' : '/path/to/project',
+  )
   await page.getByRole('button', { name: f.root, exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: previous, exact: true }).count(), 1)
   await page.getByRole('button', { name: 'Browse folders…' }).click()
   await project.waitFor()
   await page.reload()
@@ -137,15 +154,17 @@ try {
   assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN')
   const menuState = await desktop.evaluate(({ Menu }) => {
     const menu = Menu.getApplicationMenu()
+    const file = menu?.items.find((item) => item.label === '文件')?.submenu
+    const newChat = file?.items.find((item) => item.accelerator === 'CmdOrCtrl+N')?.label
     const edit = menu?.items.find((item) => item.label === '编辑')?.submenu
     const copy = edit?.items.find((item) => item.role === 'copy')?.label
     const view = menu?.items.find((item) => item.label === '视图')?.submenu
     const languages = view?.items.find((item) => item.label === '语言')?.submenu
     const checked = languages?.items.find((item) => item.checked)?.label
     languages?.items.find((item) => item.label === 'English')?.click()
-    return { checked, copy }
+    return { checked, copy, newChat }
   })
-  assert.deepEqual(menuState, { checked: '简体中文', copy: '复制' })
+  assert.deepEqual(menuState, { checked: '简体中文', copy: '复制', newChat: '新建 Bot 对话' })
   const englishDialog = page.getByRole('dialog', { name: 'Add provider' })
   await englishDialog.getByText(/Enter an API key/).waitFor()
   assert.equal(await englishDialog.getByLabel('Provider name').inputValue(), '网关')
@@ -190,6 +209,8 @@ try {
   await page.waitForURL('**/s/*')
   await connected()
   await hasDraft('')
+  await page.getByRole('heading', { name: 'Bot collections' }).waitFor()
+  await page.getByRole('button', { name: '小助手, 1 session', expanded: true }).waitFor()
   assert.equal(posts, 1)
   const path = new URL(page.url()).pathname
   await message.fill('Unsent text')
@@ -244,6 +265,13 @@ try {
     languages?.items.find((item) => item.label === '简体中文')?.click()
   })
   await page.getByLabel('上下文用量').waitFor()
+  await page.getByRole('heading', { name: 'Bot 合集' }).waitFor()
+  await page.getByRole('link', { name: '新建 Bot 对话' }).waitFor()
+  await page.getByRole('button', { name: '新建项目' }).click()
+  await page.getByRole('dialog', { name: '新建项目' }).getByRole('button', { name: f.cwd, exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog', { name: '新建项目' }).waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: '小助手，1 个会话', expanded: true }).waitFor()
   assert.equal(await page.getByRole('textbox', { name: '消息' }).inputValue(), 'Unsent text')
   assert.equal(await page.evaluate(() => performance.timeOrigin), origin)
   assert.equal(newStreams, 0)

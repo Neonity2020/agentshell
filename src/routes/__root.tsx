@@ -70,9 +70,7 @@ function AppShell() {
   })
   useDesktopCommand('new-session', () => {
     notifyFolderSelected('')
-    void navigate({ to: '/' }).then(() => {
-      requestAnimationFrame(() => document.querySelector('textarea')?.focus())
-    })
+    void navigate({ to: '/' })
   })
   useDesktopCommand('open-folder', () => {
     void window.agentShell
