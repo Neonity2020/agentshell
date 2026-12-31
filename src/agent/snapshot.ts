@@ -39,7 +39,7 @@ export class Snapshots {
     turn?: number,
     private readonly bot?: string,
   ) {
-    this.home = realpathSync(home)
+    this.home = realpathSync.native(home)
     this.dir = join(this.home, 'snapshots', `${createHash('sha1').update(cwd).digest('hex')}.git`)
     this.index = join(sessionDir, '.state', 'git-index')
     const file = join(sessionDir, 'snapshots.json')

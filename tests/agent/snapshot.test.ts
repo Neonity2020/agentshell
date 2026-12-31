@@ -80,7 +80,7 @@ test('private checkpoints restore worktree edits, deletions and additions withou
 
 test('a custom home inside the workspace stays outside snapshot contents and undo', async () => {
   using f = fixture()
-  const home = join(f.cwd, 'custom[home]')
+  const home = join(f.rawRoot, 'work', 'custom[home]')
   const store = await SessionStore.create(home, { model: f.input.model, cwd: f.cwd, approvalMode: 'ask' })
   const snapshots = new Snapshots(home, f.cwd, store.dir)
   await snapshots.checkpoint(0, (entries) => store.replace('snapshots.json', entries))

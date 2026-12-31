@@ -170,7 +170,7 @@ export function readMetadata(dir: string, id: string) {
     if (!lstatSync(dir).isDirectory() || !lstatSync(join(dir, '.state')).isDirectory()) throw changed()
     const meta = sessionMetaSchema.parse(readJson(join(dir, 'session.json')))
     if (meta.id !== id || !isAbsolute(meta.cwd)) throw changed()
-    if (meta.bot && meta.cwd !== join(realpathSync(dirname(dirname(dir))), 'bots', meta.bot)) throw changed()
+    if (meta.bot && meta.cwd !== join(realpathSync.native(dirname(dirname(dir))), 'bots', meta.bot)) throw changed()
     const file = join(dir, '.state', 'meta.json')
     const state = metadata.parse(
       existsSync(file) ? readJson(file) : { turn: 0, seq: 0, status: 'done', lastContextTokens: 0 },

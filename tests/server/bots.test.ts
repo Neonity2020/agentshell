@@ -130,7 +130,7 @@ test('a bot inside a project does not pick up the enclosing repository or its in
   writeFileSync(join(f.root, 'AGENTS.md'), 'parent project rules')
   writeFileSync(join(f.home, 'AGENTS.md'), 'global rules')
   writeFileSync(join(f.home, 'config.json'), JSON.stringify({ approvalMode: 'auto' }))
-  const hub = new Hub(f.home, crypto.randomUUID(), f.provider)
+  const hub = new Hub(join(f.rawRoot, 'home'), crypto.randomUUID(), f.provider)
   try {
     const { id, cwd } = await hub.create({})
     writeFileSync(join(cwd, 'AGENTS.md'), 'bot rules')
@@ -145,6 +145,8 @@ test('a bot inside a project does not pick up the enclosing repository or its in
     const result = f.provider.requests[1]?.messages.at(-1)?.parts[0]
     const normal = (value: string) => value.replaceAll('\\', '/').toLowerCase()
     expect(result?.type === 'tool_result' && !result.isError && normal(result.output).includes(normal(cwd))).toBe(true)
+    await hub.close()
+    expect(hub.open(id).state.cwd).toBe(cwd)
   } finally {
     await hub.close()
   }
