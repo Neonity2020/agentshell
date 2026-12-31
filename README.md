@@ -22,8 +22,18 @@ State is stored under `$AGENTSHELL_HOME` (default `~/.agentshell`, mode `0700`) 
 New chats start in **Bots · Default**. Open the workspace picker below the message box to choose an existing bot
 or enter a name and click **Use bot**. On case-insensitive filesystems, use the spelling **Default** for the built-in bot.
 The picker remembers your choice while you navigate the app, even before your first message.
-Sending the first message creates `$AGENTSHELL_HOME/bots/<name>/`. Select **New bot chat** in the sidebar
-to start another conversation with the same bot.
+Sending the first message or saving a nonempty persona creates `$AGENTSHELL_HOME/bots/<name>/`.
+Select **New bot chat** in the sidebar to start another conversation with the same bot.
+
+Open **Settings → Bot persona** and choose a bot to edit its role, communication style and working preferences.
+Changing the selection here leaves the workspace for your next chat unchanged. You can also open **Bot persona**
+beside the workspace picker or in a bot chat. **Use example** fills the empty form with an editable tutor persona.
+Choose **Save persona** to apply the changes to every chat with that bot from its next turn, including CLI sessions.
+A reply in progress keeps its original preferences. **Clear fields** followed by **Save persona** restores the default.
+
+Personas live in the private file `$AGENTSHELL_HOME/bot-personas.json`, outside the shared workspace.
+The selected model receives the preferences in its system prompt. Keep credentials and sensitive details out of them.
+Editing a persona leaves project instructions, permissions, files and chat history unchanged.
 
 Under **Bot collections** in the sidebar, select a bot to expand or collapse its chats. Each collection shows
 the number of unarchived chats, with the most recently active chats first. A dot on a collapsed collection means

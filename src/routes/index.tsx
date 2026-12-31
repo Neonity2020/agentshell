@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { Composer } from '../components/chat/Composer'
+import { PersonaButton } from '../components/layout/BotPersona'
 import { DeepSeekSetupCard, DeepSeekSetupDialog } from '../components/layout/DeepSeekSetup'
 import { Icon } from '../components/layout/Icon'
 import { ProjectOptions } from '../components/layout/ProjectOptions'
@@ -11,6 +12,7 @@ import { folder } from '../lib/format'
 import { useMessages } from '../lib/i18n'
 import { type Notice, noticeText } from '../lib/messages'
 import {
+  botChoices,
   createSession,
   type Draft,
   useDraft,
@@ -19,7 +21,7 @@ import {
   useWorkspace,
   type Workspace,
 } from '../lib/session'
-import { botNameSchema, DEFAULT_BOT } from '../shared/protocol'
+import { botNameSchema } from '../shared/protocol'
 
 interface PickerProps {
   target: Workspace
@@ -94,7 +96,7 @@ function Index() {
     { icon: 'bug', title: t.fix, text: t.fixPrompt },
   ] satisfies { icon: 'code' | 'branch' | 'bug'; title: string; text: string }[]
   const navigate = useNavigate()
-  const { target, select, activeBot } = useWorkspace()
+  const { target, select } = useWorkspace()
   const { draft, setDraft } = useDraft('new')
   const [sending, setSending] = useState(false)
   const [toast, setToast] = useState<Notice>('')
@@ -102,7 +104,7 @@ function Index() {
   const [dismissed, setDismissed] = useState(false)
   const { data, error, isLoading, refetch } = useSessions()
   const { data: settings } = useSettings()
-  const bots = new Set([DEFAULT_BOT, ...(data?.bots ?? []), activeBot])
+  const { bots } = botChoices(data?.bots)
   const projects = data?.sessions.filter((session) => !session.bot).map((session) => session.cwd) ?? []
   const deepseekSource = settings?.credentials?.deepseek
   const showSetup = settings?.defaultModel.provider === 'deepseek' && !deepseekSource && !dismissed
@@ -132,7 +134,8 @@ function Index() {
           <h1>{t.welcome}</h1>
           {showSetup && <DeepSeekSetupCard onOpen={() => setSetupOpen(true)} onDismiss={() => setDismissed(true)} />}
           <Composer draft={draft} onChange={setDraft} onSend={start} disabled={!!error} sending={sending}>
-            <WorkspacePicker target={target} select={select} bots={[...bots]} projects={projects} />
+            <WorkspacePicker target={target} select={select} bots={bots} projects={projects} />
+            {target.bot && <PersonaButton bot={target.bot} notify={setToast} />}
           </Composer>
           {error ? (
             <p className="notice" role="alert">

@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SSessionIdRouteImport } from './routes/s.$sessionId'
+import { Route as SettingsPersonaRouteImport } from './routes/settings.persona'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -28,34 +29,42 @@ const SSessionIdRoute = SSessionIdRouteImport.update({
   path: '/s/$sessionId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsPersonaRoute = SettingsPersonaRouteImport.update({
+  id: '/persona',
+  path: '/persona',
+  getParentRoute: () => SettingsRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/settings': typeof SettingsRoute
+  '/settings': typeof SettingsRouteWithChildren
   '/s/$sessionId': typeof SSessionIdRoute
+  '/settings/persona': typeof SettingsPersonaRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/settings': typeof SettingsRoute
+  '/settings': typeof SettingsRouteWithChildren
   '/s/$sessionId': typeof SSessionIdRoute
+  '/settings/persona': typeof SettingsPersonaRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/settings': typeof SettingsRoute
+  '/settings': typeof SettingsRouteWithChildren
   '/s/$sessionId': typeof SSessionIdRoute
+  '/settings/persona': typeof SettingsPersonaRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/settings' | '/s/$sessionId'
+  fullPaths: '/' | '/settings' | '/s/$sessionId' | '/settings/persona'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/settings' | '/s/$sessionId'
-  id: '__root__' | '/' | '/settings' | '/s/$sessionId'
+  to: '/' | '/settings' | '/s/$sessionId' | '/settings/persona'
+  id: '__root__' | '/' | '/settings' | '/s/$sessionId' | '/settings/persona'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  SettingsRoute: typeof SettingsRoute
+  SettingsRoute: typeof SettingsRouteWithChildren
   SSessionIdRoute: typeof SSessionIdRoute
 }
 
@@ -82,12 +91,31 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SSessionIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/persona': {
+      id: '/settings/persona'
+      path: '/persona'
+      fullPath: '/settings/persona'
+      preLoaderRoute: typeof SettingsPersonaRouteImport
+      parentRoute: typeof SettingsRoute
+    }
   }
 }
 
+interface SettingsRouteChildren {
+  SettingsPersonaRoute: typeof SettingsPersonaRoute
+}
+
+const SettingsRouteChildren: SettingsRouteChildren = {
+  SettingsPersonaRoute: SettingsPersonaRoute,
+}
+
+const SettingsRouteWithChildren = SettingsRoute._addFileChildren(
+  SettingsRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  SettingsRoute: SettingsRoute,
+  SettingsRoute: SettingsRouteWithChildren,
   SSessionIdRoute: SSessionIdRoute,
 }
 export const routeTree = rootRouteImport

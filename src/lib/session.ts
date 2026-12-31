@@ -55,6 +55,10 @@ let activeBot = DEFAULT_BOT
 let pendingFolder: string | undefined
 const folderListeners = new Set<(path: string) => void>()
 
+export function botChoices(existing: string[] = []) {
+  return { activeBot, bots: [...new Set([DEFAULT_BOT, ...existing, activeBot])] }
+}
+
 export function notifyFolderSelected(path: string) {
   pendingFolder = folderListeners.size ? undefined : path
   for (const listener of folderListeners) listener(path)
@@ -81,7 +85,7 @@ export function useWorkspace() {
     if (next.bot) activeBot = next.bot
     setTarget(next)
   }
-  return { target, select, activeBot }
+  return { target, select }
 }
 
 export function useSettings() {

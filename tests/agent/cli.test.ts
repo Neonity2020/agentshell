@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Hub } from '../../src/server/hub'
-import { transcriptSchema } from '../../src/shared/protocol'
+import { SettingsStore } from '../../src/server/settings'
+import { emptyPersona, transcriptSchema } from '../../src/shared/protocol'
 import { fixture } from './fixture'
 
 const driver = `
@@ -48,6 +49,24 @@ test('CLI without --cwd uses the default or named bot, never the launch director
     expect(readFileSync(join(cwd, 'result'), 'utf8')).toBe('written')
     expect(JSON.parse(readFileSync(join(sessionDir(f.home), 'session.json'), 'utf8'))).toMatchObject({ bot, cwd })
   }
+})
+
+test('CLI uses the named bot persona without printing its instructions', async () => {
+  using f = fixture()
+  const role = 'Careful translator'
+  await new SettingsStore(f.home).setPersona('译者', { ...emptyPersona, role })
+  const check = `${driver}
+    if (!provider.requests[0]?.system.includes(process.env.ROLE)) process.exitCode = 2
+  `
+  const proc = Bun.spawn([process.execPath, '-e', check, '--', '--bot', '译者', '-p', 'hello'], {
+    cwd: join(import.meta.dir, '../..'),
+    env: { ...process.env, AGENTSHELL_HOME: f.home, SCRIPT: JSON.stringify([{ text: '你好' }]), ROLE: role },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  expect(await proc.exited).toBe(0)
+  expect(await new Response(proc.stdout).text()).toBe('你好\n')
+  expect(await new Response(proc.stderr).text()).not.toContain(role)
 })
 
 test('CLI resolves Anthropic service roots with and without /v1 using an offline transport', async () => {

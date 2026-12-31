@@ -2,6 +2,7 @@ import type { z } from 'zod'
 import type {
   ApprovalMode,
   ApprovalRequest,
+  BotPersona,
   LoopEvent,
   Message,
   ModelInfo,
@@ -114,6 +115,7 @@ export interface RunTurnInput {
     turn?: number
     readRegistry?: Map<string, string>
     home?: string
+    persona?: BotPersona | Error
     retryMax?: number
     sleep?: (ms: number, signal: AbortSignal) => Promise<void>
     persist?: () => Promise<void>

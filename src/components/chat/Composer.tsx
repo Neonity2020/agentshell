@@ -71,7 +71,8 @@ export function Composer({ draft, onChange, onSend, onStop, disabled, sending, c
       onDrop={(event) => {
         if (!event.dataTransfer.files.length) return
         event.preventDefault()
-        attach(event.dataTransfer.files)
+        // React also bubbles drops from dialogs rendered in a portal outside the composer.
+        if (event.nativeEvent.composedPath().includes(event.currentTarget)) attach(event.dataTransfer.files)
       }}
     >
       {error && (

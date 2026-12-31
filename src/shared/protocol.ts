@@ -173,6 +173,19 @@ export const botNameSchema = z
       .max(48)
       .regex(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} _-]*$/u),
   )
+export const settingsQuerySchema = z.strictObject({ bot: botNameSchema.optional() })
+const personaText = z
+  .string()
+  .trim()
+  .refine((value) => !value.includes('\0'))
+const personaLine = personaText.regex(/^[^\r\n\u2028\u2029]*$/)
+export const botPersonaSchema = z.strictObject({
+  role: personaLine.max(120),
+  style: personaLine.max(240),
+  instructions: personaText.max(4000),
+})
+export type BotPersona = z.infer<typeof botPersonaSchema>
+export const emptyPersona: BotPersona = { role: '', style: '', instructions: '' }
 export const pathParam = z
   .string()
   .min(1)

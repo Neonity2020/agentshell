@@ -136,7 +136,7 @@ export function listBots(home: string) {
     .sort()
 }
 
-async function workspace(home: string, cwd?: string, name?: string) {
+export async function workspace(home: string, cwd?: string, name?: string) {
   const root = join(await realpath(home), 'bots')
   if (cwd !== undefined) {
     if (name !== undefined) throw new ApiError('bad_request', 'Choose either a bot or a project directory.')

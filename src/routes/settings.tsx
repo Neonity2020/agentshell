@@ -1,7 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, Link, Outlet, useMatch } from '@tanstack/react-router'
 import { useContext, useState } from 'react'
 import { DeepSeekSetupDialog } from '../components/layout/DeepSeekSetup'
+import { Icon } from '../components/layout/Icon'
 import { ModelField, parseModel } from '../components/layout/ModelField'
 import { ProviderSetup } from '../components/layout/ProviderSetup'
 import { Header, parseTheme, ThemePreference, Toasts } from '../components/layout/Status'
@@ -9,8 +10,10 @@ import { apiFetch, errorMessage, post } from '../lib/api'
 import { modelName } from '../lib/format'
 import { Language, useMessages } from '../lib/i18n'
 import { localeNames, type Notice, noticeText } from '../lib/messages'
+import { personaMessages } from '../lib/persona-messages'
 import { useSettings } from '../lib/session'
 import { builtinProviders, localeSchema, type Settings, settingsSchema, updateSettingsSchema } from '../shared/protocol'
+import '../components/layout/persona.css'
 
 export function InterfaceSettings({
   desktop = typeof window !== 'undefined' && !!window.agentShell,
@@ -283,11 +286,23 @@ function SettingsForm({ initial }: { initial: Settings }) {
 
 function SettingsPage() {
   const t = useMessages()
+  const p = personaMessages[useContext(Language)]
+  const persona = useMatch({ from: '/settings/persona', shouldThrow: false })
   const { data, error, isLoading, refetch } = useSettings()
   return (
     <>
       <Header title={t.settings} connection={error ? 'closed' : isLoading ? 'connecting' : 'live'} />
-      <section className="settings-page">
+      <nav className="settings-nav settings-form column" aria-label={t.settings}>
+        <Link to="/settings" activeOptions={{ exact: true }}>
+          <Icon name="settings" />
+          {p.general}
+        </Link>
+        <Link to="/settings/persona">
+          <Icon name="persona" />
+          {p.page}
+        </Link>
+      </nav>
+      <section className="settings-page" hidden={!!persona}>
         <InterfaceSettings />
         {isLoading && <p className="column muted">{t.loadingSettings}</p>}
         {error && (
@@ -300,6 +315,7 @@ function SettingsPage() {
         )}
         {data && <SettingsForm initial={data} />}
       </section>
+      <Outlet />
     </>
   )
 }
