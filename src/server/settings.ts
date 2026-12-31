@@ -3,8 +3,12 @@ import { z } from 'zod'
 import { configSchema, createProvider, credentials } from '../agent/provider'
 import type { Provider } from '../agent/types'
 import {
+  type BotPersona,
+  botNameSchema,
+  botPersonaSchema,
   builtinProviders,
   type CredentialSource,
+  emptyPersona,
   type ModelInfo,
   type ModelRef,
   type Settings,
@@ -15,7 +19,11 @@ import { createRedactorWithValues } from './auth'
 import { agentSettings, ConfigError, contextWindowFor, readAgentConfig } from './config'
 import { readPrivateJson, writeFileAtomic } from './fs'
 import { ApiError } from './http'
-import type { SessionStore } from './store'
+import { type SessionStore, workspace } from './store'
+
+const personasSchema = z
+  .array(z.strictObject({ bot: botNameSchema, persona: botPersonaSchema }))
+  .refine((entries) => new Set(entries.map(({ bot }) => bot)).size === entries.length)
 
 function readAuth(home: string): Record<string, string> {
   try {
@@ -96,8 +104,51 @@ export class SettingsStore {
     })
   }
 
+  private serialize<T>(write: () => Promise<T>) {
+    const result = this.writing.then(write)
+    // A failed write is returned to its caller and must not block later updates.
+    this.writing = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
+  }
+
+  private personas() {
+    try {
+      return personasSchema.parse(readPrivateJson(join(this.home, 'bot-personas.json')))
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+      throw new ApiError('conflict', 'Expected a valid, private bot-personas.json file.')
+    }
+  }
+
+  private checkPersona(persona: BotPersona) {
+    if (Object.values(persona).some((value) => this.redact(value) !== value))
+      throw new ApiError('bad_request', 'Remove credentials from the bot persona.')
+    return persona
+  }
+
+  persona(bot: string) {
+    const entry = this.personas().find((item) => item.bot === bot)
+    return this.checkPersona(entry?.persona ?? emptyPersona)
+  }
+
+  setPersona(bot: string, persona: BotPersona) {
+    return this.serialize(async () => {
+      this.checkPersona(persona)
+      const entries = this.personas().filter((item) => item.bot !== bot)
+      if (Object.values(persona).some(Boolean)) {
+        await workspace(this.home, undefined, bot)
+        entries.push({ bot, persona })
+      }
+      await writeFileAtomic(join(this.home, 'bot-personas.json'), `${JSON.stringify(entries, null, 2)}\n`)
+      return persona
+    })
+  }
+
   update(patch: SettingsUpdate) {
-    const result = this.writing.then(async () => {
+    return this.serialize(async () => {
       const current = readAgentConfig(this.home)
       const next = { ...current, ...patch }
       if (patch.providers) {
@@ -118,16 +169,10 @@ export class SettingsStore {
       this.filter = this.redactor()
       return this.view()
     })
-    // A failed write is returned to its caller and must not block later updates.
-    this.writing = result.then(
-      () => undefined,
-      () => undefined,
-    )
-    return result
   }
 
   setCredential(provider: string, apiKey: string | null, baseURL?: string): Promise<Settings> {
-    const result = this.writing.then(async () => {
+    return this.serialize(async () => {
       // Another settings tab may have changed the destination between the two saves.
       if (baseURL && baseURL !== this.config.providers[provider]?.baseURL)
         throw new ApiError('conflict', 'The provider address changed. Reload Settings and try again.')
@@ -141,16 +186,10 @@ export class SettingsStore {
       this.filter = this.redactor()
       return this.view()
     })
-    // A failed write is returned to its caller and must not block later updates.
-    this.writing = result.then(
-      () => undefined,
-      () => undefined,
-    )
-    return result
   }
 
   options(store: SessionStore) {
-    const { model } = store.meta
+    const { model, bot } = store.meta
     const { compactionModel, compactionThreshold } = this.config
     // History must open even when the provider has no credentials yet.
     const providerFor = (ref: ModelRef): Provider =>
@@ -168,6 +207,16 @@ export class SettingsStore {
     const summary = compactionModel?.provider === model.provider ? compactionModel : undefined
     return {
       provider: providerFor(model),
+      getPersona: () => {
+        if (!bot) return
+        try {
+          return this.persona(bot)
+        } catch (error) {
+          // Let the turn record the user's message before reporting a configuration error.
+          if (error instanceof ApiError) return error
+          throw error
+        }
+      },
       contextWindow: contextWindowFor(this.config, model),
       compactionThreshold,
       compactionModel: summary,

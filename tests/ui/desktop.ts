@@ -255,6 +255,9 @@ try {
   }
   await message.fill('Unsent text')
   const origin = await page.evaluate(() => performance.timeOrigin)
+  await page.getByRole('button', { name: 'Bot persona' }).click()
+  const persona = page.getByRole('dialog', { name: 'Bot persona' })
+  await persona.getByLabel('Role', { exact: true }).fill('语言导师')
   let newStreams = 0
   page.on('request', (request) => {
     if (new URL(request.url()).pathname.endsWith('/events')) newStreams++
@@ -264,6 +267,11 @@ try {
     const languages = view?.items.find((item) => item.label === 'Language')?.submenu
     languages?.items.find((item) => item.label === '简体中文')?.click()
   })
+  const translated = page.getByRole('dialog', { name: '人格设定' })
+  assert.equal(await translated.getByLabel('角色定位').inputValue(), '语言导师')
+  await translated.getByLabel('表达风格').fill('简洁')
+  await translated.getByRole('button', { name: '保存设定' }).click()
+  await translated.waitFor({ state: 'hidden' })
   await page.getByLabel('上下文用量').waitFor()
   await page.getByRole('heading', { name: 'Bot 合集' }).waitFor()
   await page.getByRole('link', { name: '新建 Bot 对话' }).waitFor()
@@ -278,12 +286,17 @@ try {
   await page.reload()
   await connected('已连接')
   await hasDraft('Unsent text')
+  await page.getByRole('button', { name: '人格设定' }).click()
+  assert.equal(await translated.getByLabel('表达风格').inputValue(), '简洁')
+  await translated.getByRole('button', { name: '取消' }).click()
+  await translated.waitFor({ state: 'hidden' })
   const rawState = readFileSync(desktopStateFile, 'utf8')
   const parsedState = JSON.parse(rawState)
   assert.equal(parsedState.locale, 'zh-CN')
   assert.equal(parsedState.lastFolder, f.cwd)
   assert(parsedState.bounds?.width >= 760 && parsedState.bounds?.height >= 520)
   assert(!rawState.includes('Unsent text'))
+  assert(!rawState.includes('语言导师'))
   assert(!rawState.includes('token'))
   console.log('Desktop launch, commands, close-to-hide, directory persistence and drafts passed. Checking version…')
   const loaded = await page.evaluate(() => performance.timeOrigin)

@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.15 · 状态：侧栏支持 Bot 合集与独立的新建入口
+> 版本：v1.16 · 状态：支持按 Bot 设定人格
+>
+> **v1.16**：欢迎页和 Bot 对话可编辑角色定位、表达风格和行为偏好。同名 Bot 的所有对话从下一轮起共用设置。
+> 显式项目和未设定人格的 Bot 沿用原提示。工具、事件和 HTTP 路径不变。
 >
 > **v1.15**：侧栏按 Bot 折叠、计数和搜索未归档对话，项目仍按目录分组（§11.1、§11.6）。
 > 「新建 Bot 对话」和「新建项目」共用欢迎页与首条消息发送流程，支持直接在已有项目目录中新建对话。
@@ -258,11 +261,12 @@ agentshell/
 │   ├── routes/                    # 页面：__root.tsx, index.tsx, s.$sessionId.tsx, settings.tsx
 │   ├── components/
 │   │   ├── chat/                  # Transcript, UserMessage, AssistantMessage, Reasoning, ToolGroup, ToolCard, Composer, ...
-│   │   └── layout/                # Sidebar, ProjectOptions, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField, ProviderSetup
+│   │   └── layout/                # Sidebar, ProjectOptions, BotPersona, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField, ProviderSetup
 │   └── lib/
 │       ├── api.ts                 # fetch 封装（带 token、错误归一）
 │       ├── messages.ts            # 桌面原生界面和 SPA 共用的中英文文案
 │       ├── provider-messages.ts   # 模型服务商的中英文文案
+│       ├── persona-messages.ts    # Bot 人格设定的中英文文案
 │       ├── i18n.ts                # React 界面语言上下文
 │       ├── token.ts               # 启动链接与浏览器凭据
 │       ├── session.ts             # 打开会话、订阅与首条消息交接
@@ -308,6 +312,7 @@ agentshell/
 $AGENTSHELL_HOME/                      # 默认 ~/.agentshell，0700
 ├── config.json                        # 全局设置（§9.6）
 ├── auth.json                          # 可选：API key（0600）
+├── bot-personas.json                  # 可选：按 Bot 名保存的人格设定（0600，§9.6）
 ├── server.json                        # 运行中服务 {port,token,pid,version,startedAt}（0600）
 ├── startup.lock                       # 后台启动器互斥，READY 或启动失败后释放
 ├── bots/<bot>/                        # 每个 Bot 独立的持久工作目录，0700，同一 Bot 跨会话共享
@@ -568,6 +573,7 @@ interface RunTurnInput {
     lastContextTokens?: number; compactionThreshold?: number; compactionProvider?: Provider
     retryMax?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void>
     persist?: () => Promise<void>; beforeModel?: () => Promise<void>
+    persona?: BotPersona | Error
     allowedTools?: ReadonlySet<string>
     onModelCall?: (usage: Usage, status: 'ok' | 'error' | 'aborted', latencyMs: number, usedTokens?: number,
       purpose?: 'compaction') => void
@@ -667,7 +673,7 @@ END（唯一出口，所有路径都经过）:
 
 ### 7.5 系统提示与首条消息（`prompt.ts`）
 
-系统提示是模板（`src/agent/prompt.ts` 里的字符串常量），**不包含**动态信息：
+系统提示使用固定的基础模板（`src/agent/prompt.ts`），未设定人格时内容保持不变。
 
 ```
 You are a coding agent working in {cwd}. You complete the user's task by reading files, editing them and running commands with the tools provided.
@@ -678,6 +684,12 @@ Rules:
 - When the task is done, reply without a tool call and say what you produced and where.
 - If a tool result looks truncated, read the full output file it names before guessing.
 ```
+
+Bot 对话在每轮开始、创建工作区快照之前读取一次 §9.6 的人格设定，排队的后续消息在实际派发时读取。
+读取失败时保留用户消息、报告错误并结束本轮，不调用模型。读取成功后把非空字段以角色、风格、偏好顺序追加到基础规则后。
+这些内容作为偏好发送给当前模型，不改变工具权限、审批或基础规则。一次回复的各步和重试沿用同一份设定，
+自动摘要仍用专用提示。保存或清空对同名 Bot 新旧会话的下一轮生效，CLI 与服务共用实现。
+不向项目和无 Bot 名称的旧会话注入人格，不将设定作为消息、历史、日志或事件字段写入。
 
 首条用户消息之前注入一个 `<context>` 块（只注入一次，作为第一条 user 消息的前缀）：
 
@@ -898,8 +910,8 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 | 13 | POST | `/api/sessions/:id/undo` | `{}` | `{restored: string[], removed: string[]}` | 恢复到最近 checkpoint（§10.3） |
 | 14 | POST | `/api/sessions/:id/tickets` | `{scope: string}` | `{ticket: string, expiresAt: number}` | 仅用于浏览器原生加载的 URL（§12.2） |
 | 15 | GET | `/api/sessions/:id/file?path=&ticket=` | — | 原始字节（按扩展名给 content-type） | 只读、路径沙箱内、≤ 2MB 文本 / 4MB 图片；禁止执行 HTML/SVG |
-| 16 | GET | `/api/settings` | — | `Settings` | §9.6，合并默认值 |
-| 17 | PUT | `/api/settings` | `Partial<Settings>` | `Settings` | zod 校验；改 `defaultModel` 只影响新会话 |
+| 16 | GET | `/api/settings` | — | `Settings` 或 `BotPersona` | §9.6，带 `?bot=名称` 时仅读取该 Bot 人格 |
+| 17 | PUT | `/api/settings` | `Partial<Settings>` 或 `BotPersona` | `Settings` 或 `BotPersona` | 带 `?bot=名称` 时仅保存该 Bot 人格；改 `defaultModel` 只影响新会话 |
 | 18 | POST | `/api/sessions/:id/model` | `{model: ModelRef}` | `{state: SessionState}` | 空闲时切模型；busy 时 409 |
 | 19 | POST | `/api/settings/credentials` | `{provider: string, apiKey: string \| null, baseURL?: string}` | `Settings` | 仅写不回显：原子写入 `auth.json`（0600）并立即刷新内存凭据与脱敏器；`null` 清除已保存的 key。第三方设置表单写入密钥时带上预期地址，若配置地址已变则返回 409，不写入。 |
 
@@ -927,6 +939,14 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 6. 重启后首次取得写锁时处理 §7.6 的未结束 turn。旧版 M1 无 `usage` 时按历史汇总，无 checkpoint 时在下次发送前建立基线。
 
 ### 9.6 Settings（`config.json` 的可编辑视图）
+
+**Bot 人格**：接口 16、17 可用查询参数 `bot` 选择人格视图，名称按 §6.2 校验。不带参数时沿用全局设置，
+其中不包含人格。人格视图只接受和返回 `BotPersona = {role: string, style: string, instructions: string}`。
+角色定位和表达风格分别为最多 120 和 240 个字符的单行文本，行为偏好支持多行，最多 4000 个字符。
+各字段去除首尾空白，拒绝空字符、已知凭据和额外字段。未配置时三项均为空串，全部留空保存即清除。
+以 `{bot: string, persona: BotPersona}[]` 保存到工作目录外的 `bot-personas.json`，服务内串行原子写入。
+读取不创建目录，首次保存非空人格按 §6.2 创建工作空间，无需创建对话。损坏或不安全的文件拒绝读取和覆盖。
+删除会话、撤销工作区变更不影响人格。人格不代替全局和工作目录的指令文件。
 
 ```ts
 interface Settings {
@@ -1049,6 +1069,9 @@ Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位�
   两处路径输入框在 Windows 桌面端显示 Windows 路径示例，其他环境显示 POSIX 路径示例。
 
 从侧栏或桌面菜单开始新对话后，焦点回到消息框。欢迎页的工作空间选择器仍可双向切换。
+欢迎页选中 Bot 后及已有 Bot 对话的输入框旁显示「人格设定」。对话框标明当前 Bot 和生效范围，
+加载失败可重试，成功后焦点落在角色定位，支持编辑、填入示例、清空后保存和取消。切换语言及保存失败保留编辑内容。
+对话框内的操作（包括拖入文件）不改变聊天草稿和附件。输入框旁的长 Bot 名称优先截短，保留审批模式提示。
 项目只提交 `cwd`，Bot 只提交 `bot`。空白路径在选择时提示，无效目录在发送时保留草稿并报错，禁止回退到 Bot。
 桌面端保存和恢复最近项目时，按实际路径排除 Bots 根目录、子目录及指向它们的链接。无效选择保留原有最近项目。
 侧栏分为「Bot 合集」和「项目」（§11.6）。会话输入框显示 Bot 名或项目名，悬停可查看真实路径。
@@ -1282,6 +1305,7 @@ const fake = scriptedProvider([
 | 第三方模型 | 离线验证三种协议的请求地址、认证、模型 ID 和流式响应。覆盖凭据隔离、配置校验、保存后重载、模型候选和设置页添加、编辑与移除密钥。 |
 | Bots 工作空间 | 同名共享文件、异名隔离、默认名称大小写冲突、工作目录列表、写入和快照撤销、重新打开和删除保留文件、显式项目和旧会话兼容、CLI 选择 Bot、桌面最近项目排除 Bot 目录和浏览器选择器 |
 | Bot 合集 | 按 Bot 计数与排序、超过 50 条、排除归档、同名项目分离、独立折叠、搜索定位当前会话、追问和切换会话时的运行指示、首条消息失败仍可见、删除后更新、桌面中英文切换 |
+| Bot 人格 | 读取与保存校验、私有文件保护、跨会话与重启、撤销与删除保留人格、不同 Bot 和项目隔离、快照与重试期间固定、排队与下一轮生效、自动摘要隔离、CLI、提示快照、编辑与取消、清空和保存失败重试 |
 | 新建对话 | 空侧栏双入口、取消保留草稿、空白路径提示、项目和最近目录同时可选、从已有项目新建、输入焦点、目录错误不回退、切回未发送过消息的 Bot、桌面端浏览目录与中英文入口 |
 | `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；`maxSteps`：最后一步的 tool_call 不执行、补 `step_limit` 结果。**队列去向**：turn 以 `done`/`max_steps` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
 | `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |

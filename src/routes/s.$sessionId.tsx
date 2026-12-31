@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Composer } from '../components/chat/Composer'
 import { ApprovalBar } from '../components/chat/Tools'
 import { Transcript } from '../components/chat/Transcript'
+import { PersonaButton } from '../components/layout/BotPersona'
 import { ChangesPanel, OpenFile, type PanelView } from '../components/layout/ChangesPanel'
 import { Icon } from '../components/layout/Icon'
 import { SessionModel } from '../components/layout/ModelField'
@@ -151,6 +152,7 @@ function Chat({ id }: { id: string }) {
                       <Icon name={state.bot ? 'bot' : 'folder'} />
                       {state.bot ? `Bots · ${state.bot}` : folder(state.cwd)}
                     </span>
+                    {state.bot && <PersonaButton bot={state.bot} notify={setToast} />}
                     <span>{state.approvalMode === 'auto' ? t.autoApproval : t.askApproval}</span>
                   </>
                 )}

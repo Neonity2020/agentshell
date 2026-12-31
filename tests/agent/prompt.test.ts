@@ -8,6 +8,19 @@ test('system prompt has a stable prefix', () => {
   expect(buildSystemPrompt('/project')).toMatchSnapshot()
 })
 
+test('personas append only configured preferences after the base rules', () => {
+  const empty = { role: '', style: '', instructions: '' }
+  expect(buildSystemPrompt('/project', empty)).toBe(buildSystemPrompt('/project'))
+  expect(buildSystemPrompt('/project', { ...empty, style: '直截了当' })).not.toContain('Role:')
+  expect(
+    buildSystemPrompt('/project', {
+      role: 'Tutor',
+      style: '直截了当',
+      instructions: 'Give an example.\nAsk a question.',
+    }),
+  ).toMatchSnapshot()
+})
+
 test('environment and instructions appear once from home to git root to cwd', async () => {
   using f = fixture()
   const cwd = join(f.cwd, 'sub')

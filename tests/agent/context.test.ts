@@ -62,12 +62,15 @@ test('exactly at the threshold skips compression, just above it uses only the le
     f.input.deps.contextWindow = 2 * (estimate - extra)
     f.input.deps.compactionThreshold = 0.5
     f.input.deps.compactionProvider = summaries
+    f.input.deps.persona = { role: 'Technical editor', style: '', instructions: '' }
     const end = await f.run()
     expect(end).toMatchObject({ type: 'turn_end', status: 'done' })
     expect(summaries.requests).toHaveLength(extra)
     expect(f.provider.requests).toHaveLength(1)
     if (extra) {
       expect(summaries.requests[0]).toMatchObject({ tools: [], messages: [first] })
+      expect(summaries.requests[0]?.system).not.toContain('Technical editor')
+      expect(f.provider.requests[0]?.system).toContain('Technical editor')
       expect(end).toMatchObject({ usage: { inputTokens: 48, outputTokens: 3 } })
       expect(f.input.transcript[0]?.parts[0]).toMatchObject({ text: '[Summary of earlier conversation]\nshort' })
       expect(f.input.transcript[2]).toBe(call)

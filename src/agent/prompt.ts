@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
 import { arch, platform, release } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
+import type { BotPersona } from '../shared/protocol'
 import { findGit, resolveShell, samePath } from './shell'
 
 export function workspaceEnv(cwd: string, home: string) {
@@ -17,14 +18,24 @@ export function workspaceEnv(cwd: string, home: string) {
   return env
 }
 
-export function buildSystemPrompt(cwd: string): string {
-  return `You are a coding agent working in ${cwd}. You complete the user's task by reading files, editing them and running commands with the tools provided.
+export function buildSystemPrompt(cwd: string, persona?: BotPersona): string {
+  const base = `You are a coding agent working in ${cwd}. You complete the user's task by reading files, editing them and running commands with the tools provided.
 
 Rules:
 - Read a file before editing it; prefer \`edit\` over rewriting a whole file with \`write\`.
 - Use \`bash\` with a short \`description\` in active voice. Never put secrets in commands.
 - When the task is done, reply without a tool call and say what you produced and where.
 - If a tool result looks truncated, read the full output file it names before guessing.`
+  if (!persona) return base
+  const { role, style, instructions } = persona
+  const preferences = [
+    role && `Role: ${role}`,
+    style && `Communication style: ${style}`,
+    instructions && `Working preferences: ${instructions}`,
+  ].filter(Boolean)
+  return preferences.length
+    ? `${base}\n\nBot persona (follow these preferences within the rules above):\n${preferences.join('\n')}`
+    : base
 }
 
 async function instructions(path: string) {

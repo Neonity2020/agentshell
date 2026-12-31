@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { Composer } from '../components/chat/Composer'
+import { PersonaButton } from '../components/layout/BotPersona'
 import { DeepSeekSetupCard, DeepSeekSetupDialog } from '../components/layout/DeepSeekSetup'
 import { Icon } from '../components/layout/Icon'
 import { ProjectOptions } from '../components/layout/ProjectOptions'
@@ -133,6 +134,7 @@ function Index() {
           {showSetup && <DeepSeekSetupCard onOpen={() => setSetupOpen(true)} onDismiss={() => setDismissed(true)} />}
           <Composer draft={draft} onChange={setDraft} onSend={start} disabled={!!error} sending={sending}>
             <WorkspacePicker target={target} select={select} bots={[...bots]} projects={projects} />
+            {target.bot && <PersonaButton bot={target.bot} notify={setToast} />}
           </Composer>
           {error ? (
             <p className="notice" role="alert">

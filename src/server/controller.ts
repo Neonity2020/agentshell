@@ -28,6 +28,7 @@ interface ControllerOptions {
   compactionModel?: ModelRef
   compactionProvider?: Provider
   compactionThreshold?: number
+  getPersona?: () => RunTurnInput['deps']['persona']
   pricing?: PricingTable
   requestApproval?: RunTurnInput['requestApproval']
   onEvent?: (event: WireEvent) => void
@@ -366,6 +367,7 @@ export class SessionController {
     this.lastError = null
     store.check()
     this.save('running', this.seq, turn)
+    const persona = options.getPersona?.()
     let turnCost = 0
     if (turn === 1 && !store.meta.title && entry.text) {
       store.meta.title = Array.from(store.redact(entry.text)).slice(0, 60).join('')
@@ -389,6 +391,7 @@ export class SessionController {
       takeSteers: () => this.takeSteers(),
       deps: {
         home: store.home,
+        persona,
         turn,
         contextWindow: options.contextWindow,
         compactionProvider: options.compactionProvider,
@@ -550,7 +553,6 @@ export class SessionController {
     }
     throw new Error('Turn ended without a final event.')
   }
-
   private publishChanges(turn: number, changes: Awaited<ReturnType<Snapshots['changes']>>) {
     const at = Date.now()
     this.store.append(turn, at, 'changes', changes)

@@ -98,7 +98,7 @@
 }
 .settings-form input:where(:not([type="checkbox"])),
 .settings-form select,
-.model-dialog input,
+.model-dialog :is(input, textarea),
 .files-form input {
   min-width: 0;
   width: 100%;
@@ -221,13 +221,13 @@
 }
 .settings-form input:where(:not([type="checkbox"])):where(:hover:not(:disabled)),
 .settings-form select:where(:hover:not(:disabled)),
-.model-dialog input:where(:hover:not(:disabled)),
+.model-dialog :is(input, textarea):where(:hover:not(:disabled)),
 .files-form input:where(:hover:not(:disabled)) {
   border-color: color-mix(in srgb, var(--fg) 16%, var(--edge));
 }
 .settings-form input:where(:not([type="checkbox"])):where(:focus),
 .settings-form select:where(:focus),
-.model-dialog input:where(:focus),
+.model-dialog :is(input, textarea):where(:focus),
 .files-form input:where(:focus) {
   border-color: color-mix(in srgb, var(--fg) 26%, var(--edge));
 }
@@ -270,6 +270,61 @@
 }
 .model-dialog .danger {
   color: var(--danger);
+}
+.persona-button {
+  padding-inline: 4px;
+  flex: none;
+}
+.persona-button + span {
+  flex: none;
+}
+@container (max-width: 450px) {
+  .composer-bar:has(.persona-button) {
+    flex-wrap: wrap;
+    gap: var(--gap);
+  }
+}
+.persona-dialog {
+  width: min(510px, 94%);
+  max-height: 90dvh;
+}
+@media (max-height: 580px) {
+  .persona-dialog {
+    --pad: 10px;
+    padding-block: var(--pad);
+  }
+}
+.persona-dialog h2 {
+  flex: none;
+}
+.persona-dialog :where(header) span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+}
+.persona-dialog header svg {
+  vertical-align: text-bottom;
+  margin-right: 6px;
+}
+.persona-dialog textarea {
+  resize: vertical;
+  min-height: 96px;
+}
+.persona-dialog :is(input, textarea)::placeholder {
+  color: var(--muted);
+}
+.persona-dialog :is(input, textarea):focus {
+  border-color: var(--accent);
+}
+.persona-dialog .form-actions {
+  flex-wrap: wrap;
+}
+.persona-dialog .form-actions button:first-child {
+  margin-right: auto;
 }
 .model-button {
   min-width: 32px;

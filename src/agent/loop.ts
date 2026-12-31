@@ -341,12 +341,13 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
   try {
     await deps.beforeModel?.()
     yield user(input.userText, input.images, start)
+    if (deps.persona instanceof Error) throw deps.persona
     const original = transcript.at(-1)
     let lastUsed = deps.lastContextTokens ?? 0
     let compactionFailed = false
     const home = deps.home ?? process.env.AGENTSHELL_HOME ?? dirname(dirname(input.sessionDir))
+    const system = buildSystemPrompt(cwd, deps.persona)
     const context = await buildContextBlock(cwd, home, start)
-    const system = buildSystemPrompt(cwd)
     const schemas = toolJsonSchemas(tools)
     function request(): ModelRequest {
       const messages = transcript.slice()

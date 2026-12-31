@@ -1,14 +1,25 @@
-import { setCredentialSchema, switchModelSchema, updateSettingsSchema } from '../../shared/protocol'
+import {
+  botPersonaSchema,
+  setCredentialSchema,
+  settingsQuerySchema,
+  switchModelSchema,
+  updateSettingsSchema,
+} from '../../shared/protocol'
 import { ConfigError } from '../config'
-import { ApiError, body, json } from '../http'
+import { ApiError, body, json, query } from '../http'
 import type { Router } from '../router'
 import type { RouteDeps } from './index'
 
 export function registerSettingsRoutes(router: Router, { hub }: RouteDeps) {
-  router.add('GET', '/api/settings', () => json(hub.settings.view()))
-  router.add('PUT', '/api/settings', async (req) =>
-    json(await hub.settings.update(await body(req, updateSettingsSchema))),
-  )
+  router.add('GET', '/api/settings', (req) => {
+    const { bot } = query(req, settingsQuerySchema)
+    return json(bot ? hub.settings.persona(bot) : hub.settings.view())
+  })
+  router.add('PUT', '/api/settings', async (req) => {
+    const { bot } = query(req, settingsQuerySchema)
+    if (bot) return json(await hub.settings.setPersona(bot, await body(req, botPersonaSchema)))
+    return json(await hub.settings.update(await body(req, updateSettingsSchema)))
+  })
   router.add('POST', '/api/settings/credentials', async (req) => {
     const { provider, apiKey, baseURL } = await body(req, setCredentialSchema)
     try {
