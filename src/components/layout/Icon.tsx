@@ -6,6 +6,7 @@ const icons = {
   keyboard: 'M2 5h20v14H2ZM6 9h.1m4 0h.1m4 0h.1m4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 15h8',
   folder: 'M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm0 4h18',
   chat: 'M21 14a4 4 0 0 1-4 4H9l-6 3V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z',
+  bot: 'M12 3v4M9 3h3M7 7h10a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3ZM9 12v3m6-3v3M2 12v3m20-3v3',
   down: 'm6 9 6 6 6-6',
   send: 'M12 20V4m-7 7 7-7 7 7',
   stop: 'M6 6h12v12H6Z',

@@ -69,6 +69,7 @@ function AppShell() {
     void navigate({ to: '/settings' })
   })
   useDesktopCommand('new-session', () => {
+    notifyFolderSelected('')
     void navigate({ to: '/' }).then(() => {
       requestAnimationFrame(() => document.querySelector('textarea')?.focus())
     })
@@ -78,7 +79,6 @@ function AppShell() {
       ?.pickFolder()
       .then((path) => {
         if (!path) return
-        window.agentShell?.rememberFolder(path)
         notifyFolderSelected(path)
         void navigate({ to: '/' })
       })

@@ -84,7 +84,7 @@ export class SessionController {
     this.contextTokens = lastContextTokens
     this.usage = usage ?? { inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: totalCostUsd }
     this.lastError = lastError ?? null
-    this.snapshots = new Snapshots(store.home, this.cwd, this.dir, turn)
+    this.snapshots = new Snapshots(store.home, this.cwd, this.dir, turn, store.meta.bot)
     if (status === 'running') this.phase = 'thinking'
   }
 

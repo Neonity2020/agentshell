@@ -17,6 +17,21 @@ Dependencies flow strictly downward:
 
 State is stored under `$AGENTSHELL_HOME` (default `~/.agentshell`, mode `0700`) as JSON/JSONL files and private bare git directories under `snapshots/`. No database is used.
 
+## Bot workspaces
+
+New chats start in **Bots · Default**. Open the workspace picker below the message box to choose an existing bot
+or enter a name and click **Use bot**. On case-insensitive filesystems, use the spelling **Default** for the built-in bot.
+The picker remembers your choice while you navigate the app. Sending the first message creates
+`$AGENTSHELL_HOME/bots/<name>/`. Use **New session** to start another conversation with the same bot.
+
+Chats with the same bot share working files, including changes made by other chats. They have separate conversations,
+attachments, approvals and tool outputs. Undo restores the entire shared folder to the selected checkpoint, including
+later edits from other chats. Deleting a chat leaves the bot and its files in place.
+
+Choose a project explicitly to work in an existing directory. Existing sessions keep their original directories.
+The desktop app keeps the last project available in the picker. It opens new chats in a bot workspace by default.
+Workspace selection sets the working directory. Bash still runs with your OS user's permissions.
+
 ## Requirements
 
 - **OS**: macOS or Linux (v1's `bash` tool runs `bash -lc` and kills detached process groups; Windows is not supported).
@@ -63,6 +78,14 @@ bun run desktop
 Builds the SPA and launches Electron backed by `bun src/server/main.ts --background`. Closing the window hides it to the Dock/tray so running tasks continue; normal quit leaves the daemon alive, while the menu/tray also offers **Restart Local Server** and **Quit AgentShell Completely**. The desktop UI supports instant switching between **English** and **简体中文** from Settings → Interface or **View → Language** (the browser UI stays English).
 
 ### CLI
+
+Use `--bot NAME` for a shared bot folder. The CLI prints the workspace path to stderr.
+Omit both options to use `Default`, or pass `--cwd .` to work in the current project.
+
+```bash
+bun run cli -- --bot Notes -p "Create a reading list in reading.md"
+bun run cli -- --bot Notes -p "Summarize reading.md"
+```
 
 Headless single task (human-readable events on stderr, final answer on stdout; exit `0` done, `1` error, `130` interrupted):
 

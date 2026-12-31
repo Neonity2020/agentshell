@@ -4,17 +4,21 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   type Stats,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, sep } from 'node:path'
 import { z } from 'zod'
 import { addUsage, closeOpenToolCalls } from '../agent/loop'
 import {
+  botNameSchema,
+  DEFAULT_BOT,
   type JournalFields,
   type JournalRecord,
   journalSchema,
@@ -106,12 +110,50 @@ export function sessionDir(home: string, id: string) {
   return join(home, 'sessions', id)
 }
 
+export function listBots(home: string) {
+  const root = join(home, 'bots')
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return []
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && botNameSchema.safeParse(entry.name).data === entry.name)
+    .map((entry) => entry.name)
+    .sort()
+}
+
+async function workspace(home: string, cwd?: string, name?: string) {
+  const root = join(await realpath(home), 'bots')
+  if (cwd !== undefined) {
+    if (name !== undefined) throw new ApiError('bad_request', 'Choose either a bot or a project directory.')
+    const path = await realpath(cwd).catch(() => null)
+    if (!path || !(await stat(path)).isDirectory()) throw new ApiError('bad_request', 'Expected a working directory.')
+    if (path === root || path.startsWith(root + sep)) throw new ApiError('bad_request', 'Select the bot by name.')
+    return { cwd: path, bot: undefined }
+  }
+  const bot = botNameSchema.parse(name ?? DEFAULT_BOT)
+  await mkdir(root, { recursive: true, mode: 0o700 })
+  const directory = lstatSync(root)
+  if (!directory.isDirectory()) throw new ApiError('forbidden', 'Invalid Bots directory.')
+  const path = join(root, bot)
+  // A first chat named "default" must not block all future chats that omit the bot name.
+  if (
+    bot !== DEFAULT_BOT &&
+    bot.toLowerCase() === DEFAULT_BOT.toLowerCase() &&
+    !existsSync(path) &&
+    lstatSync(join(home, 'BOTS'), { throwIfNoEntry: false })?.ino === directory.ino
+  )
+    throw new ApiError('conflict', 'Use the built-in Default bot or choose a different name.')
+  await mkdir(path, { recursive: true, mode: 0o700 })
+  if (!lstatSync(path).isDirectory() || realpathSync(path) !== path)
+    throw new ApiError('conflict', 'Bot directory unavailable. Choose an existing bot or a different name.')
+  return { cwd: path, bot }
+}
+
 export function readMetadata(dir: string, id: string) {
   if (!existsSync(join(dir, 'session.json'))) throw new ApiError('not_found', 'Session not found.')
   try {
     if (!lstatSync(dir).isDirectory() || !lstatSync(join(dir, '.state')).isDirectory()) throw changed()
     const meta = sessionMetaSchema.parse(readJson(join(dir, 'session.json')))
     if (meta.id !== id || !isAbsolute(meta.cwd)) throw changed()
+    if (meta.bot && meta.cwd !== join(realpathSync(dirname(dirname(dir))), 'bots', meta.bot)) throw changed()
     const file = join(dir, '.state', 'meta.json')
     const state = metadata.parse(
       existsSync(file) ? readJson(file) : { turn: 0, seq: 0, status: 'done', lastContextTokens: 0 },
@@ -128,6 +170,7 @@ export function sessionSummary(state: SessionState): SessionSummary {
     id,
     title,
     cwd,
+    bot: state.bot,
     createdAt,
     updatedAt,
     busy,
@@ -164,20 +207,19 @@ export class SessionStore {
 
   static async create(
     home: string,
-    options: Pick<SessionMeta, 'cwd' | 'model' | 'approvalMode'> & { title?: string },
+    options: Pick<SessionMeta, 'model' | 'approvalMode' | 'bot'> & { cwd?: string; title?: string },
     redact = createRedactor(),
   ) {
     const now = new Date()
     const id = sessionId(now)
-    const cwd = await realpath(options.cwd).catch(() => null)
-    if (!cwd || !(await stat(cwd)).isDirectory()) throw new ApiError('bad_request', 'Expected a working directory.')
     const dir = sessionDir(home, id)
     await mkdir(join(home, 'sessions'), { recursive: true, mode: 0o700 })
+    const target = await workspace(home, options.cwd, options.bot)
     await mkdir(dir, { mode: 0o700 })
-    const meta = {
+    const meta: SessionMeta = {
       ...options,
+      ...target,
       id,
-      cwd,
       title: redact(options.title ?? ''),
       createdAt: now.getTime(),
       updatedAt: now.getTime(),
@@ -297,6 +339,8 @@ export class SessionStore {
     if (writer || this.lock) this.requireWriter()
     try {
       const current = lstatSync(this.journal)
+      if (this.meta.bot && (!lstatSync(this.meta.cwd).isDirectory() || realpathSync(this.meta.cwd) !== this.meta.cwd))
+        throw changed()
       if (
         current.ino !== this.identity.ino ||
         current.dev !== this.identity.dev ||

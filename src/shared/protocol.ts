@@ -129,19 +129,34 @@ export const transcriptSchema = z.array(messageSchema).superRefine((messages, ct
 })
 
 export const sessionIdSchema = z.string().regex(/^\d{8}-\d{6}-[a-f0-9]{6}$/)
+export const DEFAULT_BOT = 'Default'
+export const botNameSchema = z
+  .string()
+  .trim()
+  .transform((name) => name.normalize())
+  .pipe(
+    z
+      .string()
+      .max(48)
+      .regex(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} _-]*$/u),
+  )
 export const pathParam = z
   .string()
   .min(1)
   .refine((s) => !s.includes('\0'))
-export const createSessionSchema = z.strictObject({
-  cwd: pathParam.optional(),
-  title: z.string().trim().optional(),
-  model: modelRefSchema.optional(),
-})
+export const createSessionSchema = z
+  .strictObject({
+    cwd: pathParam.optional(),
+    bot: botNameSchema.optional(),
+    title: z.string().trim().optional(),
+    model: modelRefSchema.optional(),
+  })
+  .refine(({ bot, cwd }) => !bot || !cwd)
 export const sessionMetaSchema = z.object({
   id: sessionIdSchema,
   title: z.string(),
   cwd: pathParam,
+  bot: botNameSchema.optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
   model: modelRefSchema,
@@ -234,7 +249,10 @@ const sessionSummary = sessionMetaSchema.omit({ approvalMode: true }).extend({
   lastMessage: z.string().optional(),
 })
 export type SessionSummary = z.infer<typeof sessionSummary>
-export const sessionListSchema = z.object({ sessions: z.array(sessionSummary) })
+export const sessionListSchema = z.object({
+  sessions: z.array(sessionSummary),
+  bots: z.array(botNameSchema).optional(),
+})
 export const createdSessionSchema = z.object({ session: sessionSummary })
 export const okSchema = z.object({ ok: z.literal(true) })
 export const stateResponseSchema = z.object({ state: sessionState })

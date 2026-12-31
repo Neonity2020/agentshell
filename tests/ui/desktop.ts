@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { _electron } from 'playwright'
 import { readPrivateJson } from '../../src/server/fs'
@@ -37,7 +37,9 @@ try {
     page.waitForFunction((value) => document.querySelector('textarea')?.value === value, text)
   const systemLocale = await desktop.evaluate(({ app }) => app.getLocale())
   const initial = /^zh(?:-|$)/i.test(systemLocale) ? 'zh-CN' : 'en'
-  await page.getByTitle(f.root, { exact: true }).waitFor()
+  const defaultBot = page.locator('.picker summary').getByText('Bots · Default')
+  const project = page.locator('.picker summary').getByText('work', { exact: true })
+  await defaultBot.waitFor()
   assert.equal(await page.locator('html').getAttribute('lang'), initial)
   if (initial === 'zh-CN') {
     await page.getByRole('link', { name: '设置' }).click()
@@ -46,7 +48,7 @@ try {
     await page.getByLabel('Language', { exact: true }).waitFor()
     await page.getByRole('link', { name: 'New session' }).click()
     await page.waitForURL((url) => url.pathname === '/')
-    await page.getByTitle(f.root, { exact: true }).waitFor()
+    await defaultBot.waitFor()
   }
   await connected()
   assert(!page.url().includes('token'))
@@ -68,24 +70,42 @@ try {
     win?.hide()
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
   }, f.cwd)
-  await page.getByLabel('Choose project').click()
+  await page.getByLabel('Choose workspace').click()
+  await page.getByRole('button', { name: f.root, exact: true }).waitFor()
   await page.getByRole('button', { name: 'Browse folders…' }).click()
-  await page.getByTitle(f.cwd, { exact: true }).waitFor()
+  await project.waitFor()
   await page.reload()
   await connected()
-  await page.getByTitle(f.cwd, { exact: true }).waitFor()
+  await defaultBot.waitFor()
+  await page.getByLabel('Choose workspace').click()
+  await page.getByRole('button', { name: f.cwd, exact: true }).click()
+  await project.waitFor()
   assert(existsSync(desktopStateFile))
   assert.equal(statSync(desktopStateFile).mode & 0o777, 0o600)
   assert.equal(JSON.parse(readFileSync(desktopStateFile, 'utf8')).lastFolder, f.cwd)
+  const bots = join(f.home, 'bots')
+  const alias = join(f.root, 'linked-bot')
+  mkdirSync(join(bots, 'Notes'), { recursive: true })
+  symlinkSync(join(bots, 'Notes'), alias)
+  for (const invalid of [bots, join(bots, 'Notes'), alias]) {
+    await page.getByLabel('Choose workspace').click()
+    await page.getByLabel('Project path').fill(invalid)
+    await page.getByRole('button', { name: 'Use path' }).click()
+    await page.getByLabel('Choose workspace').click()
+    await page.getByRole('button', { name: f.cwd, exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: invalid, exact: true }).count(), 0)
+    await page.getByRole('button', { name: 'Default', exact: true }).click()
+    assert.equal(JSON.parse(readFileSync(desktopStateFile, 'utf8')).lastFolder, f.cwd)
+  }
 
   const sendCommand = (command: string) =>
     desktop.evaluate(({ BrowserWindow }, name) => {
       BrowserWindow.getAllWindows()[0]?.webContents.send('command', name)
     }, command)
   await sendCommand('toggle-sidebar')
-  assert.equal(await page.getByRole('button', { name: 'Toggle sidebar' }).getAttribute('aria-expanded'), 'false')
+  await page.getByRole('button', { name: 'Toggle sidebar', expanded: false }).waitFor()
   await sendCommand('toggle-sidebar')
-  assert.equal(await page.getByRole('button', { name: 'Toggle sidebar' }).getAttribute('aria-expanded'), 'true')
+  await page.getByRole('button', { name: 'Toggle sidebar', expanded: true }).waitFor()
   await sendCommand('search')
   await page.getByRole('dialog', { name: 'Search sessions' }).waitFor()
   await page.keyboard.press('Escape')
@@ -120,7 +140,14 @@ try {
   assert.equal(await page.getByLabel('Default model').inputValue(), 'unsaved')
   await sendCommand('new-session')
   await page.waitForURL((url) => url.pathname === '/')
-  await page.getByTitle(f.cwd, { exact: true }).waitFor()
+  await defaultBot.waitFor()
+  await sendCommand('open-folder')
+  await project.waitFor()
+  await sendCommand('new-session')
+  await defaultBot.waitFor()
+  await page.getByLabel('Choose workspace').click()
+  await page.getByLabel('New bot name').fill('小助手')
+  await page.getByRole('button', { name: 'Use bot' }).click()
 
   const hiddenOnClose = await desktop.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0]
@@ -142,7 +169,8 @@ try {
   )
   await message.press('Enter')
   const { session } = createdSessionSchema.parse(await (await created).json())
-  assert.equal(session.cwd, f.cwd)
+  assert.equal(session.bot, '小助手')
+  assert.equal(session.cwd, join(f.home, 'bots', '小助手'))
   await page.waitForURL('**/s/*')
   await connected()
   await hasDraft('')
@@ -169,7 +197,8 @@ try {
     await message.press('Enter')
     await requested
     await page.locator('a.new-session').click()
-    await page.getByLabel('Choose project').waitFor()
+    await page.getByLabel('Choose workspace').waitFor()
+    await page.locator('.picker summary').getByText('Bots · 小助手').waitFor()
     await connected()
     await hasDraft('')
     const early = scenario === 'early return' || scenario === 'newer draft'
@@ -270,10 +299,11 @@ try {
     const home = await restarted.firstWindow({ timeout: 15000 })
     await home.getByText('已连接', { exact: true }).waitFor({ timeout: 8000 })
     assert.equal(await home.locator('html').getAttribute('lang'), 'zh-CN')
-    await home.waitForFunction(
-      (path) => document.querySelector('.picker summary')?.getAttribute('title') === path,
-      f.cwd,
-    )
+    await home.locator('.picker summary').getByText('Bots · Default').waitFor()
+    await home.getByLabel('选择工作空间').click()
+    await home.getByRole('button', { name: f.cwd, exact: true }).waitFor()
+    await home.getByRole('button', { name: '小助手', exact: true }).click()
+    await home.locator('.picker summary').getByText('Bots · 小助手').waitFor()
     await home.getByRole('link', { name: '设置' }).click()
     await home.waitForURL('**/settings')
     assert.equal(await home.getByLabel('语言', { exact: true }).inputValue(), 'zh-CN')

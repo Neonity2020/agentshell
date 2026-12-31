@@ -27,6 +27,7 @@ export class Snapshots {
     private readonly cwd: string,
     sessionDir: string,
     turn?: number,
+    private readonly bot?: string,
   ) {
     this.home = realpathSync(home)
     this.dir = join(this.home, 'snapshots', `${createHash('sha1').update(cwd).digest('hex')}.git`)
@@ -68,7 +69,10 @@ export class Snapshots {
   }
 
   private async init() {
-    if (this.cwd === this.home || this.cwd.startsWith(this.home + sep))
+    if (
+      (this.cwd === this.home || this.cwd.startsWith(this.home + sep)) &&
+      (!this.bot || this.cwd !== join(this.home, 'bots', this.bot))
+    )
       throw new Error('Workspace is inside AgentShell home.')
     if (existsSync(join(this.dir, 'HEAD'))) return
     await mkdir(this.dir, { recursive: true, mode: 0o700 })

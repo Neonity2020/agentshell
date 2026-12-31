@@ -58,6 +58,7 @@ export class Hub {
           id,
           title,
           cwd,
+          bot: meta.bot,
           model,
           createdAt,
           updatedAt,
@@ -75,14 +76,10 @@ export class Hub {
     return sessions.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit)
   }
 
-  async create({
-    cwd = process.cwd(),
-    model = this.settings.config.defaultModel,
-    title,
-  }: z.infer<typeof createSessionSchema>) {
+  async create({ cwd, bot, model = this.settings.config.defaultModel, title }: z.infer<typeof createSessionSchema>) {
     const store = await SessionStore.create(
       this.home,
-      { cwd, model, title, approvalMode: this.settings.config.approvalMode },
+      { cwd, bot, model, title, approvalMode: this.settings.config.approvalMode },
       this.settings.redact,
     )
     const session = this.controller(store)

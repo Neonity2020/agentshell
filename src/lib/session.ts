@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   createdSessionSchema,
+  DEFAULT_BOT,
   type Locale,
   okSchema,
   type QueuedEntry,
@@ -48,24 +49,34 @@ export function useDesktopCommand(command: DesktopCommand, handler: () => void) 
   }, [command])
 }
 
+export type Workspace = { bot: string; cwd?: never } | { cwd: string; bot?: never }
+let activeBot = DEFAULT_BOT
 let pendingFolder: string | undefined
 const folderListeners = new Set<(path: string) => void>()
 
 export function notifyFolderSelected(path: string) {
-  pendingFolder = path
+  pendingFolder = folderListeners.size ? undefined : path
   for (const listener of folderListeners) listener(path)
 }
 
-export function subscribeFolderSelected(listener: (path: string) => void) {
-  folderListeners.add(listener)
-  if (pendingFolder !== undefined) {
-    const next = pendingFolder
-    pendingFolder = undefined
-    listener(next)
+export function useWorkspace() {
+  const [target, setTarget] = useState<Workspace>({ bot: activeBot })
+  useEffect(() => {
+    const listener = (path: string) => setTarget(path ? { cwd: path } : { bot: activeBot })
+    folderListeners.add(listener)
+    if (pendingFolder !== undefined) {
+      listener(pendingFolder)
+      pendingFolder = undefined
+    }
+    return () => {
+      folderListeners.delete(listener)
+    }
+  }, [])
+  function select(next: Workspace) {
+    if (next.bot) activeBot = next.bot
+    setTarget(next)
   }
-  return () => {
-    folderListeners.delete(listener)
-  }
+  return { target, select }
 }
 
 export function useSettings() {
@@ -80,7 +91,7 @@ export function useSettings() {
 export function useSessions() {
   return useQuery({
     queryKey: ['sessions'],
-    queryFn: async ({ signal }) => (await apiFetch(sessions, sessionListSchema, { signal })).sessions,
+    queryFn: ({ signal }) => apiFetch(sessions, sessionListSchema, { signal }),
     retry: false,
   })
 }
@@ -123,8 +134,8 @@ export function useDraft(id: string) {
   return { draft: draft ?? emptyDraft, setDraft }
 }
 
-export async function createSession(cwd: string, draft: Draft) {
-  const { session } = await post(sessions, createdSessionSchema, { cwd: cwd.trim() || undefined })
+export async function createSession(target: Workspace, draft: Draft) {
+  const { session } = await post(sessions, createdSessionSchema, target)
   firstMessage = { id: session.id, draft }
   return session.id
 }
@@ -187,6 +198,7 @@ export function useSession(id: string) {
       sessionId: id,
       signal,
       onReset(snapshot) {
+        if (snapshot.state.bot) activeBot = snapshot.state.bot
         setUi(applySnapshot(snapshot))
         setCompaction(undefined)
         void cache.invalidateQueries({ queryKey: ['workspace', id] })

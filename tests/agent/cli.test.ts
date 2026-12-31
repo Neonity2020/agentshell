@@ -30,6 +30,26 @@ function sessionDir(home: string) {
 }
 
 const write = { name: 'write', input: { path: 'result', content: 'written' } }
+test('CLI without --cwd uses the default or named bot, never the launch directory', async () => {
+  for (const args of [[], ['--bot', '助手']]) {
+    using f = fixture()
+    const bot = args[1] ?? 'Default'
+    const script = JSON.stringify([{ toolCalls: [write] }, { text: 'done' }])
+    const proc = Bun.spawn([process.execPath, '-e', driver, '--', ...args, '-p', 'write a file'], {
+      cwd: join(import.meta.dir, '../..'),
+      env: { ...process.env, AGENTSHELL_HOME: f.home, AGENTSHELL_APPROVAL: 'auto', SCRIPT: script },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const cwd = join(f.home, 'bots', bot)
+    expect(await proc.exited).toBe(0)
+    expect(await new Response(proc.stdout).text()).toBe('done\n')
+    expect(await new Response(proc.stderr).text()).toContain(cwd)
+    expect(readFileSync(join(cwd, 'result'), 'utf8')).toBe('written')
+    expect(JSON.parse(readFileSync(join(sessionDir(f.home), 'session.json'), 'utf8'))).toMatchObject({ bot, cwd })
+  }
+})
+
 test('CLI resolves Anthropic service roots with and without /v1 using an offline transport', async () => {
   using f = fixture()
   const preload = join(f.root, 'transport.js')

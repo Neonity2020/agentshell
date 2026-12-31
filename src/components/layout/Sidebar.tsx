@@ -4,7 +4,7 @@ import { apiFetch, errorMessage } from '../../lib/api'
 import { folder } from '../../lib/format'
 import { useMessages } from '../../lib/i18n'
 import type { Notice } from '../../lib/messages'
-import { useDesktopCommand, useSessions } from '../../lib/session'
+import { notifyFolderSelected, useDesktopCommand, useSessions } from '../../lib/session'
 import { okSchema, type SessionSummary } from '../../shared/protocol'
 import { Icon } from './Icon'
 import { Toasts } from './Status'
@@ -15,7 +15,7 @@ function SessionSearch({ sessions, close }: { sessions: SessionSummary[]; close(
   const [query, setQuery] = useState('')
   const navigate = useNavigate()
   const term = query.toLowerCase().trim()
-  const matches = sessions.filter(({ title, cwd }) => `${title} ${cwd}`.toLowerCase().includes(term))
+  const matches = sessions.filter(({ title, cwd, bot }) => `${title} ${bot ?? ''} ${cwd}`.toLowerCase().includes(term))
   return (
     <>
       <input
@@ -32,10 +32,10 @@ function SessionSearch({ sessions, close }: { sessions: SessionSummary[]; close(
         }}
       />
       <nav aria-label={t.matching}>
-        {matches.map(({ id, title, cwd }) => (
+        {matches.map(({ id, title, cwd, bot }) => (
           <Link key={id} to="/s/$sessionId" params={{ sessionId: id }} onClick={close}>
             <span>{title || t.newSession}</span>
-            <small>{cwd}</small>
+            <small title={cwd}>{bot ? `Bots · ${bot}` : cwd}</small>
           </Link>
         ))}
         {!matches.length && <p className="muted">{t.noMatches}</p>}
@@ -46,7 +46,8 @@ function SessionSearch({ sessions, close }: { sessions: SessionSummary[]; close(
 
 export function Sidebar({ open }: { open: boolean }) {
   const t = useMessages()
-  const { data, isLoading, error, refetch } = useSessions()
+  const { data: list, isLoading, error, refetch } = useSessions()
+  const data = list?.sessions
   const shortcuts = [
     ['Enter', t.shortcutSend],
     ['Ctrl / ⌘ + Enter', t.shortcutQueue],
@@ -89,8 +90,9 @@ export function Sidebar({ open }: { open: boolean }) {
     dialog.current?.querySelector('input')?.focus()
   }, [modal])
 
-  async function remove({ id, title }: SessionSummary) {
-    if (!window.confirm(t.confirmTrash(title || t.newSession))) return
+  async function remove({ id, title, bot }: SessionSummary) {
+    const confirm = bot ? t.trashBot : t.confirmTrash
+    if (!window.confirm(confirm(title || t.newSession))) return
     setDeleting(id)
     try {
       await apiFetch(`/api/sessions/${encodeURIComponent(id)}`, okSchema, { method: 'DELETE' })
@@ -113,7 +115,7 @@ export function Sidebar({ open }: { open: boolean }) {
             </span>
             AgentShell
           </Link>
-          <Link to="/" className="new-session">
+          <Link to="/" className="new-session" onClick={() => notifyFolderSelected('')}>
             <Icon name="plus" size={18} /> {t.newSession}
           </Link>
           <button
@@ -133,8 +135,8 @@ export function Sidebar({ open }: { open: boolean }) {
             {Array.from(projects, ([cwd, sessions]) => (
               <div className="project" key={cwd}>
                 <div title={cwd}>
-                  <Icon name="folder" />
-                  <span>{folder(cwd)}</span>
+                  <Icon name={sessions[0]?.bot ? 'bot' : 'folder'} />
+                  <span>{sessions[0]?.bot ? `Bots · ${sessions[0].bot}` : folder(cwd)}</span>
                 </div>
                 {sessions.map((session) => (
                   <div className="session" key={session.id}>

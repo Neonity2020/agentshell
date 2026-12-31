@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, nativeImage, screen, shell, Tray } from 'electron'
 import { z } from 'zod'
@@ -96,7 +97,11 @@ function scheduleBoundsSave() {
 function existingFolder(path) {
   if (!path) return undefined
   try {
-    return existsSync(path) && statSync(path).isDirectory() ? path : undefined
+    const cwd = realpathSync(path)
+    const home = realpathSync(process.env.AGENTSHELL_HOME ?? join(homedir(), '.agentshell'))
+    const bots = join(home, 'bots')
+    if (cwd === bots || cwd.startsWith(bots + sep)) return undefined
+    return statSync(cwd).isDirectory() ? path : undefined
   } catch {
     return undefined
   }
@@ -378,8 +383,10 @@ function registerIpc() {
     const parsed = folderSchema.safeParse(raw)
     if (!parsed.success) return
     const value = parsed.data.trim()
-    if (value) desktopState = { ...desktopState, lastFolder: value }
-    else {
+    if (value) {
+      if (!existingFolder(value)) return
+      desktopState = { ...desktopState, lastFolder: value }
+    } else {
       const { lastFolder: _removed, ...rest } = desktopState
       desktopState = rest
     }
