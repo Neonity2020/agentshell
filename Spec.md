@@ -1024,6 +1024,7 @@ macOS 下 `bun run package:mac` 按当前 Bun 架构（arm64 或 x64）构建，
 运行时为可执行的 `runtime/bun`，无需系统安装 Bun、Node 或源码。DMG 提供拖入 Applications 的快捷方式。
 两个平台的独立客户端在打包时记录 SPA 文件清单。内嵌服务启动时将清单中的文件读入内存，
 普通退出后移动应用，重开时仍可复用原进程、继续原会话并加载尚未访问的页面。开发态和普通 Web 服务仍从磁盘读取。
+macOS 独立客户端通过 Rosetta 运行时，启动内嵌 Bun 的超时放宽至 90 秒，留出首次转译时间。原生启动仍为 40 秒。
 先签名嵌套代码再签名应用，校验通过后打包。默认使用 ad-hoc 签名，禁止自动提交公证。
 公开分发须显式指定 `--notarize`、Developer ID Application 身份和钥匙串配置名，启用 hardened runtime，
 经 Apple 公证和装订后重新生成 ZIP，再制作、签名、公证和装订 DMG。失败时退出，不能回退为本地构建。

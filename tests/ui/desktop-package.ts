@@ -125,7 +125,8 @@ const launch = () =>
       AGENTSHELL_STATIC_DIR: '-',
       DEEPSEEK_API_KEY: crypto.randomUUID(),
     },
-    timeout: 30_000,
+    // A cold Rosetta launch may translate both Electron and the bundled Bun before Playwright attaches.
+    timeout: isMac ? 120_000 : 30_000,
   })
 
 async function quit(desktop: Awaited<ReturnType<typeof launch>>, label: string) {
