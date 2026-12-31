@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { z } from 'zod'
 import type { FileChange } from '../shared/protocol'
+import { findGit, samePath } from './shell'
 
 const checkpoints = z.array(
   z.object({
@@ -14,6 +15,15 @@ const checkpoints = z.array(
 )
 export type Checkpoint = z.infer<typeof checkpoints>[number]
 const operations = new Map<string, Promise<void>>()
+const isWindows = process.platform === 'win32'
+const nullDevice = isWindows ? 'NUL' : '/dev/null'
+
+function inside(root: string, path: string) {
+  const fold = (value: string) => (isWindows ? value.toLowerCase() : value)
+  const base = fold(root)
+  const target = fold(path)
+  return target === base || target.startsWith(base + sep)
+}
 
 export class Snapshots {
   private readonly dir: string
@@ -29,13 +39,13 @@ export class Snapshots {
     turn?: number,
     private readonly bot?: string,
   ) {
-    this.home = realpathSync(home)
+    this.home = realpathSync.native(home)
     this.dir = join(this.home, 'snapshots', `${createHash('sha1').update(cwd).digest('hex')}.git`)
     this.index = join(sessionDir, '.state', 'git-index')
     const file = join(sessionDir, 'snapshots.json')
     this.entries = existsSync(file) ? checkpoints.parse(JSON.parse(readFileSync(file, 'utf8'))) : []
     const last = this.entries.at(-1)
-    if (!Bun.which('git')) {
+    if (!findGit()) {
       this.disabled = true
       console.warn('[agentshell] Snapshots disabled. Git is not installed.')
     } else if (last && (turn === undefined || last.turn === turn) && existsSync(join(this.dir, 'HEAD'))) {
@@ -50,18 +60,21 @@ export class Snapshots {
   private async git(...args: string[]) {
     // Inherited GIT_DIR, GIT_INDEX_FILE, filters and hooks must never select the user's repository.
     const init = args[0] === 'init'
-    const flags = init ? [] : [`--git-dir=${this.dir}`, `--work-tree=${this.cwd}`, '-c', 'core.hooksPath=/dev/null']
-    const proc = Bun.spawn(['git', ...flags, ...args], {
+    const flags = init ? [] : [`--git-dir=${this.dir}`, `--work-tree=${this.cwd}`, '-c', `core.hooksPath=${nullDevice}`]
+    // Resolve git from PATH or a standard Git for Windows install so Explorer launches can still snapshot.
+    const git = findGit() ?? 'git'
+    const proc = Bun.spawn([git, ...flags, ...args], {
       cwd: this.cwd,
       env: {
         PATH: process.env.PATH,
-        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_GLOBAL: nullDevice,
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_INDEX_FILE: this.index,
       },
       stdout: 'pipe',
       stderr: 'ignore',
       stdin: 'ignore',
+      windowsHide: true,
     })
     const [status, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
     if (status !== 0) throw new Error(`git ${args[0]} failed (exit ${status}).`)
@@ -69,10 +82,7 @@ export class Snapshots {
   }
 
   private async init() {
-    if (
-      (this.cwd === this.home || this.cwd.startsWith(this.home + sep)) &&
-      (!this.bot || this.cwd !== join(this.home, 'bots', this.bot))
-    )
+    if (inside(this.home, this.cwd) && (!this.bot || !samePath(this.cwd, join(this.home, 'bots', this.bot))))
       throw new Error('Workspace is inside AgentShell home.')
     if (existsSync(join(this.dir, 'HEAD'))) return
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
@@ -90,10 +100,12 @@ export class Snapshots {
   }
 
   private async stage() {
-    if (realpathSync(this.cwd) !== this.cwd) throw new Error('Workspace changed on disk.')
-    const home = relative(this.cwd, this.home)
+    if (!samePath(realpathSync(this.cwd), this.cwd)) throw new Error('Workspace changed on disk.')
+    const rel = relative(this.cwd, this.home)
     // A custom AGENTSHELL_HOME can be inside the workspace. Never stage server.json, transcripts or this index.
-    if (home !== '..' && !home.startsWith(`..${sep}`) && !isAbsolute(home)) {
+    // Git pathspecs always use forward slashes, including when cwd is on Windows.
+    const home = rel.split(sep).join('/')
+    if (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) {
       await this.git('add', '-A', '--', '.', `:(exclude,literal)${home}`)
     } else await this.git('add', '-A', '--', '.')
   }

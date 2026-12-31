@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { join } from 'node:path'
 import pkg from '../../package.json'
 import { agentSettings, ConfigError, contextWindowFor, loadConfig, PROJECT_ROOT } from '../../src/server/config'
 import { formatReady, parseReady } from '../../src/server/ready'
@@ -12,7 +13,7 @@ describe('loadConfig', () => {
     expect(loadConfig({}, ['--background', '--port', '0']).background).toBe(true)
     expect(/^[0-9a-f]{64}$/.test(config.token)).toBe(true)
     expect(config.version).toBe(pkg.version)
-    expect(config.staticDir).toBe(`${PROJECT_ROOT}/dist`)
+    expect(config.staticDir).toBe(join(PROJECT_ROOT, 'dist'))
     expect(config.extraOrigins).toEqual([])
   })
 
@@ -40,7 +41,7 @@ describe('loadConfig', () => {
   test('the web root can be replaced or turned off; extra origins are a comma-separated list', () => {
     expect(loadConfig({ AGENTSHELL_STATIC_DIR: '-' }, []).staticDir).toBeNull()
     expect(loadConfig({ AGENTSHELL_STATIC_DIR: '/tmp/web' }, []).staticDir).toBe('/tmp/web')
-    expect(loadConfig({ AGENTSHELL_STATIC_DIR: 'build/web' }, []).staticDir).toBe(`${PROJECT_ROOT}/build/web`)
+    expect(loadConfig({ AGENTSHELL_STATIC_DIR: 'build/web' }, []).staticDir).toBe(join(PROJECT_ROOT, 'build/web'))
     expect(
       loadConfig({ AGENTSHELL_EXTRA_ORIGINS: 'http://localhost:5173, http://127.0.0.1:5173 ,' }, []).extraOrigins,
     ).toEqual(['http://localhost:5173', 'http://127.0.0.1:5173'])

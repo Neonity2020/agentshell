@@ -1,6 +1,7 @@
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import { workspaceEnv } from '../prompt'
+import { spawnShell } from '../shell'
 import type { ToolDef } from '../types'
 
 const schema = z.strictObject({
@@ -11,7 +12,7 @@ const schema = z.strictObject({
 export const bash: ToolDef<z.infer<typeof schema>> = {
   name: 'bash',
   description:
-    'Run bash -lc as the current user, without a sandbox. Give a short active-voice description. Never include secrets.',
+    'Run a shell command as the current user, without a sandbox. The environment block names the active shell. Give a short active-voice description. Never include secrets.',
   schema,
   readOnly: false,
   async execute({ command, timeoutSec = 120 }, ctx) {
@@ -22,22 +23,10 @@ export const bash: ToolDef<z.infer<typeof schema>> = {
         ([key]) => !/(?:TOKEN|API_KEY|PASSWORD|SECRET|TICKET)$/i.test(key),
       ),
     )
-    const proc = Bun.spawn(['bash', '-lc', command], {
-      cwd: ctx.cwd,
-      env,
-      detached: true,
-      stdin: 'ignore',
-      stdout: 'pipe',
-      stderr: 'pipe',
-    })
+    const shell = spawnShell(command, ctx.cwd, env)
+    const { proc } = shell
     let timedOut = false
-    function kill() {
-      try {
-        process.kill(-proc.pid, 'SIGKILL')
-      } catch (err) {
-        if (!(err instanceof Error && 'code' in err && err.code === 'ESRCH')) proc.kill('SIGKILL')
-      }
-    }
+    const kill = () => shell.kill()
     const timer = setTimeout(
       () => {
         timedOut = true

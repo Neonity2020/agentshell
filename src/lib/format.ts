@@ -29,5 +29,5 @@ export function toolTitle({ name, input, description }: Pick<ApprovalRequest, 'n
 }
 
 export function folder(cwd: string) {
-  return cwd.split('/').at(-1) || cwd
+  return cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd
 }

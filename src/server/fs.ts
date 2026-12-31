@@ -1,9 +1,24 @@
 import { randomBytes } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
-import { chmod, mkdir, rename, writeFile } from 'node:fs/promises'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
+const isWindows = process.platform === 'win32'
+
 export function readPrivateJson(path: string): unknown {
+  if (isWindows) {
+    // Windows has no POSIX owner/mode bits (chmod only toggles read-only), and O_NOFOLLOW is unavailable.
+    // Refuse links and special files before opening, then verify the descriptor is still a regular file.
+    const entry = lstatSync(path)
+    if (entry.isSymbolicLink() || !entry.isFile()) throw new Error('Expected a private regular file.')
+    const fd = openSync(path, constants.O_RDONLY)
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error('Expected a private regular file.')
+      return JSON.parse(readFileSync(fd, 'utf8'))
+    } finally {
+      closeSync(fd)
+    }
+  }
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const file = fstatSync(fd)
@@ -26,5 +41,19 @@ export async function writeFileAtomic(path: string, data: string | Uint8Array, m
   await writeFile(tmp, data, { mode })
   // writeFile's mode is masked by the umask; chmod sets the exact bits the caller asked for.
   await chmod(tmp, mode)
-  await rename(tmp, path)
+  // Windows returns a transient EPERM/EBUSY when another writer or a scanner briefly holds the destination.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(tmp, path)
+      break
+    } catch (err) {
+      const code = err instanceof Error && 'code' in err ? err.code : undefined
+      if ((code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') && attempt < 20) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        continue
+      }
+      await rm(tmp, { force: true })
+      throw err
+    }
+  }
 }

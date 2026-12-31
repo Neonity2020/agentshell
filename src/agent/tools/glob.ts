@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises'
-import { relative } from 'node:path'
+import { relative, sep } from 'node:path'
 import { z } from 'zod'
 import type { ToolDef } from '../types'
 import { pathSchema, toolPath, walk } from './files'
@@ -16,7 +16,7 @@ export const glob: ToolDef<z.infer<typeof schema>> = {
     const matches: { name: string; mtime: number }[] = []
     for await (const file of walk(base, ctx.signal)) {
       if (matcher.match(relative(base, file)))
-        matches.push({ name: relative(ctx.cwd, file), mtime: (await stat(file)).mtimeMs })
+        matches.push({ name: relative(ctx.cwd, file).split(sep).join('/'), mtime: (await stat(file)).mtimeMs })
     }
     matches.sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name))
     return {

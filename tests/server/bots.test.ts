@@ -21,7 +21,7 @@ test('new conversations share only the selected bot’s files across restarts an
   try {
     const first = await hub.create({ bot })
     expect(first).toMatchObject({ bot, cwd })
-    expect(statSync(cwd).mode & 0o777).toBe(0o700)
+    if (process.platform !== 'win32') expect(statSync(cwd).mode & 0o777).toBe(0o700)
     const session = hub.get(first.id)
     session.send('Write a private note')
     expect(await session.settled).toBe('done')
@@ -120,7 +120,8 @@ test('bot selection rejects invalid names, ambiguous requests and linked directo
 })
 
 test('a bot inside a project does not pick up the enclosing repository or its instructions', async () => {
-  const command = 'pwd; if git rev-parse --show-toplevel 2>/dev/null; then exit 1; fi'
+  // pwd -W prints a Windows path under Git Bash; it is ignored on POSIX shells.
+  const command = 'pwd; pwd -W 2>/dev/null; if git rev-parse --show-toplevel 2>/dev/null; then exit 1; fi'
   using f = fixture([
     { toolCalls: [{ name: 'bash', input: { command, description: 'Check working directory' } }] },
     { text: 'done' },
@@ -129,7 +130,7 @@ test('a bot inside a project does not pick up the enclosing repository or its in
   writeFileSync(join(f.root, 'AGENTS.md'), 'parent project rules')
   writeFileSync(join(f.home, 'AGENTS.md'), 'global rules')
   writeFileSync(join(f.home, 'config.json'), JSON.stringify({ approvalMode: 'auto' }))
-  const hub = new Hub(f.home, crypto.randomUUID(), f.provider)
+  const hub = new Hub(join(f.rawRoot, 'home'), crypto.randomUUID(), f.provider)
   try {
     const { id, cwd } = await hub.create({})
     writeFileSync(join(cwd, 'AGENTS.md'), 'bot rules')
@@ -142,7 +143,10 @@ test('a bot inside a project does not pick up the enclosing repository or its in
     expect(context).not.toContain('parent project rules')
     expect(context).toContain('git: not a git repository')
     const result = f.provider.requests[1]?.messages.at(-1)?.parts[0]
-    expect(result?.type === 'tool_result' && !result.isError && result.output.includes(cwd)).toBe(true)
+    const normal = (value: string) => value.replaceAll('\\', '/').toLowerCase()
+    expect(result?.type === 'tool_result' && !result.isError && normal(result.output).includes(normal(cwd))).toBe(true)
+    await hub.close()
+    expect(hub.open(id).state.cwd).toBe(cwd)
   } finally {
     await hub.close()
   }

@@ -7,14 +7,13 @@ on:
 
 jobs:
   check:
-    # v1 targets macOS and Linux only: the bash tool runs `bash -lc` and kills process groups, neither of which
-    # exists on Windows (Spec §8, review item B5).
+    # Windows is covered natively (Git Bash + PowerShell fallback, UI, server and packaged client); see Spec §16 M7.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         # The macOS arm64 pool has repeatedly timed out before checkout.
-        os: [ubuntu-latest, macos-26-intel]
+        os: [ubuntu-latest, macos-26-intel, windows-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -26,3 +25,9 @@ jobs:
       - run: bun run build
       - run: bun run typecheck
       - run: bun test
+      - name: Check local macOS package
+        if: runner.os == 'macOS'
+        run: bun run scripts/package-macos.ts
+      - name: Check portable Windows package
+        if: runner.os == 'Windows'
+        run: bun run scripts/package-windows.ts

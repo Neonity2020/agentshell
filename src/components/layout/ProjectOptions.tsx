@@ -63,7 +63,7 @@ export function ProjectOptions({ cwd, projects, select }: Props) {
           aria-label={t.projectPath}
           aria-invalid={failure === 'invalidProjectPath'}
           onChange={() => setFailure(undefined)}
-          placeholder="/path/to/project"
+          placeholder={window.agentShell?.platform === 'win32' ? 'C:\\path\\to\\project' : '/path/to/project'}
           defaultValue={cwd}
           required
         />

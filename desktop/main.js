@@ -9,11 +9,20 @@ import { localeNames, messages } from '../src/lib/messages.ts'
 import { parseReady } from '../src/server/ready.ts'
 import { localeSchema, MAX_BODY, pingSchema, sessionIdSchema, sessionListSchema } from '../src/shared/protocol.ts'
 
-const entry = join(import.meta.dirname, '../src/server/main.ts')
-const preload = join(import.meta.dirname, 'preload.js')
-const icon = join(import.meta.dirname, 'icon.png')
-const webPreferences = { nodeIntegration: false, contextIsolation: true, sandbox: true, partition: 'agentshell' }
 const isMac = process.platform === 'darwin'
+const isWindows = process.platform === 'win32'
+const packaged = app.isPackaged
+const root = packaged ? process.resourcesPath : join(import.meta.dirname, '..')
+// The packaged client carries its own Bun runtime, bundled server and built web assets; nothing is read from the repo.
+const entry = packaged ? join(process.resourcesPath, 'server', 'main.js') : join(root, 'src', 'server', 'main.ts')
+const staticDir = packaged ? join(process.resourcesPath, 'web') : join(root, 'dist')
+const bunExecutable = packaged
+  ? join(process.resourcesPath, 'runtime', isWindows ? 'bun.exe' : 'bun')
+  : (process.env.AGENTSHELL_BUN ?? 'bun')
+const appDir = packaged ? join(process.resourcesPath, 'app') : import.meta.dirname
+const preload = join(appDir, packaged ? 'preload.cjs' : 'preload.js')
+const icon = join(appDir, 'icon.png')
+const webPreferences = { nodeIntegration: false, contextIsolation: true, sandbox: true, partition: 'agentshell' }
 const defaultBounds = { width: 1280, height: 840 }
 
 // A replacement daemon can choose a different port, which changes the renderer's storage origin.
@@ -100,7 +109,10 @@ function existingFolder(path) {
     const cwd = realpathSync(path)
     const home = realpathSync(process.env.AGENTSHELL_HOME ?? join(homedir(), '.agentshell'))
     const bots = join(home, 'bots')
-    if (cwd === bots || cwd.startsWith(bots + sep)) return undefined
+    const fold = (value) => (isWindows ? value.toLowerCase() : value)
+    const target = fold(cwd)
+    const botsRoot = fold(bots)
+    if (target === botsRoot || target.startsWith(botsRoot + sep)) return undefined
     return statSync(cwd).isDirectory() ? path : undefined
   } catch {
     return undefined
@@ -121,26 +133,53 @@ function sendCommand(command) {
   if (current?.origin === server?.origin) win.webContents.send('command', command)
 }
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function processAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code !== 'ESRCH'
+  }
+}
+
 async function stopServerProcess(pid) {
   if (!pid) return
-  try {
-    process.kill(pid, 'SIGTERM')
-  } catch (error) {
-    if (error.code === 'ESRCH') return
-  }
-  const deadline = Date.now() + 3000
-  while (Date.now() < deadline) {
+  if (isWindows) {
+    // Windows has no SIGTERM delivery to detached console-less processes; kill the whole tree so tool children die too.
+    const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
+    await new Promise((resolve) => {
+      execFile(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve())
+    })
+  } else {
     try {
-      process.kill(pid, 0)
+      process.kill(pid, 'SIGTERM')
     } catch (error) {
       if (error.code === 'ESRCH') return
     }
-    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  const deadline = Date.now() + 3000
+  while (Date.now() < deadline) {
+    if (!(await processAlive(pid))) return
+    await wait(50)
+  }
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch (error) {
+    if (error.code !== 'ESRCH') console.warn('Could not stop the local server.')
   }
 }
 
 async function connect() {
-  const { stdout } = await promisify(execFile)('bun', [entry, '--background'], { timeout: 40_000 })
+  const { stdout } = await promisify(execFile)(bunExecutable, [entry, '--background'], {
+    cwd: packaged ? process.resourcesPath : root,
+    env: { ...process.env, AGENTSHELL_STATIC_DIR: staticDir },
+    // Rosetta can spend most of the normal startup budget translating a newly installed Bun.
+    timeout: packaged && isMac && app.runningUnderARM64Translation ? 90_000 : 40_000,
+    windowsHide: true,
+    maxBuffer: 1024 * 1024,
+  })
   const ready = parseReady(stdout.trim())
   if (!ready) throw new Error('Invalid server announcement.')
   const url = new URL(ready.url)
@@ -329,7 +368,22 @@ function buildMenu() {
     },
     {
       label: t.window,
-      submenu: [action('minimize'), action('zoom'), { type: 'separator' }, { label: t.show, click: showWindow }],
+      submenu: [
+        action('minimize'),
+        // The zoom role is macOS-only; Windows/Linux get an explicit maximize/restore toggle.
+        isMac
+          ? action('zoom')
+          : {
+              label: t.maximize,
+              click: () => {
+                if (!win || win.isDestroyed()) return
+                if (win.isMaximized()) win.unmaximize()
+                else win.maximize()
+              },
+            },
+        { type: 'separator' },
+        { label: t.show, click: showWindow },
+      ],
     },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
@@ -464,6 +518,7 @@ async function openWindow() {
 }
 
 app.setName('AgentShell')
+if (isWindows) app.setAppUserModelId('com.agentshell.desktop')
 if (!app.requestSingleInstanceLock()) {
   app.exit(0)
 } else {

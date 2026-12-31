@@ -55,8 +55,10 @@ test('the server announces itself and writes server.json', async () => {
     const { token: stored, ...metadata } = JSON.parse(await readFile(statePath, 'utf8'))
     expect(stored === token).toBe(true)
     expect(metadata).toMatchObject({ port: ready.port, pid: proc.pid, version: pkg.version })
-    expect((await stat(statePath)).mode & 0o777).toBe(0o600)
-    expect((await stat(home)).mode & 0o777).toBe(0o700)
+    if (process.platform !== 'win32') {
+      expect((await stat(statePath)).mode & 0o777).toBe(0o600)
+      expect((await stat(home)).mode & 0o777).toBe(0o700)
+    }
 
     const ping = await fetch(`http://127.0.0.1:${ready.port}/api/ping`)
     expect(await ping.json()).toEqual({ ok: true, version: pkg.version })
@@ -68,10 +70,10 @@ test('the server announces itself and writes server.json', async () => {
   }
 }, 30_000)
 
-function background(home: string, port = 0) {
+function background(home: string, port = 0, staticDir = '-') {
   return Bun.spawn([process.execPath, 'src/server/main.ts', '--background', '--port', String(port)], {
     cwd: PROJECT_ROOT,
-    env: { PATH: process.env.PATH, AGENTSHELL_HOME: home, AGENTSHELL_STATIC_DIR: '-' },
+    env: { PATH: process.env.PATH, AGENTSHELL_HOME: home, AGENTSHELL_STATIC_DIR: staticDir },
     stdout: 'pipe',
     stderr: 'pipe',
   })
@@ -113,12 +115,37 @@ test('concurrent background launchers return the same detached server and recove
     expect(existsSync(sessionLock)).toBe(true)
     process.kill(first.pid, 'SIGTERM')
     servers.delete(first.pid)
-    for (let i = 0; i < 100 && existsSync(sessionLock); i++) await Bun.sleep(20)
-    expect(existsSync(sessionLock)).toBe(false)
+    if (process.platform !== 'win32') {
+      for (let i = 0; i < 100 && existsSync(sessionLock); i++) await Bun.sleep(20)
+      expect(existsSync(sessionLock)).toBe(false)
+    }
     const restarted = await launch()
     expect(restarted.pid).not.toBe(first.pid)
     expect(restarted.url !== first.url).toBe(true)
-    expect((await stat(record)).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') expect((await stat(record)).mode & 0o777).toBe(0o600)
+  } finally {
+    for (const pid of servers) process.kill(pid, 'SIGTERM')
+  }
+}, 30_000)
+
+test('a desktop launch skips an API-only server and then reuses the server with the UI', async () => {
+  using f = fixture()
+  await writeFile(join(f.cwd, 'index.html'), '<title>AgentShell</title>')
+  const servers = new Set<number>()
+  async function launch(staticDir?: string) {
+    const proc = background(f.home, 0, staticDir)
+    const ready = parseReady((await new Response(proc.stdout).text()).trim())
+    if (!ready) throw new Error('Missing READY line.')
+    servers.add(ready.pid)
+    return { pid: ready.pid, origin: new URL(ready.url).origin }
+  }
+  try {
+    const api = await launch()
+    const web = await launch(f.cwd)
+    expect(web.pid).not.toBe(api.pid)
+    expect((await fetch(`${api.origin}/api/ping`)).status).toBe(200)
+    expect(await (await fetch(web.origin)).text()).toBe('<title>AgentShell</title>')
+    expect(await launch(f.cwd)).toEqual(web)
   } finally {
     for (const pid of servers) process.kill(pid, 'SIGTERM')
   }
@@ -139,30 +166,39 @@ test('failed background bind exits without a READY line or startup lock', async 
   }
 }, 30_000)
 
-test('reuse requires a private record and a direct, credential-free ping for the same version', async () => {
+test('reuse requires a private record and direct, credential-free probes for the same version', async () => {
   using f = fixture()
   const path = join(f.home, 'server.json')
   const probes: string[] = []
   let sentAuth = false
+  let redirectPath = '/api/ping'
   const live = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     fetch(req) {
       const url = new URL(req.url)
-      probes.push(url.pathname)
+      probes.push(`${req.method} ${url.pathname}`)
       sentAuth ||= req.headers.has('authorization') || !!url.search
-      return url.pathname === '/api/ping'
+      return url.pathname === redirectPath
         ? Response.redirect(new URL('/other', url))
         : Response.json({ ok: true, version: pkg.version })
     },
   })
   try {
     const record = { pid: process.pid, port: live.port, token: crypto.randomUUID(), startedAt: Date.now() }
-    for (const { version, mode } of [
-      { version: pkg.version, mode: 0o644 },
-      { version: 'old', mode: 0o600 },
-      { version: pkg.version, mode: 0o600 },
-    ]) {
+    // Windows has no POSIX mode bits, so a regular server.json is private regardless of chmod.
+    const cases =
+      process.platform === 'win32'
+        ? [
+            { version: 'old', mode: 0o600 },
+            { version: pkg.version, mode: 0o600 },
+          ]
+        : [
+            { version: pkg.version, mode: 0o644 },
+            { version: 'old', mode: 0o600 },
+            { version: pkg.version, mode: 0o600 },
+          ]
+    for (const { version, mode } of cases) {
       const data = JSON.stringify({ ...record, version })
       await writeFile(path, data, { mode: 0o600 })
       await chmod(path, mode)
@@ -171,7 +207,15 @@ test('reuse requires a private record and a direct, credential-free ping for the
       expect((await new Response(proc.stdout).text()).length).toBe(0)
       expect((await readFile(path, 'utf8')) === data).toBe(true)
     }
-    expect(probes).toEqual(['/api/ping'])
+    expect(probes).toEqual(['GET /api/ping'])
+    await writeFile(join(f.cwd, 'index.html'), '<title>AgentShell</title>')
+    for (redirectPath of ['/', '']) {
+      probes.length = 0
+      const proc = background(f.home, live.port, f.cwd)
+      expect(await proc.exited).toBe(1)
+      expect((await new Response(proc.stdout).text()).length).toBe(0)
+      expect(probes).toEqual(['GET /api/ping', 'HEAD /'])
+    }
     expect(sentAuth).toBe(false)
   } finally {
     await live.stop(true)

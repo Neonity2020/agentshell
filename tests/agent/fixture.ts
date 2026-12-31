@@ -8,7 +8,9 @@ import { transcriptSchema } from '../../src/shared/protocol'
 import { scriptedProvider } from '../fake-provider'
 
 export function fixture(steps: Parameters<typeof scriptedProvider>[0] = []) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agentshell-agent-')))
+  // Windows may supply an 8.3 temp path. Match the long paths returned by fs.promises.realpath.
+  const rawRoot = mkdtempSync(join(tmpdir(), 'agentshell-agent-'))
+  const root = realpathSync.native(rawRoot)
   const cwd = join(root, 'work')
   const home = join(root, 'home')
   const sessionDir = join(home, 'sessions', 'example')
@@ -49,6 +51,7 @@ export function fixture(steps: Parameters<typeof scriptedProvider>[0] = []) {
     home,
     sessionDir,
     root,
+    rawRoot,
     abort,
     provider,
     input,
@@ -64,7 +67,17 @@ export function fixture(steps: Parameters<typeof scriptedProvider>[0] = []) {
     [Symbol.dispose]() {
       if (oldHome === undefined) delete process.env.AGENTSHELL_HOME
       else process.env.AGENTSHELL_HOME = oldHome
-      rmSync(root, { recursive: true, force: true })
+      // Windows releases a killed process's working-directory handle shortly after exit; retry the removal ourselves
+      // because Bun's rmSync does not always honor maxRetries.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          rmSync(root, { recursive: true, force: true })
+          break
+        } catch (error) {
+          if (attempt >= 40) throw error
+          Bun.sleepSync(25)
+        }
+      }
     },
   }
 }

@@ -18,8 +18,10 @@ test('creates the directory and the file with exactly the modes asked for', asyn
     const path = join(dir, 'nested', 'state.json')
     await writeFileAtomic(path, '{"a":1}', 0o600)
     expect(await readFile(path, 'utf8')).toBe('{"a":1}')
-    expect((await stat(path)).mode & 0o777).toBe(0o600)
-    expect((await stat(join(dir, 'nested'))).mode & 0o777).toBe(0o700)
+    if (process.platform !== 'win32') {
+      expect((await stat(path)).mode & 0o777).toBe(0o600)
+      expect((await stat(join(dir, 'nested'))).mode & 0o777).toBe(0o700)
+    }
   })
 })
 
@@ -29,7 +31,7 @@ test('replaces an existing file and leaves no temp file behind', async () => {
     await writeFile(path, 'old', { mode: 0o644 })
     await writeFileAtomic(path, 'new', 0o600)
     expect(await readFile(path, 'utf8')).toBe('new')
-    expect((await stat(path)).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600)
     expect(await readdir(dir)).toEqual(['server.json'])
   })
 })

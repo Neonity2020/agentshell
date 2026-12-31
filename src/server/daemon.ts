@@ -1,4 +1,5 @@
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { pingSchema } from '../shared/protocol'
 import type { ServerConfig } from './config'
@@ -13,7 +14,7 @@ const serverFile = serverIdentity.extend({
   startedAt: z.int().nonnegative(),
 })
 
-async function existingServer({ home, version }: ServerConfig) {
+async function existingServer({ home, version, staticDir }: ServerConfig) {
   try {
     const info = serverFile.parse(readPrivateJson(join(home, 'server.json')))
     if (info.version !== version) return
@@ -21,7 +22,13 @@ async function existingServer({ home, version }: ServerConfig) {
     const origin = serverOrigin(info.host, info.port)
     // A recycled PID alone does not identify a server. Never send credentials to a stale port.
     const ping = await fetch(`${origin}/api/ping`, { redirect: 'error', signal: AbortSignal.timeout(1500) })
-    if (ping.ok && pingSchema.parse(await ping.json()).version === version) return formatReady({ ...info, origin })
+    if (!ping.ok || pingSchema.parse(await ping.json()).version !== version) return
+    // An API-only instance also passes ping, but cannot open the desktop window.
+    if (staticDir && existsSync(join(staticDir, 'index.html'))) {
+      const page = await fetch(origin, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(1500) })
+      if (page.status !== 200 || !page.headers.get('content-type')?.startsWith('text/html')) return
+    }
+    return formatReady({ ...info, origin })
   } catch {
     // A missing, stale or unusable record is replaced only after a successful bind.
     return
@@ -30,8 +37,11 @@ async function existingServer({ home, version }: ServerConfig) {
 
 async function spawnServer() {
   const ready = Promise.withResolvers<string | null>()
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, 'main.ts'), ...process.argv.slice(2)], {
+  // argv[1] is the running entry file (source main.ts in development, bundled main.js in the desktop package).
+  const entry = resolve(process.argv[1] ?? join(import.meta.dir, 'main.ts'))
+  const child = Bun.spawn([process.execPath, entry, ...process.argv.slice(2)], {
     detached: true,
+    windowsHide: true,
     stdio: ['ignore', 'ignore', 'ignore'],
     ipc(line: unknown) {
       ready.resolve(typeof line === 'string' && parseReady(line)?.pid === child.pid ? line : null)

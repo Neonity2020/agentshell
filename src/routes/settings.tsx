@@ -3,12 +3,14 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useContext, useState } from 'react'
 import { DeepSeekSetupDialog } from '../components/layout/DeepSeekSetup'
 import { ModelField, parseModel } from '../components/layout/ModelField'
+import { ProviderSetup } from '../components/layout/ProviderSetup'
 import { Header, parseTheme, ThemePreference, Toasts } from '../components/layout/Status'
 import { apiFetch, errorMessage, post } from '../lib/api'
+import { modelName } from '../lib/format'
 import { Language, useMessages } from '../lib/i18n'
 import { localeNames, type Notice, noticeText } from '../lib/messages'
 import { useSettings } from '../lib/session'
-import { localeSchema, type Settings, settingsSchema, updateSettingsSchema } from '../shared/protocol'
+import { builtinProviders, localeSchema, type Settings, settingsSchema, updateSettingsSchema } from '../shared/protocol'
 
 export function InterfaceSettings({
   desktop = typeof window !== 'undefined' && !!window.agentShell,
@@ -63,16 +65,14 @@ function SettingsForm({ initial }: { initial: Settings }) {
   const [saving, setSaving] = useState(false)
   const [toast, setToast] = useState<Notice>('')
   const [error, setError] = useState<Notice>('')
-  const [provider, setProvider] = useState(initial.defaultModel.provider)
   const [setupOpen, setSetupOpen] = useState(false)
-  const names = new Set([provider, ...Object.keys(initial.providers), 'deepseek', 'anthropic', 'openai'])
   const deepseekSource = initial.credentials?.deepseek
 
-  async function removeDeepSeekKey() {
+  async function removeKey(provider: string) {
     setError('')
     setSaving(true)
     try {
-      const saved = await post('/api/settings/credentials', settingsSchema, { provider: 'deepseek', apiKey: null })
+      const saved = await post('/api/settings/credentials', settingsSchema, { provider, apiKey: null })
       cache.setQueryData(['settings'], saved)
       setToast({ key: 'keyRemoved' })
     } catch (cause) {
@@ -89,7 +89,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
     const compactionModel = summary ? parseModel(summary) : null
     if (!defaultModel || compactionModel === undefined) return setError({ key: 'invalidModels' })
     const providers: Settings['providers'] = {}
-    for (const name of names) {
+    for (const name of builtinProviders) {
       const original = initial.providers[name]
       const apiKeyEnv = String(data.get(`env:${name}`) ?? '').trim() || undefined
       const baseURL = String(data.get(`url:${name}`) ?? '').trim() || null
@@ -127,6 +127,12 @@ function SettingsForm({ initial }: { initial: Settings }) {
   }
   return (
     <>
+      <ProviderSetup
+        settings={initial}
+        disabled={saving}
+        removeKey={removeKey}
+        onSaved={() => setToast({ key: 'settingsSaved' })}
+      />
       <form
         className="settings-form column"
         onSubmit={(event) => {
@@ -138,14 +144,11 @@ function SettingsForm({ initial }: { initial: Settings }) {
           <legend>{t.newSessions}</legend>
           <div className="field-pair">
             <ModelField
+              key={modelName(initial.defaultModel)}
               name="defaultModel"
               label={t.defaultModel}
               model={initial.defaultModel}
               models={initial.models}
-              onChange={(value) => {
-                const ref = parseModel(value)
-                if (ref) setProvider(ref.provider)
-              }}
             />
             <label>
               {t.toolApproval}
@@ -202,13 +205,13 @@ function SettingsForm({ initial }: { initial: Settings }) {
                 {deepseekSource ? t.updateKey : t.setupKey}
               </button>
               {deepseekSource === 'file' && (
-                <button type="button" onClick={() => void removeDeepSeekKey()}>
+                <button type="button" onClick={() => void removeKey('deepseek')}>
                   {t.removeKey}
                 </button>
               )}
             </div>
           </div>
-          {Array.from(names, (name) => {
+          {builtinProviders.map((name) => {
             const config = initial.providers[name]
             return (
               <details key={name}>

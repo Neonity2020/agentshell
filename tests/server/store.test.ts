@@ -27,7 +27,7 @@ test('another Bun process cannot take a live lock, a dead owner is replaced and 
       cwd: join(import.meta.dir, '../..'),
       env: { ...process.env, AGENTSHELL_HOME: f.home },
     })
-  expect(statSync(lock).mode & 0o777).toBe(0o600)
+  if (process.platform !== 'win32') expect(statSync(lock).mode & 0o777).toBe(0o600)
   expect(await child().exited).toBe(2)
   store.release()
   const other = child()

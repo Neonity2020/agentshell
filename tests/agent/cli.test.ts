@@ -259,39 +259,51 @@ test('bad CLI settings and model errors exit 1 without stdout', async () => {
   expect((await cli(f, ['-p', 'hi'], [{ text: 'no' }]))[0]).toBe(1)
 })
 
-test('SIGINT exits 130 and leaves a paired transcript during a running tool', async () => {
-  using f = fixture()
-  const proc = Bun.spawn([process.execPath, '-e', driver, '--', '-p', 'task', '--cwd', f.cwd], {
-    cwd: join(import.meta.dir, '../..'),
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: {
-      ...process.env,
-      AGENTSHELL_HOME: f.home,
-      AGENTSHELL_APPROVAL: 'auto',
-      SCRIPT: JSON.stringify([{ toolCalls: [{ name: 'bash', input: { command: 'sleep 10', description: 'Wait' } }] }]),
-    },
-  })
-  let log = ''
-  for await (const chunk of proc.stderr.pipeThrough(new TextDecoderStream())) {
-    log += chunk
-    if (log.includes('[tool] Wait')) {
-      proc.kill('SIGINT')
-      break
+// Windows has no SIGINT delivery for child processes; interactive Ctrl+C is covered manually, while loop/controller
+// tests cover the interrupt path itself.
+if (process.platform !== 'win32')
+  test('SIGINT exits 130 and leaves a paired transcript during a running tool', async () => {
+    using f = fixture()
+    const proc = Bun.spawn([process.execPath, '-e', driver, '--', '-p', 'task', '--cwd', f.cwd], {
+      cwd: join(import.meta.dir, '../..'),
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: {
+        ...process.env,
+        AGENTSHELL_HOME: f.home,
+        AGENTSHELL_APPROVAL: 'auto',
+        SCRIPT: JSON.stringify([
+          { toolCalls: [{ name: 'bash', input: { command: 'sleep 10', description: 'Wait' } }] },
+        ]),
+      },
+    })
+    let log = ''
+    for await (const chunk of proc.stderr.pipeThrough(new TextDecoderStream())) {
+      log += chunk
+      if (log.includes('[tool] Wait')) {
+        proc.kill('SIGINT')
+        break
+      }
     }
-  }
-  expect(await proc.exited).toBe(130)
-  expect(existsSync(join(sessionDir(f.home), '.state', 'server.lock'))).toBe(false)
-  const transcript = transcriptSchema.parse(
-    JSON.parse(readFileSync(join(sessionDir(f.home), 'transcript.json'), 'utf8')),
-  )
-  expect(transcript.at(-1)?.parts[0]).toMatchObject({ type: 'tool_result', status: 'interrupted' })
-})
+    expect(await proc.exited).toBe(130)
+    expect(existsSync(join(sessionDir(f.home), '.state', 'server.lock'))).toBe(false)
+    const transcript = transcriptSchema.parse(
+      JSON.parse(readFileSync(join(sessionDir(f.home), 'transcript.json'), 'utf8')),
+    )
+    expect(transcript.at(-1)?.parts[0]).toMatchObject({ type: 'tool_result', status: 'interrupted' })
+  })
 test('without git the CLI still completes the turn and explains why snapshots are unavailable', async () => {
   using f = fixture()
   const proc = Bun.spawn([process.execPath, '-e', driver, '--', '-p', 'task', '--cwd', f.cwd], {
     cwd: join(import.meta.dir, '../..'),
-    env: { ...process.env, PATH: f.cwd, AGENTSHELL_HOME: f.home, SCRIPT: JSON.stringify([{ text: 'ok' }]) },
+    env: {
+      ...process.env,
+      PATH: f.cwd,
+      AGENTSHELL_HOME: f.home,
+      // Standard Git for Windows installs are discovered without PATH, so disable discovery explicitly.
+      AGENTSHELL_GIT: '-',
+      SCRIPT: JSON.stringify([{ text: 'ok' }]),
+    },
     stdout: 'pipe',
     stderr: 'pipe',
   })

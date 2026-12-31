@@ -1,12 +1,21 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.13 · 状态：新建 Bot 对话和新建项目均有独立入口
+> 版本：v1.15 · 状态：侧栏支持 Bot 合集与独立的新建入口
 >
-> **v1.13**：侧栏并列提供「新建 Bot 对话」与「新建项目」。可以直接在已有项目目录中新建对话。
-> 共用欢迎页、工作空间选择器和首条消息发送流程。会话协议、数据格式和未选择项目时的 Bot 默认值保持不变。
+> **v1.15**：侧栏按 Bot 折叠、计数和搜索未归档对话，项目仍按目录分组（§11.1、§11.6）。
+> 「新建 Bot 对话」和「新建项目」共用欢迎页与首条消息发送流程，支持直接在已有项目目录中新建对话。
+> 未选择项目时沿用当前 Bot。会话协议、数据格式和默认值不变。
 >
-> **v1.12**：同一 Bot 的未归档会话组成一个合集，显示名称和会话数，支持展开、收起和搜索。
-> 项目和旧会话仍按目录展示。沿用原有会话列表接口和存储格式。
+> **v1.14**：macOS 按本机架构生成内嵌 Bun 的 AgentShell.app、DMG 和 ZIP（§11.1、§16 M8）。
+> 默认构建仅作本地验证，公开分发需显式选择 Developer ID 签名与公证。工具、事件和 HTTP 路径不变。
+>
+> **v1.13**：设置页可添加和编辑具名第三方模型服务，选择 OpenAI Chat Completions、OpenAI Responses 或
+> Anthropic Messages，指定地址、模型 ID 和独立凭据。Web、桌面端和 CLI 共用配置。工具、事件和 HTTP 路径不变。
+>
+> **v1.12**：新增 Windows 桌面客户端支持（§11.1、§16 M7）。独立打包产物内嵌 Bun 运行时、服务端与 SPA，
+> 不要求最终用户预装 Bun 或 Node；Windows 上的 `bash` 工具优先发现 Git Bash，缺失时回退 PowerShell/cmd，
+> 并以进程树方式终止命令；私有文件校验、临时目录、Git 路径与原子写按平台语义处理。
+> HTTP 路径、SSE 事件名、工具名与 POSIX 行为保持不变。
 >
 > **v1.11**：未指定项目时，Web、桌面端和 CLI 使用所选 Bot 的工作空间。同一 Bot 的会话共享文件，聊天记录彼此独立。
 > 显式选择项目或指定 `cwd` 时继续使用项目目录。旧会话保持原目录，HTTP 路径、工具名和 SSE 事件名不变。
@@ -38,7 +47,7 @@
 
 ## 0. 如何使用本文档
 
-- **实施顺序**：按 §16 的里程碑 M0 → M6 推进，每个里程碑末尾的验收清单就是完成定义（DoD），全部打勾才进入下一个。
+- **实施顺序**：按 §16 的里程碑 M0 → M8 推进，每个里程碑末尾的验收清单就是完成定义（DoD），全部打勾才进入下一个。
 - **代码归属**：§4.3 的 `src/` 目录结构是强制的；§6~§9 中的 TypeScript 类型/接口是契约，名字不要改。
 - **可验证优先**：§14 列出的测试是必须写的；没有测试的行为视为未实现。
 - **范围控制**：§2 的"非目标"在 v1 内一律不做，不要"顺手加上"。
@@ -108,6 +117,8 @@
 | `AGENTSHELL_WEB_PORT` | `5173` | 仅 `bun run dev`：Vite 开发服务器端口 |
 | `AGENTSHELL_EXTRA_ORIGINS` | 空 | 逗号分隔；非 GET 请求额外放行的 `Origin`（dev 启动器自动填入 Vite 的 origin） |
 | `AGENTSHELL_STATIC_DIR` | `dist` | SPA 构建产物目录（相对项目根）；`-` 关闭静态服务 |
+| `AGENTSHELL_SHELL` | 自动 | 可选：强制 `bash` 工具使用的 shell（Git Bash 路径、PowerShell 或 cmd）；Windows 缺省按 Git Bash → PowerShell → cmd 发现 |
+| `AGENTSHELL_GIT` | 自动 | 可选：指定 `git` 可执行文件；`-` 禁用 Git 发现（快照随之禁用） |
 | `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — | provider 凭据（M1 起从 env 读；M4 起可存 `$AGENTSHELL_HOME/auth.json`，0600）；默认模型是 `deepseek/deepseek-flash`（1,000,000 上下文窗口），默认走 DeepSeek Anthropic 兼容端点 `https://api.deepseek.com/anthropic/v1`，以完整透传 thinking 块与工具调用 |
 | `DEEPSEEK_BASE_URL` | — | DeepSeek Anthropic 兼容服务根地址覆盖（末尾的 `/v1` 可省略，同 `ANTHROPIC_BASE_URL`）；显式配置的 `providers.deepseek.compatible: "openai"` 仍可切回 OpenAI 兼容端点 |
 | `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` | — | Anthropic 兼容服务根地址（末尾的 `/v1` 可省略）和可选 Bearer 认证，显式配置的 key 优先。配置文件中的 `providers.anthropic.baseURL` 直接作为 SDK 前缀使用 |
@@ -129,7 +140,11 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "desktop": "bun run build && electron desktop/main.js",
+    "package:win": "bun run build && bun run scripts/package-windows.ts",
+    "package:mac": "bun run build && bun run scripts/package-macos.ts",
     "smoke:desktop": "bun run build && bun run tests/ui/desktop.ts",
+    "smoke:desktop:win": "bun run tests/ui/desktop-package.ts win32", // 需先 package:win（M7）
+    "smoke:desktop:mac": "bun run tests/ui/desktop-package.ts darwin", // 需先 package:mac（M8）
     "eval": "bun run evals/run.ts"           // M6
   }
 }
@@ -182,6 +197,8 @@
   开发启动器转交给 Vite 页面时保留原有的 URL 编码。
 - 仅后台启动时检查复用。读取本用户的 0600 普通文件 `server.json`，校验 PID 存活、版本一致及回环地址的
   `GET /api/ping` 响应，探测不带凭据、不跟随重定向。已有服务可用时返回原链接，不另起进程。
+  启动方有可用的 SPA 入口时，还须以相同限制探测 `HEAD /`，仅复用可直接返回 HTML 首页的服务。
+  仅 API 模式仍只探测 ping。无法提供首页的旧服务保留原有进程和会话锁，新服务使用自己的监听端口。
   非默认监听地址额外写入 `host`，旧记录默认为 `127.0.0.1`。失效记录由新服务就绪后原子替换，不终止旧 PID。
 - 关闭页面后继续当前 turn。后台服务连续 30 分钟没有请求、SSE 连接或运行中的 turn 时退出，
   重新收到请求或工作结束后重新计时。退出与前台使用相同的关停流程，释放会话锁。
@@ -195,12 +212,16 @@ agentshell/
 ├── Spec.md
 ├── package.json  tsconfig.json  biome.json  vite.config.ts  index.html
 ├── scripts/dev.ts                # bun run dev：API + Vite 两个子进程（§4.2）
-├── .github/workflows/ci.yml      # lint → build → typecheck → test（macos-26-intel + ubuntu-latest）
+├── scripts/package-desktop.ts    # Windows / macOS 共用的 Electron 检查和桌面资源构建
+├── scripts/package-windows.ts    # bun run package:win：独立 Windows 客户端目录与 zip（§11.1）
+├── scripts/package-macos.ts      # bun run package:mac：独立 macOS 应用、DMG 与 ZIP（§11.1）
+├── .github/workflows/ci.yml      # lint → build → typecheck → test，macOS、Windows 另检查打包
 ├── src/
 │   ├── shared/
 │   │   └── protocol.ts            # 全部 wire 类型 + zod schema（§6.3、§9.2、§9.3）
 │   ├── agent/
 │   │   ├── types.ts               # Message/Part/Tool/Provider 接口
+│   │   ├── shell.ts               # 平台 shell / Git 发现与进程树终止（§8）
 │   │   ├── loop.ts                # runTurn（async generator）
 │   │   ├── prompt.ts              # buildSystemPrompt / buildContextBlock
 │   │   ├── context.ts             # token 估算、截断、压缩（compact）
@@ -237,10 +258,11 @@ agentshell/
 │   ├── routes/                    # 页面：__root.tsx, index.tsx, s.$sessionId.tsx, settings.tsx
 │   ├── components/
 │   │   ├── chat/                  # Transcript, UserMessage, AssistantMessage, Reasoning, ToolGroup, ToolCard, Composer, ...
-│   │   └── layout/                # Sidebar, ProjectOptions, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField
+│   │   └── layout/                # Sidebar, ProjectOptions, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField, ProviderSetup
 │   └── lib/
 │       ├── api.ts                 # fetch 封装（带 token、错误归一）
 │       ├── messages.ts            # 桌面原生界面和 SPA 共用的中英文文案
+│       ├── provider-messages.ts   # 模型服务商的中英文文案
 │       ├── i18n.ts                # React 界面语言上下文
 │       ├── token.ts               # 启动链接与浏览器凭据
 │       ├── session.ts             # 打开会话、订阅与首条消息交接
@@ -250,8 +272,10 @@ agentshell/
 │       └── format.ts              # 时间、token、时长、路径格式化
 ├── tests/
 │   ├── fake-provider.ts           # 脚本化 Provider（§14）
+│   ├── ui/collections.ts         # 浏览器冒烟测试中的 Bot 合集和项目切换流程
+│   ├── ui/providers.ts           # 浏览器冒烟测试中的第三方模型设置流程
 │   ├── agent/  server/  lib/  ui/
-├── desktop/                       # M6：main.js + preload.js + icon.svg/icon.png
+├── desktop/                       # main.js + preload.js + icon.svg/icon.png + entitlements.mac.plist
 └── evals/                         # M6：run.ts + tasks.ts（固定任务与断言）
 ```
 
@@ -337,6 +361,7 @@ Bot 名经 trim 和 NFC 规范化，1–48 个字符，以字母或数字开头�
 不得让 `default` 等新名称抢占其目录。已有目录不自动改名或合并。
 服务端按需创建或复用 `$AGENTSHELL_HOME/bots/<bot>/`，持久化名称和真实路径。禁止符号链接替换工作目录，
 禁止把 Bots 目录作为显式项目。创建或校验失败不得回退到服务启动目录、上次的项目或其它目录。
+Windows 上的临时目录或自定义 home 即使采用 8.3 短路径，工作目录、会话校验和 Git 边界也使用同一真实长路径。
 模型上下文、文件工具、命令、预览和 Git 快照都使用所选目录。不同 Bot 各有独立目录，同名 Bot 跨会话共享文件。
 自定义 home 位于 Git 仓库内时，Bot 的上下文和 bash 默认 Git 查找止于工作目录，避免继承外层项目的仓库和指令。
 仍加载全局 `$AGENTSHELL_HOME/AGENTS.md` 和 Bot 自己的指令。bash 仍按当前用户权限执行（§12.2）。
@@ -494,7 +519,8 @@ export class ProviderError extends Error {
     "deepseek":  { "apiKeyEnv": "DEEPSEEK_API_KEY", "baseURL": "https://api.deepseek.com/anthropic/v1" },
     "anthropic": { "apiKeyEnv": "ANTHROPIC_API_KEY" },
     "openai":    { "apiKeyEnv": "OPENAI_API_KEY", "baseURL": null },
-    "local":     { "apiKeyEnv": "OPENAI_API_KEY", "baseURL": "http://localhost:11434/v1", "compatible": "openai" }
+    "gateway":   { "apiKeyEnv": "GATEWAY_API_KEY", "baseURL": "https://example.org/v1",
+                   "compatible": "openai", "modelId": "team/chat" }
   },
   "approvalMode": "ask",
   "contextWindow": { "default": 200000 },
@@ -504,6 +530,19 @@ export class ProviderError extends Error {
 
 适配器按 SDK 的推理块 ID 收集 `reasoning-start`、`reasoning-delta`、`reasoning-end` 上最后一次出现的
 `providerMetadata`，在块结束时一次性交给引擎。只有签名的空增量不发给 UI。
+
+自定义服务的 `compatible` 决定流式请求协议。地址为包含版本等路径的服务前缀，末尾斜杠可省略，不填下表的接口后缀。
+只将 `ModelRef.id` 发给上游，保留 ID 中的斜杠。所有协议复用现有适配器、工具调用和用量统计。
+
+| compatible | 协议 | 追加路径 | 认证 |
+|---|---|---|---|
+| `openai` | OpenAI Chat Completions | `/chat/completions` | Bearer |
+| `openai-responses` | OpenAI Responses | `/responses` | Bearer |
+| `anthropic` | Anthropic Messages | `/messages` | x-api-key |
+
+自定义服务只使用显式的 `apiKeyEnv` 或 `auth.json` 中同名凭据，不继承内置服务的环境变量、密钥或地址。
+缺少地址、协议或凭据时不发送请求。请求不跟随重定向。旧配置若依赖隐式的 `OPENAI_API_KEY`，
+需明确写入 `apiKeyEnv`。内置服务保留原来的默认值及兼容模式。
 
 ### 7.2 Turn 生命周期（`runTurn`）
 
@@ -647,6 +686,7 @@ Rules:
 cwd: {cwd}
 os: {platform} {release} ({arch})
 shell: {SHELL} (commands run in bash -lc)
+# Windows 上 {SHELL} 为实际使用的 Git Bash 或 PowerShell/cmd，括号内写明调用方式
 date: {YYYY-MM-DD}
 git: {branch or "not a git repository"}
 </context>
@@ -679,7 +719,7 @@ git: {branch or "not a git repository"}
 | `read` | ✅ | `{ path: string, offset?: number, limit?: number }` | 带行号输出（`%6d\t<line>`），`offset` 1-based，`limit` 默认 2000 行、最大 2000；目录 → 报错并列出前 50 个条目；文件不存在 → `isError`；二进制（前 8KB 含 NUL）→ 报错 "binary file, N bytes"；成功后记录 `(mtimeMs, size, sha256 前 16 位)` 到会话级 `readRegistry` |
 | `write` | ❌ | `{ path: string, content: string }` | 自动建父目录；**覆盖已存在的文件要求它本会话内被 read 过且磁盘未变**，否则报错 "file changed on disk; read it again"；新建文件允许；返回 `Wrote <n> bytes to <path>` |
 | `edit` | ❌ | `{ path: string, oldText: string, newText: string, replaceAll?: boolean }` | 必须本会话内 read 过且未变；`oldText` 精确匹配（含空白）；出现 0 次 → `isError` "oldText not found"（附前 200 字提示）；>1 次且未 `replaceAll` → `isError` "found N matches; add context or set replaceAll"；成功返回变更行号范围 + `-old / +new` 摘要（≤ 20 行） |
-| `bash` | ❌ | `{ command: string, description: string, timeoutSec?: number }` | `Bun.spawn(['bash','-lc',command], {cwd, detached:true})`；`description` 必填（模型写的主动语态一句话，UI 用它当标题）；超时默认 120s、最大 600s；stdout+stderr 合并流式转发为 `tool_output` 增量；超时/中断 → kill 进程组（`-pid`, SIGKILL）；输出截断按 §7.4；返回 `exit code: N` + 输出；`timeoutSec` 超出范围按范围夹取 |
+| `bash` | ❌ | `{ command: string, description: string, timeoutSec?: number }` | POSIX：`Bun.spawn(['bash','-lc',command], {cwd, detached:true})`，超时/中断 → kill 进程组（`-pid`, SIGKILL）。Windows：按 `AGENTSHELL_SHELL` → Git Bash → PowerShell → cmd 顺序选择 shell，`taskkill /T /F` 终止整棵进程树（§16 M7）。`description` 必填（模型写的主动语态一句话，UI 用它当标题）；超时默认 120s、最大 600s；stdout+stderr 合并流式转发为 `tool_output` 增量；输出截断按 §7.4；返回 `exit code: N` + 输出；`timeoutSec` 超出范围按范围夹取 |
 | `glob` | ✅ | `{ pattern: string, path?: string }` | `Bun.Glob` 在 `path`（默认 cwd）下匹配，跳过 `.git`、`node_modules`；按 mtime 降序；最多 200 条；输出每行一个相对路径 |
 | `grep` | ✅ | `{ pattern: string, path?: string, glob?: string, ignoreCase?: boolean, contextLines?: number, maxResults?: number }` | 优先 `rg --json`（不存在则 JS 递归回退，跳过 `.git`/`node_modules`）；输出 `path:line: text`；`maxResults` 默认 100、最大 500；`contextLines` 0–3；无匹配返回 `No matches.` |
 
@@ -861,7 +901,7 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 | 16 | GET | `/api/settings` | — | `Settings` | §9.6，合并默认值 |
 | 17 | PUT | `/api/settings` | `Partial<Settings>` | `Settings` | zod 校验；改 `defaultModel` 只影响新会话 |
 | 18 | POST | `/api/sessions/:id/model` | `{model: ModelRef}` | `{state: SessionState}` | 空闲时切模型；busy 时 409 |
-| 19 | POST | `/api/settings/credentials` | `{provider: string, apiKey: string \| null}` | `Settings` | 仅写不回显：原子写入 `auth.json`（0600）并立即刷新内存凭据与脱敏器；`null` 清除已保存的 key |
+| 19 | POST | `/api/settings/credentials` | `{provider: string, apiKey: string \| null, baseURL?: string}` | `Settings` | 仅写不回显：原子写入 `auth.json`（0600）并立即刷新内存凭据与脱敏器；`null` 清除已保存的 key。第三方设置表单写入密钥时带上预期地址，若配置地址已变则返回 409，不写入。 |
 
 `SessionSummary`：`{id, title, cwd, bot?: string, createdAt, updatedAt, busy, model, turn, contextUsed, contextWindow, costUsd, lastMessage?: string}`。
 `SessionOpen`：`{session: SessionSummary, state: SessionState, seq: number, history: WireEvent[]}`（`history` 为回放事件，按时间升序；`WireEvent` 的类型见 §9.3）。
@@ -906,9 +946,13 @@ interface Settings {
   `providers` 按供应商名合并，`models` 在 GET 中包含派生项，只有明确提供该字段才替换磁盘列表。
 - 默认模型和审批模式只影响新会话。已打开会话沿用自己的模型和审批模式。窗口、阈值和供应商配置在下次运行时使用。
   模型切换需空闲，持久化后推送 `state`。摘要模型仅在与当前模型同 provider 时使用，否则沿用当前模型。
-- `models` 从本地已配置的模型、默认和摘要模型及注入 provider 的 `listModels()` 产生，不为枚举模型发网络请求。
+- `models` 从本地已配置的模型、服务商的可选 `modelId`、默认和摘要模型及注入 provider 的 `listModels()` 产生，不为枚举模型发网络请求。
   缺少凭据的真实 provider 不列出模型，仍可手填 ID。配置文件可选 `models: ModelInfo[]`。
-- `providers` 只含 `apiKeyEnv`、不带登录信息/查询/片段的 `baseURL` 和可选 `compatible: "openai"`。
+- `providers` 只含 `apiKeyEnv`、不带登录信息/查询/片段的 HTTP(S) `baseURL`、`compatible`（§7.1）和可选 `modelId`。
+  自定义服务的新增或修改需要地址和协议。磁盘上缺字段的旧配置仍可读取和修复。
+  切换自定义服务的源（协议、主机或端口）前须移除已保存的密钥，避免原凭据被发往新地址。
+  界面先保存非敏感配置，再独立提交密钥。若第二步失败，保留配置并提示重试。
+  `modelId` 只提供候选项，不限制手填模型，不覆盖 `models` 的上下文窗口。服务商名不能包含空白、斜杠或使用原型属性名。
   `deepseek` 与 `anthropic`、`openai` 一样是内置 provider，即使未写入 `config.json` 的 `providers`，只要配置了 `DEEPSEEK_API_KEY`（或 `auth.json`）即可使用。
   `PUT /api/settings` 不接受明文密钥和只读 `credentials` 字段；`pricing` 仅从 `config.json` 读取并经 zod 校验，不在 `GET /api/settings` 中回显；本地向导通过 `POST /api/settings/credentials` 将 key 原子写入 `auth.json`（0600），
   仅服务端和 CLI 读取，写入后立即加入内存凭据和脱敏器，无需重启服务。环境变量优先。设置和模型变更都不能把凭据传给浏览器或写入 journal。
@@ -971,6 +1015,27 @@ TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`sr
 macOS 上启用一体化标题栏（`titleBarStyle: 'hiddenInset'`），顶栏与侧栏品牌区可拖拽并避开交通灯区域。
 原生应用菜单提供新建 Bot 对话（`Cmd/Ctrl+N`）、打开目录（`Cmd/Ctrl+O`）、搜索会话（`Cmd/Ctrl+K`）、
 切换侧栏（`Cmd/Ctrl+B`）、切换右侧面板（`Cmd/Ctrl+Shift+E`）和设置（`Cmd/Ctrl+,`），经 `onCommand` IPC 同步到界面。
+Windows 下 `bun run package:win` 生成 `release/AgentShell-win32-x64/` 与同名 zip：Electron 运行时（`AgentShell.exe`）、
+打包后的桌面主进程（`resources/app/`）、打包后的 Bun 服务端（`resources/server/main.js`）、SPA（`resources/web/`）
+与 Bun 运行时（`resources/runtime/bun.exe`）。桌面壳启动内嵌服务时使用该 `bun.exe` 与 `AGENTSHELL_STATIC_DIR=resources/web`，
+不读取系统中的 Bun、Node 或项目 `dist/`。`Restart Local Server` / `Quit AgentShell Completely` 在 Windows 上用
+`taskkill /PID <pid> /T /F` 停止服务进程树。打包脚本仅用 devDependencies 中的 `rcedit` 与 `png-to-ico`
+写入 exe 图标和版本资源；打包产物未签名，首次运行可能触发 SmartScreen 提示。`bun run smoke:desktop:win`
+用临时 home 与 Electron 用户目录启动打包产物，验证内嵌运行时、界面、一次离线回合、托盘隐藏、服务复用和彻底退出。
+macOS 下 `bun run package:mac` 按当前 Bun 架构（arm64 或 x64）构建。
+用 `lipo <文件> -verify_arch <架构>` 确认 Electron 与 Bun 均包含目标架构，兼容 Intel 构建机的 Xcode 26。
+产物为 `release/AgentShell-<version>-mac-<arch>/AgentShell.app` 及同名目录旁的 ZIP、DMG。
+主应用 ID 为 `com.agentshell.desktop`，版本取自 package.json，保留 Electron 的最低系统版本。
+主程序、图标和 Helper 使用 AgentShell 品牌；`Contents/Resources/{app,server,web,runtime}` 复用 Windows 布局，
+运行时为可执行的 `runtime/bun`，无需系统安装 Bun、Node 或源码。DMG 提供拖入 Applications 的快捷方式。
+两个平台的独立客户端在打包时记录 SPA 文件清单。内嵌服务启动时将清单中的文件读入内存，
+普通退出后移动应用，重开时仍可复用原进程、继续原会话并加载尚未访问的页面。开发态和普通 Web 服务仍从磁盘读取。
+macOS 独立客户端通过 Rosetta 运行时，启动内嵌 Bun 的超时放宽至 90 秒，留出首次转译时间。原生启动仍为 40 秒。
+先签名嵌套代码再签名应用，校验通过后打包。默认使用 ad-hoc 签名，禁止自动提交公证。
+公开分发须显式指定 `--notarize`、Developer ID Application 身份和钥匙串配置名，启用 hardened runtime，
+经 Apple 公证和装订后重新生成 ZIP，再制作、签名、公证和装订 DMG。失败时退出，不能回退为本地构建。
+详细命令见 `docs/packaging.md`。
+
 Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位置尺寸、最近打开的项目目录（`lastFolder`）和语言偏好（`locale`），
 启动时校验窗口边界仍在可见屏幕内、目录仍存在。
 侧栏始终提供两种新建入口，尚无历史会话时也可用。选择工作空间只准备草稿，首次发送才创建会话。
@@ -981,6 +1046,7 @@ Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位�
   取消时保留原页面、工作空间和草稿。选择后回到欢迎页，显示项目目录和项目快捷提示。
   点击侧栏已有项目的目录行或使用打开目录命令，也能在指定目录开始新对话。
   项目选择框和欢迎页均按路径去重展示已有项目，桌面端异步读取的 `lastFolder` 仅补充候选项。
+  两处路径输入框在 Windows 桌面端显示 Windows 路径示例，其他环境显示 POSIX 路径示例。
 
 从侧栏或桌面菜单开始新对话后，焦点回到消息框。欢迎页的工作空间选择器仍可双向切换。
 项目只提交 `cwd`，Bot 只提交 `bot`。空白路径在选择时提示，无效目录在发送时保留草稿并报错，禁止回退到 Bot。
@@ -1119,6 +1185,7 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 | `ChangesPanel`（M4 起） | 文件列表（A/M/D + +/- 行数）、逐文件 diff（split / wrap 可选）、Undo 按钮 |
 | `SettingsPage` | 界面偏好（主题与桌面语言，即时生效）；§9.6 字段表单；保存 `PUT /api/settings`；内置 DeepSeek API Key 配置状态与引导向导（`POST /api/settings/credentials`） |
 | `DeepSeekSetup` | 欢迎页 `/` 在默认模型为 `deepseek` 且未配置凭据时显示非阻塞引导卡片；3 步原生对话框向导（获取 Key → 隐藏输入并原子写入 `auth.json`（0600）→ 就绪） |
+| `ProviderSetup` | 设置页可添加、编辑第三方 API，指定唯一服务商名、协议、地址、模型 ID、隐藏输入的密钥或环境变量名，可设为新会话默认模型。显示凭据来源，支持替换、移除已保存的密钥。密钥只通过接口 19 提交，配置使用接口 17。保存时不请求上游。 |
 | `Toasts` | 错误 / 成功提示（`role="status"`），3 秒自动消失，可手动关 |
 
 **侧栏**：通过 §9.4 的 `limit` 读取全部未归档会话摘要，不受默认 50 条限制。按 `bot` 名称各显示一个合集，
@@ -1162,7 +1229,7 @@ M4 右侧面板按需打开。点击本地文件链接或输入路径预览文�
 
 ### 12.2 文件访问沙箱（`src/server/paths.ts`）
 
-允许的根：会话 `cwd`、会话目录（`$AGENTSHELL_HOME/sessions/<id>`）、`/tmp`（realpath 后）、以及 `$AGENTSHELL_HOME/screenshots`（可无）。任何 `file` 接口：
+允许的根：会话 `cwd`、会话目录（`$AGENTSHELL_HOME/sessions/<id>`）、系统临时目录（POSIX 为 `/tmp`，Windows 为 `os.tmpdir()`，均取 realpath 后）、以及 `$AGENTSHELL_HOME/screenshots`（可无）。任何 `file` 接口：
 
 1. `path.resolve(cwd, raw)` → `fs.realpath`（不存在则报 404）；
 2. 必须位于某个允许根的 `realpath` 前缀内（注意分隔符边界，`/foo` 不能匹配 `/foobar`）；
@@ -1212,6 +1279,7 @@ const fake = scriptedProvider([
 
 | 范围 | 用例 |
 |---|---|
+| 第三方模型 | 离线验证三种协议的请求地址、认证、模型 ID 和流式响应。覆盖凭据隔离、配置校验、保存后重载、模型候选和设置页添加、编辑与移除密钥。 |
 | Bots 工作空间 | 同名共享文件、异名隔离、默认名称大小写冲突、工作目录列表、写入和快照撤销、重新打开和删除保留文件、显式项目和旧会话兼容、CLI 选择 Bot、桌面最近项目排除 Bot 目录和浏览器选择器 |
 | Bot 合集 | 按 Bot 计数与排序、超过 50 条、排除归档、同名项目分离、独立折叠、搜索定位当前会话、追问和切换会话时的运行指示、首条消息失败仍可见、删除后更新、桌面中英文切换 |
 | 新建对话 | 空侧栏双入口、取消保留草稿、空白路径提示、项目和最近目录同时可选、从已有项目新建、输入焦点、目录错误不回退、切回未发送过消息的 Bot、桌面端浏览目录与中英文入口 |
@@ -1227,8 +1295,9 @@ const fake = scriptedProvider([
 | `lib/pacer` | 见 §11.4（纯逻辑部分） |
 | `lib/stream` | SSE 解析：半帧、跨 chunk UTF-8、多行 data、心跳注释、重连退避（注入 timer）、snapshot 重置 |
 | UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner` |
-| 后台服务 | 临时 home 启动、并发复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁 |
+| 后台服务 | 临时 home 启动、并发复用、首页不可用时跳过复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁 |
 | 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
+| 独立客户端 | `smoke:desktop:mac` / `smoke:desktop:win` 用临时 home 和用户目录启动实际产物，检查内嵌运行时和静态资源、回环模型工具回合、关闭隐藏、普通退出后复用服务、展开 Default 合集恢复会话和彻底退出。支持指定 `AGENTSHELL_PACKAGE_DIR` 验证解压目录。另测试资源目录移动后的首页、路由回退与延迟加载。 |
 | 桌面语言 | 中英文切换、原生菜单同步、保留草稿和表单、换端口和重启后恢复、非法语言值回退、历史摘要按当前语言渲染 |
 | 离线评测 | 十项任务及汇总报告，单项准备、执行或断言失败后继续执行其余任务并返回非零退出码 |
 | E2E（M5 起，可选 CI 任务） | Playwright：起服务 → 新会话 → 发消息 → 文本出现 → 工具组出现 → 审批 → 完成；刷新后历史一致；断网重连 |
@@ -1350,12 +1419,34 @@ const fake = scriptedProvider([
 
 分支/rewind、MCP 和 `/compact` 手动命令未纳入 v1.8。
 
+### M7 — Windows 桌面客户端（v1.12）
+- [x] 修复 Windows 运行时：私有文件读取不依赖 POSIX mode/uid（拒绝符号链接）、临时目录使用 `os.tmpdir()`、
+  Git 根与路径比较按平台规范化、锁与进程存活检测兼容 Windows。
+- [x] `bash` 工具在 Windows 上发现 Git Bash（含未加入 PATH 的标准安装目录），否则回退 PowerShell 或 cmd；
+  超时、中断与清理用 `taskkill /T /F` 终止整棵进程树；上下文块如实报告所用 shell。
+- [x] 桌面壳在 Windows 上使用内嵌 Bun 与打包服务，后台进程不弹出控制台窗口，设置 AppUserModelID，
+  重启/彻底退出时终止服务进程树；关闭窗口隐藏到系统托盘，服务继续运行。
+- [x] `bun run package:win` 产出可独立运行的 `release/AgentShell-win32-x64/AgentShell.exe` 与 zip，
+  不依赖开发目录或系统 Bun；桌面冒烟测试在 Windows 上通过。
+- [x] Windows 下 `bun run lint`、`bun run typecheck`、`bun test` 全绿，CI 增加 `windows-latest`。
+
 本地通过 lint、生产构建、类型检查、171 项测试和 Playwright Chromium、Electron 冒烟测试。
 桌面端验证了目录选择、发送期间切换会话、版本变化后等待空闲、连续两次探测失败后换端口恢复会话与草稿。
 重连没有重复发送消息，关闭窗口后后台服务仍可用。
 临时 home 下验证了 IPv4、IPv6 和 localhost 并发启动复用。断开 SSE 后任务继续完成，复用和重启均可回放。
 用加速时钟验证了 30 分钟空闲退出和会话锁释放。离线评测通过 10/10，平均 3.0 步，费用为零。
 注入准备错误和断言错误后，报告仍包含全部 10 项，进程以 1 退出。全程未调用真实模型。
+
+### M8 — macOS 桌面客户端（v1.14）
+- [x] 两个平台共用资源构建和打包冒烟，保持 Windows 产物和开发态启动方式不变。
+- [x] macOS 生成应用、ZIP 和 DMG，验证嵌套签名、内嵌 Bun 与磁盘映像。CI 在现有 macOS、Windows 构建机增加打包步骤。
+- [x] Apple Silicon 本地通过独立应用、ZIP 解压及 DMG 复制后的离线冒烟测试。
+- [x] 区分本地签名和显式公证流程。公开发布前须另在对应架构验证 Developer ID、公证和 Gatekeeper。
+
+本地 arm64 构建通过 lint、类型检查、201 项测试、10 项离线评测及 Chromium 和 Electron 冒烟测试。
+ZIP 和 DMG 中的应用均在含中文和空格的临时目录运行，确认服务使用包内的 Bun 和服务端入口。
+本次使用 ad-hoc 签名。公证接受、拒绝及系统评估失败的分支只用离线替身验证，未向 Apple 提交。
+Intel Mac 和 Windows 打包步骤尚待对应平台实测。
 
 ---
 
@@ -1390,6 +1481,7 @@ const fake = scriptedProvider([
 
 1. 工具集是否收敛为单一 `bash` + 可编辑 `transcript.json` 的 Freehand 模式？（引擎已是工具注册表，加一个模式即可）
 2. `compaction` 用便宜模型还是当前模型（按 provider 能力）。
+   （Windows 客户端内置 Bun；Git Bash 与 git 仍为可选外部依赖，未安装时分别回退 PowerShell 与禁用快照。）
 3. `rewind` / 分支（消息树）是否值得引入（当前 journal 是线性的，改树需要 transcript 快照分叉）。
 4. 桌面壳用 Electron 还是 Tauri。
 5. 多会话并发时的内存上限（ring 容量 × 会话数）与 LRU 淘汰非活跃 Controller。

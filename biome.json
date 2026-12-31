@@ -2,7 +2,7 @@
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "vcs": { "enabled": false },
   "files": {
-    "includes": ["**", "!src/routeTree.gen.ts", "!dist", "!node_modules", "!**/*.md"]
+    "includes": ["**", "!src/routeTree.gen.ts", "!dist", "!release", "!node_modules", "!**/*.md"]
   },
   "formatter": {
     "enabled": true,

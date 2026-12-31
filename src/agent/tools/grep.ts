@@ -1,8 +1,10 @@
 import { readFile } from 'node:fs/promises'
-import { basename, relative } from 'node:path'
+import { basename, relative, sep } from 'node:path'
 import { z } from 'zod'
 import type { ToolContext, ToolDef } from '../types'
 import { pathSchema, toolPath, walk } from './files'
+
+const posixRelative = (from: string, to: string) => relative(from, to).split(sep).join('/')
 
 const schema = z.strictObject({
   pattern: z.string().min(1),
@@ -46,7 +48,9 @@ async function ripgrep(rg: string, base: string, input: Input, ctx: ToolContext)
         if (type === 'match' && ++count === limit) {
           lastMatch = { file: data.path.text, end: data.line_number + (input.contextLines ?? 0) }
         }
-        lines.push(`${relative(ctx.cwd, data.path.text)}:${data.line_number}: ${data.lines.text.replace(/\r?\n$/, '')}`)
+        lines.push(
+          `${posixRelative(ctx.cwd, data.path.text)}:${data.line_number}: ${data.lines.text.replace(/\r?\n$/, '')}`,
+        )
       }
     }
     if ((await proc.exited) > 1) throw new Error((await errors).trim() || 'rg failed')
@@ -73,7 +77,7 @@ async function fallback(base: string, input: Input, ctx: ToolContext) {
     for (const [i, line] of lines.entries()) {
       if (!pattern.test(line)) continue
       for (let j = Math.max(next, i - context); j <= Math.min(lines.length - 1, i + context); j++) {
-        result.push(`${relative(ctx.cwd, file)}:${j + 1}: ${lines[j]}`)
+        result.push(`${posixRelative(ctx.cwd, file)}:${j + 1}: ${lines[j]}`)
       }
       next = i + context + 1
       if (++count >= (input.maxResults ?? 100)) return result

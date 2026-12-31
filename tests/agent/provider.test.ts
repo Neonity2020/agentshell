@@ -8,6 +8,7 @@ import { createProvider, DEFAULT_MODEL } from '../../src/agent/provider'
 import { aiSdkProvider, providerError, toModelMessages } from '../../src/agent/provider/ai-sdk'
 import { TOOLS, toolJsonSchemas } from '../../src/agent/tools/registry'
 import type { ModelRequest } from '../../src/agent/types'
+import { providerProtocol } from '../../src/shared/protocol'
 import { fixture } from './fixture'
 
 function request(): ModelRequest {
@@ -168,6 +169,80 @@ test('OpenAI-compatible stream and usage run entirely against an in-memory respo
     { type: 'usage', usage: { inputTokens: 5, outputTokens: 2 } },
     { type: 'done', stopReason: 'end_turn' },
   ])
+})
+
+test('custom protocols stream from the selected host using only their own key and preserve nested model IDs', async () => {
+  using f = fixture()
+  const model = { provider: 'gateway', id: 'team/chat' }
+  const baseURL = 'https://models.invalid/proxy/v1'
+  const keys = { gateway: randomUUID() }
+  const paths = { openai: '/chat/completions', 'openai-responses': '/responses', anthropic: '/messages' }
+  const item = { id: 'msg1', type: 'message' }
+  const usage = { input_tokens: 5, output_tokens: 2, total_tokens: 7 }
+  const streams = {
+    openai: [
+      {
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+      },
+    ],
+    'openai-responses': [
+      { type: 'response.created', response: { id: 'r1', model: model.id, created_at: 1 } },
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.output_text.delta', item_id: item.id, output_index: 0, delta: 'OK' },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { usage } },
+    ],
+    anthropic: [
+      { type: 'message_start', message: { ...item, role: 'assistant', content: [], model: model.id, usage } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'OK' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
+      { type: 'message_stop' },
+    ],
+  }
+  const previous = globalThis.fetch
+  const previousKey = process.env.OPENAI_API_KEY
+  process.env.OPENAI_API_KEY = randomUUID()
+  try {
+    for (const compatible of providerProtocol.options) {
+      const providers = { gateway: { compatible, baseURL: `${baseURL}/` } }
+      const options = { model, providers, sessionDir: f.sessionDir }
+      expect(() => createProvider(options)).toThrow(/API key/)
+      expect(() => createProvider({ ...options, providers: { gateway: { compatible } }, keys })).toThrow(/base URL/)
+      const calls: string[] = []
+      globalThis.fetch = Object.assign(
+        async (url: RequestInfo | URL, init?: RequestInit) => {
+          calls.push(String(url))
+          const headers = new Headers(init?.headers)
+          const anthropic = compatible === 'anthropic'
+          expect(headers.get('authorization')).toBe(anthropic ? null : `Bearer ${keys.gateway}`)
+          expect(headers.get('x-api-key')).toBe(anthropic ? keys.gateway : null)
+          expect(init?.redirect).toBe('error')
+          expect(JSON.parse(String(init?.body))).toMatchObject({
+            model: model.id,
+            stream: true,
+            tools: expect.any(Array),
+          })
+          const sse = streams[compatible].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')
+          return new Response(sse, { headers: { 'content-type': 'text/event-stream' } })
+        },
+        { preconnect: () => undefined },
+      )
+      const provider = createProvider({ ...options, keys })
+      expect(await Array.fromAsync(provider.stream({ ...request(), maxTokens: 1024 }))).toMatchObject([
+        { type: 'text_delta', text: 'OK' },
+        { type: 'usage', usage: { inputTokens: 5, outputTokens: 2 } },
+        { type: 'done', stopReason: 'end_turn' },
+      ])
+      expect(calls).toEqual([baseURL + paths[compatible]])
+    }
+  } finally {
+    globalThis.fetch = previous
+    if (previousKey === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = previousKey
+  }
 })
 
 test('DeepSeek Flash defaults to the Anthropic-compatible endpoint and preserves thinking across tools', async () => {

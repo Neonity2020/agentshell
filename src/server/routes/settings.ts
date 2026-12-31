@@ -10,9 +10,9 @@ export function registerSettingsRoutes(router: Router, { hub }: RouteDeps) {
     json(await hub.settings.update(await body(req, updateSettingsSchema))),
   )
   router.add('POST', '/api/settings/credentials', async (req) => {
-    const { provider, apiKey } = await body(req, setCredentialSchema)
+    const { provider, apiKey, baseURL } = await body(req, setCredentialSchema)
     try {
-      return json(await hub.settings.setCredential(provider, apiKey))
+      return json(await hub.settings.setCredential(provider, apiKey, baseURL))
     } catch (error) {
       if (error instanceof ConfigError) throw new ApiError('conflict', error.message)
       throw error

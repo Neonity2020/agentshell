@@ -24,8 +24,10 @@ const launch = () =>
   _electron.launch({
     args: ['desktop/main.js', `--user-data-dir=${userData}`],
     env: {
+      ...process.env,
       PATH: process.env.PATH ?? '',
       HOME: f.root,
+      USERPROFILE: f.root,
       AGENTSHELL_HOME: f.home,
       AGENTSHELL_STATIC_DIR: resolve('dist'),
       AGENTSHELL_PORT: '0',
@@ -82,6 +84,11 @@ try {
     }
   }, f.cwd)
   await page.getByRole('button', { name: 'New project' }).click()
+  const projectPath = page.getByRole('dialog', { name: 'New project' }).getByLabel('Project path')
+  assert.equal(
+    await projectPath.getAttribute('placeholder'),
+    process.platform === 'win32' ? 'C:\\path\\to\\project' : '/path/to/project',
+  )
   await page.getByRole('button', { name: f.root, exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: previous, exact: true }).count(), 1)
   await page.getByRole('button', { name: 'Browse folders…' }).click()
@@ -93,7 +100,7 @@ try {
   await page.getByRole('button', { name: f.cwd, exact: true }).click()
   await project.waitFor()
   assert(existsSync(desktopStateFile))
-  assert.equal(statSync(desktopStateFile).mode & 0o777, 0o600)
+  if (process.platform !== 'win32') assert.equal(statSync(desktopStateFile).mode & 0o777, 0o600)
   assert.equal(JSON.parse(readFileSync(desktopStateFile, 'utf8')).lastFolder, f.cwd)
   const bots = join(f.home, 'bots')
   const alias = join(f.root, 'linked-bot')
@@ -135,6 +142,15 @@ try {
   await page.getByLabel('Language', { exact: true }).selectOption('zh-CN')
   await page.getByText('每个模型 ID 都须使用 provider/model 格式。').waitFor()
   assert.equal(await page.getByLabel('默认模型').inputValue(), 'unsaved')
+  await page.getByRole('button', { name: '添加服务商' }).click()
+  const providerDialog = page.getByRole('dialog', { name: '添加服务商' })
+  await providerDialog.getByLabel('服务商名称').fill('网关')
+  await providerDialog.getByLabel('API 协议').selectOption('openai-responses')
+  await providerDialog.getByText(/自动追加 \/responses/).waitFor()
+  await providerDialog.getByLabel('基础 URL').fill('https://offline.invalid/v1')
+  await providerDialog.getByLabel('模型 ID').fill('team/chat')
+  await providerDialog.getByRole('button', { name: '保存服务商' }).click()
+  await providerDialog.getByText(/请输入 API 密钥/).waitFor()
   assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN')
   const menuState = await desktop.evaluate(({ Menu }) => {
     const menu = Menu.getApplicationMenu()
@@ -149,6 +165,11 @@ try {
     return { checked, copy, newChat }
   })
   assert.deepEqual(menuState, { checked: '简体中文', copy: '复制', newChat: '新建 Bot 对话' })
+  const englishDialog = page.getByRole('dialog', { name: 'Add provider' })
+  await englishDialog.getByText(/Enter an API key/).waitFor()
+  assert.equal(await englishDialog.getByLabel('Provider name').inputValue(), '网关')
+  assert.equal(await englishDialog.getByLabel('API protocol').inputValue(), 'openai-responses')
+  await englishDialog.getByRole('button', { name: 'Cancel' }).click()
   await page.getByText('Use provider/model for each model ID.').waitFor()
   assert.equal(await page.getByLabel('Language', { exact: true }).inputValue(), 'en')
   assert.equal(await page.getByLabel('Default model').inputValue(), 'unsaved')

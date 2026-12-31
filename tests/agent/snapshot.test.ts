@@ -42,22 +42,24 @@ test('private checkpoints restore worktree edits, deletions and additions withou
   mkdirSync(file('skip'))
   writeFileSync(file('skip/ignored'), 'ignored')
   writeFileSync(file('file'), 'edit\nsecond line\n')
-  writeFileSync(file('new\tfile'), 'new')
+  // Tabs are not legal in Windows filenames; spaces exercise the same non-trivial path handling there.
+  const added = process.platform === 'win32' ? 'new file' : 'new\tfile'
+  writeFileSync(file(added), 'new')
   unlinkSync(file('gone'))
   expect(await snapshots.changes()).toEqual({
     commit,
     files: [
       { path: 'file', status: 'modified', additions: 2, deletions: 1 },
       { path: 'gone', status: 'deleted', additions: 0, deletions: 1 },
-      { path: 'new\tfile', status: 'added', additions: 1, deletions: 0 },
+      { path: added, status: 'added', additions: 1, deletions: 0 },
     ],
   })
   expect(await snapshots.diff('file')).toContain('-keep local')
-  expect(await snapshots.undo()).toEqual({ restored: ['file', 'gone'], removed: ['new\tfile'] })
+  expect(await snapshots.undo()).toEqual({ restored: ['file', 'gone'], removed: [added] })
   expect(readFileSync(file('file'), 'utf8')).toBe('keep local\n')
   expect(readFileSync(file('gone'), 'utf8')).toBe('old\n')
   expect(readFileSync(file('skip/ignored'), 'utf8')).toBe('ignored')
-  expect(existsSync(file('new\tfile'))).toBe(false)
+  expect(existsSync(file(added))).toBe(false)
   expect(await snapshots.changes()).toEqual({ commit, files: [] })
   writeFileSync(file('file'), 'different baseline')
   await snapshots.checkpoint(2, save)
@@ -78,7 +80,7 @@ test('private checkpoints restore worktree edits, deletions and additions withou
 
 test('a custom home inside the workspace stays outside snapshot contents and undo', async () => {
   using f = fixture()
-  const home = join(f.cwd, 'custom[home]')
+  const home = join(f.rawRoot, 'work', 'custom[home]')
   const store = await SessionStore.create(home, { model: f.input.model, cwd: f.cwd, approvalMode: 'ask' })
   const snapshots = new Snapshots(home, f.cwd, store.dir)
   await snapshots.checkpoint(0, (entries) => store.replace('snapshots.json', entries))
