@@ -5,6 +5,11 @@ export function tokens(value: number) {
   return value < 1000 ? String(value) : `${Math.round(value / 100) / 10}K`
 }
 
+export function cost(usd: number) {
+  if (usd <= 0) return '$0.00'
+  return usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`
+}
+
 export function modelName(model: ModelRef) {
   return `${model.provider}/${model.id}`
 }

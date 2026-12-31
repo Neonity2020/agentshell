@@ -1,5 +1,5 @@
 import { createContext, type ReactNode, useEffect, useState } from 'react'
-import { duration, tokens } from '../../lib/format'
+import { cost, duration, tokens } from '../../lib/format'
 import { useMessages } from '../../lib/i18n'
 import { type Notice, noticeText } from '../../lib/messages'
 import type { ToolItem, UiState } from '../../lib/reducer'
@@ -29,7 +29,8 @@ export function ContextMeter({
   const t = useMessages()
   const { usedTokens, windowTokens } = state.context
   const percent = Math.round((100 * usedTokens) / Math.max(1, windowTokens))
-  const label = `${usedTokens.toLocaleString()} / ${windowTokens.toLocaleString()} tokens`
+  const spent = state.usage.costUsd > 0 ? cost(state.usage.costUsd) : ''
+  const label = `${usedTokens.toLocaleString()} / ${windowTokens.toLocaleString()} tokens${spent ? ` · ${spent}` : ''}`
   return (
     <div className="context-meter" title={label} data-high={percent >= 90} data-compacted={!!compaction}>
       <progress aria-label={t.contextUsage} max={windowTokens} value={usedTokens} aria-valuetext={label} />
@@ -37,6 +38,7 @@ export function ContextMeter({
       <span className="context-count">
         {tokens(usedTokens)} / {tokens(windowTokens)}
       </span>
+      {spent && <span className="context-cost">{spent}</span>}
       {compaction && (
         <span role="status" className="context-flash">
           {tokens(compaction.beforeTokens)} → {tokens(compaction.afterTokens)}

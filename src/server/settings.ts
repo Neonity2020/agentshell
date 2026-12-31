@@ -158,6 +158,7 @@ export class SettingsStore {
       compactionThreshold,
       compactionModel: summary,
       compactionProvider: summary && providerFor(summary),
+      pricing: this.config.pricing,
     }
   }
 }

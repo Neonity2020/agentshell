@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { MAX_STEPS, runTurn } from '../agent/loop'
+import { calculateCostUsd, type PricingTable } from '../agent/pricing'
 import { Snapshots } from '../agent/snapshot'
 import { TOOLS } from '../agent/tools/registry'
 import type { Provider, RunTurnInput } from '../agent/types'
@@ -27,6 +28,7 @@ interface ControllerOptions {
   compactionModel?: ModelRef
   compactionProvider?: Provider
   compactionThreshold?: number
+  pricing?: PricingTable
   requestApproval?: RunTurnInput['requestApproval']
   onEvent?: (event: WireEvent) => void
 }
@@ -177,9 +179,9 @@ export class SessionController {
     this.store.check(true)
   }
 
-  private save(status: StoredState['status'], seq: number) {
+  private save(status: StoredState['status'], seq: number, turn = this.turn) {
     this.store.saveState({
-      turn: this.turn,
+      turn,
       seq,
       status,
       usage: this.usage,
@@ -363,14 +365,8 @@ export class SessionController {
     this.phase = 'thinking'
     this.lastError = null
     store.check()
-    store.saveState({
-      ...store.state,
-      turn,
-      seq: this.seq,
-      status: 'running',
-      lastError: undefined,
-      compactionFailed: undefined,
-    })
+    this.save('running', this.seq, turn)
+    let turnCost = 0
     if (turn === 1 && !store.meta.title && entry.text) {
       store.meta.title = Array.from(store.redact(entry.text)).slice(0, 60).join('')
       this.emit({ type: 'title', title: store.meta.title, at: Date.now() })
@@ -405,27 +401,31 @@ export class SessionController {
         now: Date.now,
         persist: () => store.persist(),
         beforeModel: () => store.reload(),
-        onModelCall: (usage, status, latencyMs, usedTokens, purpose) =>
+        onModelCall: (usage, status, latencyMs, usedTokens, purpose) => {
+          const callModel = purpose === 'compaction' ? (options.compactionModel ?? model) : model
+          const costUsd = calculateCostUsd(callModel, usage, options.pricing)
+          turnCost += costUsd
           store.append(turn, Date.now(), 'model_call', {
-            model: purpose === 'compaction' ? (options.compactionModel ?? model) : model,
+            model: callModel,
             purpose,
+            costUsd,
             ...usage,
             status,
             latencyMs,
             usedTokens,
             windowTokens: options.contextWindow,
-          }),
+          })
+        },
       },
     })
     for await (const event of events) {
       const { at } = event
       const phase: SessionState['phase'] = this.phase
       switch (event.type) {
-        case 'user': {
+        case 'user':
           if (!event.queueId && entry.queueId) event.queueId = entry.queueId
           event.attachments = store.appendUser(turn, event)
           break
-        }
         case 'model_call':
           this.phase = 'thinking'
           break
@@ -446,14 +446,12 @@ export class SessionController {
         case 'context':
           this.contextTokens = event.usedTokens
           break
-        case 'compaction':
-          store.append(turn, at, 'compaction', {
-            beforeTokens: event.beforeTokens,
-            afterTokens: event.afterTokens,
-            windowTokens: options.contextWindow,
-          })
-          this.contextTokens = event.afterTokens
+        case 'compaction': {
+          const { beforeTokens, afterTokens } = event
+          store.append(turn, at, 'compaction', { beforeTokens, afterTokens, windowTokens: options.contextWindow })
+          this.contextTokens = afterTokens
           break
+        }
         case 'retry':
           this.phase = 'retrying'
           this.retry = { attempt: event.attempt, delayMs: event.delayMs, reason: store.redact(event.reason) }
@@ -516,7 +514,7 @@ export class SessionController {
             inputTokens: this.usage.inputTokens + usage.inputTokens,
             outputTokens: this.usage.outputTokens + usage.outputTokens,
             cachedTokens: this.usage.cachedTokens + (usage.cachedTokens ?? 0),
-            costUsd: this.usage.costUsd,
+            costUsd: this.usage.costUsd + turnCost,
           }
           if (event.error) event.error = store.redact(event.error)
           this.lastError = event.error ?? null

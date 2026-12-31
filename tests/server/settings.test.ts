@@ -126,3 +126,22 @@ test('setCredential writes private auth.json, activates and redacts immediately,
     else process.env.DEEPSEEK_API_KEY = originalKey
   }
 })
+
+test('pricing is validated from config.json, passed to session options and kept off GET /api/settings', async () => {
+  using f = fixture()
+  const model = { provider: 'fake', id: 'priced' }
+  const pricing = { 'fake/priced': { inputPerM: 2, outputPerM: 6, cachedPerM: 0.5 } }
+  writeFileSync(join(f.home, 'config.json'), JSON.stringify({ pricing: { 'fake/priced': { inputPerM: -1 } } }))
+  expect(() => new SettingsStore(f.home, f.provider)).toThrow(ConfigError)
+  writeFileSync(join(f.home, 'config.json'), JSON.stringify({ pricing: { 'fake/priced': { inputPerM: 1, extra: 2 } } }))
+  expect(() => new SettingsStore(f.home, f.provider)).toThrow(ConfigError)
+  writeFileSync(join(f.home, 'config.json'), JSON.stringify({ pricing }))
+  const settings = new SettingsStore(f.home, f.provider)
+  const store = await SessionStore.create(f.home, { cwd: f.cwd, model, approvalMode: 'ask' }, settings.redact)
+  try {
+    expect(settings.options(store).pricing).toEqual(pricing)
+    expect('pricing' in settings.view()).toBe(false)
+  } finally {
+    store.release()
+  }
+})

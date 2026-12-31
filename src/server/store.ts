@@ -220,7 +220,8 @@ export class SessionStore {
         Object.assign(state, current.state)
       }
       const records = store.records()
-      if (!state.usage || state.status === 'running') state.usage = totalUsage(records, state.totalCostUsd)
+      if (!state.usage || state.status === 'running')
+        state.usage = totalUsage(records, state.totalCostUsd, state.status !== 'running')
       if (readOnly) return store
       for (const r of records) {
         if (r.kind === 'approval' && r.remember && r.decision === 'allow') store.allowedTools.add(r.tool)
@@ -241,16 +242,24 @@ export class SessionStore {
         if (missing.length) store.replace('transcript.json', messages)
         const pending = new Map(missing.map((r) => [r.callId, r.name]))
         const usage: Usage = { inputTokens: 0, outputTokens: 0 }
+        let turnCost = 0
         // Call IDs may be reused after a completed step, and meta.json only advances at turn boundaries.
         for (const r of current) {
           if (r.kind === 'tool_call') pending.set(r.callId, r.tool)
           if (r.kind === 'tool_result') pending.delete(r.callId)
           if (r.kind === 'compaction') state.lastContextTokens = r.afterTokens
           if (r.kind === 'error' && r.code === 'compaction_failed') state.compactionFailed = true
-          if (r.kind === 'model_call' && r.status === 'ok') {
-            if (!r.purpose) state.lastContextTokens = r.usedTokens ?? r.inputTokens + r.outputTokens
-            addUsage(usage, r)
+          if (r.kind === 'model_call') {
+            turnCost += r.costUsd ?? 0
+            if (r.status === 'ok') {
+              if (!r.purpose) state.lastContextTokens = r.usedTokens ?? r.inputTokens + r.outputTokens
+              addUsage(usage, r)
+            }
           }
+        }
+        if (state.usage) {
+          state.usage.costUsd += turnCost
+          state.totalCostUsd = state.usage.costUsd
         }
         if (!end) {
           const at = Date.now()
@@ -433,9 +442,11 @@ export class SessionStore {
   }
 }
 
-function totalUsage(records: JournalRecord[], costUsd: number): SessionState['usage'] {
+function totalUsage(records: JournalRecord[], costUsd: number, allowJournalCost = false): SessionState['usage'] {
   const usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd }
+  const restoreCost = allowJournalCost && costUsd === 0
   for (const r of records) {
+    if (r.kind === 'model_call' && restoreCost) usage.costUsd += r.costUsd ?? 0
     if (r.kind !== 'turn_end' || !r.usage) continue
     addUsage(usage, r.usage)
   }

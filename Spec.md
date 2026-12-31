@@ -1,6 +1,8 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.9 · 状态：在 v1.8 基础上增加桌面端中英文切换
+> 版本：v1.10 · 状态：在 v1.9 基础上补齐模型计费、README 与样式 lint 清理
+>
+> **v1.10**：新增 `src/agent/pricing.ts`（按 `config.json` 的 `pricing` 计算每次 `model_call.costUsd` 并累计到会话 `usage.costUsd` / `.state/meta.json.totalCostUsd`，含崩溃恢复；未配置模型缺省为 `0`），在 `ContextMeter` 中显示非零会话费用；补充含 bash 无沙箱说明的 `README.md`；修复 `src/styles.css` 的选择器优先级 lint 警告。
 >
 > **v1.9**：桌面端可即时切换简体中文和英文（§11.1）。浏览器版、CLI、HTTP 路径和 SSE 事件保持不变。
 >
@@ -474,7 +476,7 @@ export class ProviderError extends Error {
   },
   "approvalMode": "ask",
   "contextWindow": { "default": 200000 },
-  "pricing": { /* "provider/model": { inputPerM, outputPerM, cachedPerM? } */ }
+  "pricing": { /* "provider/model": { inputPerM?, outputPerM?, cachedPerM?, cacheWritePerM? } */ }
 }
 ```
 
@@ -587,7 +589,7 @@ END（唯一出口，所有路径都经过）:
 | **工具输出截断** | 模型看到的上限 **30,000 字符**：保留头 20,000 + 尾 9,500 + 一行 `[… N chars truncated; full output: outputs/<callId>.txt …]`；原文完整写入 `outputs/<callId>.txt` |
 | **压缩 compaction** | 在模型 step 开始时，若 `usedTokens > compactionThreshold × contextWindow`（缺省 0.7）：按下面的切点规则选 `cut`，把 `transcript[:cut]` 交给同一个 provider 的便宜模型（配置 `compactionModel`，缺省 = 当前模型）生成 ≤ 2000 字摘要，替换为一条 `user` 消息 `[Summary of earlier conversation]\n…`；transcript 变为 `[summary, ...transcript[cut:]]` 并整体改写落盘（v1 不可撤销；完整历史仍在 journal 里供 UI 回放）。写 journal `compaction`，yield `compaction` 事件。摘要调用失败（模型报错）→ 不压缩，继续（并在 `state` 里标记）。 |
 | **提示缓存** | `cacheHints`：Anthropic 适配器在 tools 末尾、system 末尾、最后一条消息加 `cache_control: {type:'ephemeral'}`。系统提示里**禁止**出现时间戳 / 随机数（保持前缀稳定）；环境块（含日期）放在第一条 user 消息里。 |
-| **预算** | 可选 `maxCostUsd`（会话级设置，缺省无）：超出后在下一个 step 前停止，`turn_end.status = 'budget'`… v1 仅记录与警告，不强制停。 |
+| **预算 / 费用** | `src/agent/pricing.ts` 读取 `config.json` 中的 `pricing` 表（以 `"provider/model"` 为键，单价字段 `inputPerM?` / `outputPerM?` / `cachedPerM?` / `cacheWritePerM?` 均经 zod 校验为非负有限数；未配置模型缺省 `0`）。`inputTokens` 含缓存读与写，计算未缓存部分时扣除两者并夹取至非负；未设 `cachedPerM` / `cacheWritePerM` 时回退 `inputPerM`。每次 `model_call` 记录 `costUsd`，回合结束时累计到 `usage.costUsd` 与 `.state/meta.json.totalCostUsd`（重启恢复时从当前回合的 `model_call` 记录补齐且不重复计算）；`ContextMeter` 在费用大于 `0` 时展示。可选 `maxCostUsd` 在 v1 仅记录与警告，不强制停。 |
 
 **压缩切点规则**（`compactionCut(transcript, turnStart): number | null`，纯函数，必须单测；`turnStart` 是当前 turn 首条 user 消息的下标）
 
@@ -885,7 +887,7 @@ interface Settings {
   缺少凭据的真实 provider 不列出模型，仍可手填 ID。配置文件可选 `models: ModelInfo[]`。
 - `providers` 只含 `apiKeyEnv`、不带登录信息/查询/片段的 `baseURL` 和可选 `compatible: "openai"`。
   `deepseek` 与 `anthropic`、`openai` 一样是内置 provider，即使未写入 `config.json` 的 `providers`，只要配置了 `DEEPSEEK_API_KEY`（或 `auth.json`）即可使用。
-  `PUT /api/settings` 不接受明文密钥和只读 `credentials` 字段；本地向导通过 `POST /api/settings/credentials` 将 key 原子写入 `auth.json`（0600），
+  `PUT /api/settings` 不接受明文密钥和只读 `credentials` 字段；`pricing` 仅从 `config.json` 读取并经 zod 校验，不在 `GET /api/settings` 中回显；本地向导通过 `POST /api/settings/credentials` 将 key 原子写入 `auth.json`（0600），
   仅服务端和 CLI 读取，写入后立即加入内存凭据和脱敏器，无需重启服务。环境变量优先。设置和模型变更都不能把凭据传给浏览器或写入 journal。
 
 ---
@@ -1163,6 +1165,7 @@ const fake = scriptedProvider([
 |---|---|
 | `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；`maxSteps`：最后一步的 tool_call 不执行、补 `step_limit` 结果。**队列去向**：turn 以 `done`/`max_steps` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
 | `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |
+| `pricing` | 未配置模型返回 `0`；标准 `inputPerM` + `outputPerM` 计算；`cachedPerM` / `cacheWritePerM` 从 `inputTokens` 扣除并在缺省时回退 `inputPerM`；缓存读/写超过 `inputTokens` 时夹取不为负；部分字段配置与 schema 拒绝负数/非有限数/未知键/原型键；`resolveModelPrice` 忽略原型属性 |
 | `context` | 截断边界；`estimateTokens`；压缩触发阈值、`compaction` 记录；缓存断点位置（Anthropic 适配器）。**切点**：`compactionCut` 只返回 step 边界（assistant 消息，或不含 tool_result 的 user 消息）、保留最近 4 条、取最大合法切点、无切点返回 `null`；当前 turn 首条 user 消息被摘要时摘要里原文附上；压缩后的 transcript 仍满足配对不变式、保留段的 `providerData` 原样 |
 | `store/replay` | journal 追加/截断尾行容错；`journalToEvents` 与实时事件同构（同一 turn 实时收集 vs 回放，`deepEqual`）；`open()` 形状；原子写；锁 |
 | `controller` | seq 严格递增；`hello` 不占 seq、不进 ring；ring 覆盖内 `after` 补发不重不漏，与实时段以 helloSeq 首尾相接；ring 外 / `after > helloSeq` → `snapshot`，且 `snapshot.seq === hello.seq`；登记订阅者与读取补发来源在同一锁内（并发注入测试）；`send` idle/steer/queue；turn 结束时队列的三种去向（`interrupted` → `giveBack` 并清空；`done` → 派发；`error` → 留队）；`interrupt` 幂等；`approve` 未知 callId 404；`unqueued`/`returned` |

@@ -180,3 +180,70 @@ test('restart preserves compaction usage and closes only the last unfinished use
     loaded.release()
   }
 })
+
+test('restart recovers in-flight model_call costs once and restores legacy metadata costs from the journal', async () => {
+  using f = fixture()
+  const store = await create(f)
+  const model = f.input.model
+  store.append(1, 1, 'model_call', {
+    model,
+    status: 'ok',
+    inputTokens: 10,
+    outputTokens: 5,
+    costUsd: 0.1,
+    latencyMs: 1,
+  })
+  store.append(1, 2, 'turn_end', {
+    status: 'done',
+    durationMs: 1,
+    commands: 0,
+    failures: 0,
+    usage: { inputTokens: 10, outputTokens: 5 },
+  })
+  store.saveState({
+    ...store.state,
+    turn: 2,
+    status: 'running',
+    totalCostUsd: 0.1,
+    usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, costUsd: 0.1 },
+  })
+  store.append(2, 3, 'model_call', {
+    model,
+    status: 'ok',
+    inputTokens: 20,
+    outputTokens: 5,
+    costUsd: 0.2,
+    latencyMs: 1,
+  })
+  store.append(2, 4, 'model_call', {
+    model,
+    status: 'aborted',
+    inputTokens: 5,
+    outputTokens: 0,
+    costUsd: 0.05,
+    latencyMs: 1,
+  })
+  store.release()
+  for (let i = 0; i < 2; i++) {
+    const loaded = SessionStore.load(f.home, store.meta.id)
+    expect(loaded.state.status).toBe('interrupted')
+    expect(loaded.state.totalCostUsd).toBeCloseTo(0.35, 10)
+    expect(loaded.state.usage?.costUsd).toBeCloseTo(0.35, 10)
+    loaded.release()
+  }
+
+  const legacy = await create(f)
+  legacy.append(1, 1, 'model_call', {
+    model,
+    status: 'ok',
+    inputTokens: 100,
+    outputTokens: 20,
+    costUsd: 0.42,
+    latencyMs: 1,
+  })
+  legacy.saveState({ turn: 1, seq: 1, status: 'done', lastContextTokens: 120, totalCostUsd: 0 })
+  legacy.release()
+  const reopened = SessionStore.load(f.home, legacy.meta.id)
+  expect(reopened.state.usage?.costUsd).toBeCloseTo(0.42, 10)
+  reopened.release()
+})

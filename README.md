@@ -1,0 +1,160 @@
+# AgentShell
+
+AgentShell is a local-first coding agent workbench written in TypeScript. It combines a framework-free agent loop and toolset, a loopback Bun HTTP/SSE session server with pure-file persistence and git checkpoints, a React + TanStack Router web UI, an optional Electron desktop shell, and a CLI sharing the same engine.
+
+For full contracts, wire protocols, and milestone history, see [Spec.md](./Spec.md).
+
+## Architecture
+
+Dependencies flow strictly downward:
+
+- **Agent (`src/agent/`)**: Pure TypeScript loop (`loop.ts`), context/compaction (`context.ts`), pricing (`pricing.ts`), git checkpoints (`snapshot.ts`), AI SDK provider adapters (`provider/`), and the six tools (`read`, `write`, `edit`, `bash`, `glob`, `grep` in `tools/`). No React, TanStack, server, or UI imports.
+- **Server (`src/server/`)**: Single `Bun.serve` process (`main.ts`, `app.ts`, `router.ts`) serving both `/api/*` and built `dist/` static assets, plus `daemon.ts` background lifecycle, `SessionController`, `SessionStore` (`journal.jsonl` + `transcript.json`), SSE replay buffer, auth/tickets, and file sandbox.
+- **Web UI (`src/routes/`, `src/components/`, `src/lib/`)**: Client-side React 19 + TanStack Router SPA with pure event reducer (`reducer.ts`), fetch-based SSE client (`stream.ts`), paced streaming renderer (`pacer.ts`), diff/changes panel, file preview, and settings.
+- **Desktop (`desktop/`)**: Thin Electron wrapper managing the background server, window/tray lifecycle, native menus, in-memory draft preservation across restarts, and instant `en` / `zh-CN` UI switching.
+- **CLI (`src/cli.ts`)**: Headless and minimal REPL entrypoints using the same `SessionStore` and `SessionController` without HTTP.
+- **Shared protocol (`src/shared/protocol.ts`)**: Single source of truth for wire types and zod schemas.
+
+State is stored under `$AGENTSHELL_HOME` (default `~/.agentshell`, mode `0700`) as JSON/JSONL files and private bare git directories under `snapshots/`. No database is used.
+
+## Requirements
+
+- **OS**: macOS or Linux (v1's `bash` tool runs `bash -lc` and kills detached process groups; Windows is not supported).
+- **Bun**: `>= 1.5`.
+- **git**: Optional at runtime, required for workspace checkpoints, diffs, and undo.
+- **ripgrep (`rg`)**: Optional; `grep` uses `rg --json` when available and falls back to a JS recursive search.
+
+## Quick Start
+
+```bash
+bun install
+```
+
+### Development (API + Vite HMR)
+
+```bash
+bun run dev
+```
+
+Starts the Bun API server on `AGENTSHELL_DEV_PORT` (default `7317`) and Vite on `AGENTSHELL_WEB_PORT` (default `5173`), proxying `/api` to the API process, and prints the authenticated URL to open. You can also run them separately with `bun run dev:api` and `bun run dev:web`.
+
+### Production server
+
+```bash
+bun run build && bun run start
+```
+
+Prints a single `AGENTSHELL_READY {"url":"http://127.0.0.1:<port>/?token=<token>",...}` line to stdout and writes `$AGENTSHELL_HOME/server.json` (`0600`). Open the printed URL in your browser; the SPA stores the token in `localStorage` and removes it from the address bar.
+
+To run detached and reuse an existing matching server for the same `$AGENTSHELL_HOME`:
+
+```bash
+bun run build && bun run start --background
+```
+
+The background server exits automatically after 30 minutes with no active HTTP requests, SSE connections, or running turns.
+
+### Electron desktop app
+
+```bash
+bun run desktop
+```
+
+Builds the SPA and launches Electron backed by `bun src/server/main.ts --background`. Closing the window hides it to the Dock/tray so running tasks continue; normal quit leaves the daemon alive, while the menu/tray also offers **Restart Local Server** and **Quit AgentShell Completely**. The desktop UI supports instant switching between **English** and **简体中文** from Settings → Interface or **View → Language** (the browser UI stays English).
+
+### CLI
+
+Headless single task (human-readable events on stderr, final answer on stdout; exit `0` done, `1` error, `130` interrupted):
+
+```bash
+bun run cli -- -p "Summarize this repository" --cwd /path/to/repo --model deepseek/deepseek-flash
+```
+
+Minimal interactive REPL (reuses one session; `Ctrl+C` interrupts the active turn):
+
+```bash
+bun run cli
+```
+
+Non-interactive approval defaults to denial unless `AGENTSHELL_APPROVAL=auto` or configured in `config.json`.
+
+## Configuration
+
+### Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `AGENTSHELL_HOME` | `~/.agentshell` | State directory for sessions, config, credentials, snapshots, and trash |
+| `AGENTSHELL_PORT` | `0` | Listen port (`0` allocates a free port; `--port N` overrides) |
+| `AGENTSHELL_HOST` | `127.0.0.1` | Must be loopback (`127.0.0.1`, `::1`, or `localhost`); non-loopback refuses to start |
+| `AGENTSHELL_APPROVAL` | `ask` | Default tool approval mode (`ask` or `auto`) |
+| `AGENTSHELL_TOKEN` | generated | Fixed bearer token (minimum 16 characters; auto-generated 256-bit hex if omitted) |
+| `AGENTSHELL_DEV_PORT` | `7317` | API port used by `bun run dev` |
+| `AGENTSHELL_WEB_PORT` | `5173` | Vite port used by `bun run dev` |
+| `AGENTSHELL_EXTRA_ORIGINS` | empty | Comma-separated extra origins permitted on non-GET requests |
+| `AGENTSHELL_STATIC_DIR` | `dist` | SPA directory (`-` disables static serving) |
+| `DEEPSEEK_API_KEY` | — | Credential for built-in `deepseek` provider |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com/anthropic/v1` | Optional override for DeepSeek Anthropic-compatible root (trailing `/v1` optional) |
+| `ANTHROPIC_API_KEY` | — | Credential for built-in `anthropic` provider |
+| `ANTHROPIC_BASE_URL` | — | Optional override for Anthropic-compatible root (trailing `/v1` optional) |
+| `ANTHROPIC_AUTH_TOKEN` | — | Optional Bearer token for Anthropic when no API key is set |
+| `OPENAI_API_KEY` | — | Credential for built-in `openai` provider |
+| `OPENAI_BASE_URL` | — | Optional override for OpenAI-compatible base URL |
+
+### Default model, providers, and pricing (`$AGENTSHELL_HOME/config.json`)
+
+The default model is `deepseek/deepseek-flash` (1,000,000-token context window) over DeepSeek's Anthropic-compatible Messages endpoint (`https://api.deepseek.com/anthropic/v1`). Built-in providers are `deepseek`, `anthropic`, and `openai`; custom OpenAI-compatible providers can be added with `"compatible": "openai"`.
+
+```json
+{
+  "defaultModel": { "provider": "deepseek", "id": "deepseek-flash" },
+  "approvalMode": "ask",
+  "contextWindow": { "default": 200000, "deepseek/deepseek-flash": 1000000 },
+  "compactionThreshold": 0.7,
+  "providers": {
+    "local": {
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "baseURL": "http://localhost:11434/v1",
+      "compatible": "openai"
+    }
+  },
+  "pricing": {
+    "my-provider/my-model": {
+      "inputPerM": 1,
+      "outputPerM": 2,
+      "cachedPerM": 0.2,
+      "cacheWritePerM": 1.25
+    }
+  }
+}
+```
+
+- **Pricing**: Rates are USD per 1M tokens (`inputPerM`, `outputPerM`, `cachedPerM`, `cacheWritePerM`, all optional and validated with zod as non-negative finite numbers). Unconfigured models default to `$0.00`. `cachedPerM` and `cacheWritePerM` fall back to `inputPerM` when omitted and are subtracted from `inputTokens` (which includes cached reads and writes). Pricing is read from `config.json` only and is not echoed by `GET /api/settings`. Per-call `costUsd` is journaled on `model_call`, accumulated in session `usage.costUsd` / `.state/meta.json.totalCostUsd` (including crash recovery), and shown in the header `ContextMeter` when greater than `$0`.
+
+### Credentials (`$AGENTSHELL_HOME/auth.json`)
+
+API keys can be provided via environment variables (which take precedence) or stored privately in `$AGENTSHELL_HOME/auth.json` (mode `0600`) through the onboarding wizard on `/`, Settings, or `POST /api/settings/credentials`. Keys are write-only and never echoed back to the browser or written to journals.
+
+## Security & Limitations
+
+> **No bash sandbox in v1**: Commands run by the `bash` tool execute via `bash -lc` with your current OS user's permissions. Keep `approvalMode` set to `ask` (default) unless you trust the task and workspace.
+
+- **Loopback only**: Server refuses non-loopback `AGENTSHELL_HOST` values.
+- **Auth & origin checks**: Every `/api/*` route except `GET /api/ping` requires `Authorization: Bearer <token>` (compared with `timingSafeEqual`). `Host` must be loopback with the active port; non-GET requests carrying an `Origin` header must match the server (or `AGENTSHELL_EXTRA_ORIGINS`). No CORS headers are emitted.
+- **Scoped file previews & tickets**: File tools and `GET /api/sessions/:id/file` enforce `realpath`-based root boundaries (session `cwd`, session directory, `/tmp` for previews) and size limits (2MB text / 4MB image). HTML and SVG are served as `text/plain; charset=utf-8` with `X-Content-Type-Options: nosniff`. Scoped HMAC tickets expire after 300 seconds.
+- **Private storage & redaction**: `auth.json`, `server.json`, and state files use mode `0600` (directories `0700`). Configured secrets, tokens, tickets, and nested auth keys are redacted from journals, metadata, and CLI output.
+- **Git checkpoint isolation**: Checkpoints and undo operate exclusively on a private bare git directory under `$AGENTSHELL_HOME/snapshots/` and a per-session index, never mutating your repository's `.git` HEAD or index.
+
+## Development & Verification
+
+```bash
+bun run lint           # Biome lint and format check
+bun run build          # Vite production build + routeTree.gen.ts
+bun run typecheck      # tsc --noEmit (strict)
+bun test               # Unit and loopback HTTP integration tests (offline)
+bun run eval           # 10 offline scripted-provider engine evals
+bun run smoke          # Playwright Chromium E2E smoke test (offline)
+bun run smoke:desktop  # Electron desktop shell smoke test (offline)
+```
+
+All tests use temporary `AGENTSHELL_HOME` directories and offline scripted providers; they never access the network, real models, or `~/.agentshell`.

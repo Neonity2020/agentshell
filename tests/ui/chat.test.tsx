@@ -13,6 +13,7 @@ import {
   parseTheme,
   ThemePreference,
 } from '../../src/components/layout/Status'
+import { cost } from '../../src/lib/format'
 import { Language } from '../../src/lib/i18n'
 import { initialState, type ToolItem } from '../../src/lib/reducer'
 import { InterfaceSettings } from '../../src/routes/settings'
@@ -181,7 +182,15 @@ test('ContextMeter shows real token counts, percentage, compacted range and fail
   expect(html).toContain('value="30000"')
   expect(html).toContain('15%')
   expect(html).toContain('151K → 30K')
+  expect(html).not.toContain('class="context-cost"')
   expect(render(<ContextMeter state={{ ...state, compactionFailed: true }} />)).toContain('Compaction failed')
+
+  expect(cost(0)).toBe('$0.00')
+  expect(cost(0.0042)).toBe('$0.0042')
+  expect(cost(0.126)).toBe('$0.13')
+  const priced = render(<ContextMeter state={{ ...active, usage: { ...active.usage, costUsd: 0.0042 } }} />)
+  expect(priced).toContain('class="context-cost">$0.0042</span>')
+  expect(priced).toContain('30,000 / 200,000 tokens · $0.0042')
 })
 
 test('DeepSeek setup card and wizard steps guide users securely without echoing keys', () => {

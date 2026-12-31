@@ -437,6 +437,10 @@ main {
 .picker-menu > button > :where(span + svg) {
   color: var(--accent);
 }
+.picker-menu > button:has(> :where(span + svg)) {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-weight: 500;
+}
 @media (prefers-reduced-motion: reduce) {
   .picker summary :where(svg:last-child) {
     transition: none;
@@ -507,10 +511,6 @@ button:focus-visible:not(:disabled),
 .settings-link:focus-visible {
   background: var(--raised);
   color: var(--fg);
-}
-.picker-menu > button:has(> span + svg) {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  font-weight: 500;
 }
 .picker-menu > button:has(> span + svg):hover,
 .picker-menu > button:has(> span + svg):focus-visible {

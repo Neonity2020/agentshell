@@ -371,3 +371,44 @@ test('a failed summary keeps the full transcript and reports failure only until 
   expect(store.records().filter((r) => r.kind === 'compaction')).toHaveLength(1)
   await session.destroy()
 })
+
+test('controller journals per-call costUsd across turns and compaction and persists totalCostUsd', async () => {
+  const model = { provider: 'fake', id: 'main' }
+  const compactionModel = { provider: 'fake', id: 'summary' }
+  const pricing = {
+    'fake/main': { inputPerM: 2, outputPerM: 10, cachedPerM: 0.5 },
+    'fake/summary': { inputPerM: 1, outputPerM: 4, cachedPerM: 0.2 },
+  }
+  using f = fixture([
+    { text: 'a', usage: { inputTokens: 200, outputTokens: 50 } },
+    { text: 'b', usage: { inputTokens: 750, outputTokens: 100 } },
+    { text: 'brief', usage: { inputTokens: 300, outputTokens: 50, cachedTokens: 100 } },
+    { text: 'c', usage: { inputTokens: 100, outputTokens: 20, cachedTokens: 40 } },
+  ])
+  const store = await SessionStore.create(f.home, { model, cwd: f.cwd, approvalMode: 'ask' })
+  const session = new SessionController(store, {
+    provider: f.provider,
+    contextWindow: 1000,
+    compactionModel,
+    compactionProvider: f.provider,
+    pricing,
+  })
+  try {
+    for (const text of ['original', 'next', 'another']) {
+      session.send(text)
+      expect(await session.settled).toBe('done')
+    }
+    const calls = store.records().filter((r) => r.kind === 'model_call')
+    expect(calls).toHaveLength(4)
+    expect(calls[0]?.costUsd).toBeCloseTo(0.0009, 10)
+    expect(calls[1]?.costUsd).toBeCloseTo(0.0025, 10)
+    expect(calls[2]).toMatchObject({ model: compactionModel, purpose: 'compaction' })
+    expect(calls[2]?.costUsd).toBeCloseTo(0.00042, 10)
+    expect(calls[3]?.costUsd).toBeCloseTo(0.00034, 10)
+    expect(session.state().usage.costUsd).toBeCloseTo(0.00416, 10)
+    expect(session.open().session.costUsd).toBeCloseTo(0.00416, 10)
+    expect(JSON.parse(readFileSync(join(store.dir, '.state/meta.json'), 'utf8')).totalCostUsd).toBeCloseTo(0.00416, 10)
+  } finally {
+    await session.destroy()
+  }
+})

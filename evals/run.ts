@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { calculateCostUsd } from '../src/agent/pricing'
 import { fixture } from '../tests/agent/fixture'
 import { tasks } from './tasks'
 
 let passed = 0
 let totalSteps = 0
+let totalCost = 0
 let totalMs = 0
 console.log('Offline engine evals · scripted provider · no model charges')
 for (const task of tasks) {
@@ -24,6 +26,7 @@ for (const task of tasks) {
     try {
       const end = await f.run()
       assert(end?.type === 'turn_end' && end.status === 'done', 'Turn did not finish')
+      totalCost += calculateCostUsd(f.input.model, end.usage)
       assert.equal(end.failures, task.expectedErrors ?? 0, 'Unexpected tool failures')
       const requests = f.provider.requests
       assert.equal(requests.length, task.steps.length + 1, 'Missing model step')
@@ -50,5 +53,7 @@ for (const task of tasks) {
 
 const n = tasks.length
 console.log(`Passed ${passed}/${n} (${((passed / n) * 100).toFixed(1)}%)`)
-console.log(`Average ${(totalSteps / n).toFixed(1)} steps · $0.00 · ${(totalMs / n).toFixed(1)} ms`)
+console.log(
+  `Average ${(totalSteps / n).toFixed(1)} steps · $${(totalCost / n).toFixed(2)} · ${(totalMs / n).toFixed(1)} ms`,
+)
 if (passed !== n) process.exitCode = 1

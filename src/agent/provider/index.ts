@@ -2,6 +2,7 @@ import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
 import { z } from 'zod'
 import { providerUrlSchema, settingsSchema } from '../../shared/protocol'
+import { pricingTableSchema } from '../pricing'
 import type { ModelRef, Provider } from '../types'
 import { aiSdkProvider } from './ai-sdk'
 
@@ -14,6 +15,7 @@ const DEFAULT_DEEPSEEK_MAX_TOKENS = 32_768
 export const configSchema = z.looseObject({
   ...settingsSchema.omit({ credentials: true }).partial().shape,
   contextWindow: z.union([z.int().positive(), z.record(z.string(), z.int().positive())]).optional(),
+  pricing: pricingTableSchema.optional(),
 })
 export type AgentConfig = z.infer<typeof configSchema>
 
