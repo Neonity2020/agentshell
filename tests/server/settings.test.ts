@@ -237,3 +237,60 @@ test('pricing is validated from config.json, passed to session options and kept 
     store.release()
   }
 })
+
+test('saved keys must be removed before changing a built-in provider host or its default destination', async () => {
+  using f = fixture()
+  const original = {
+    deepseek: process.env.DEEPSEEK_BASE_URL,
+    anthropic: process.env.ANTHROPIC_BASE_URL,
+    openai: process.env.OPENAI_BASE_URL,
+  }
+  delete process.env.DEEPSEEK_BASE_URL
+  delete process.env.ANTHROPIC_BASE_URL
+  delete process.env.OPENAI_BASE_URL
+  const savedKey = crypto.randomUUID()
+  try {
+    const settings = new SettingsStore(f.home)
+    await settings.setCredential('deepseek', savedKey)
+    await expect(settings.update({ providers: { deepseek: { baseURL: 'https://proxy.invalid/v1' } } })).rejects.toThrow(
+      /saved key/,
+    )
+    expect(settings.view().providers.deepseek?.baseURL).toBeUndefined()
+    await settings.setCredential('deepseek', null)
+    await settings.update({ providers: { deepseek: { baseURL: 'https://proxy.invalid/v1' } } })
+    await settings.setCredential('deepseek', savedKey)
+    await expect(settings.update({ providers: { deepseek: { baseURL: 'https://other.invalid/v1' } } })).rejects.toThrow(
+      /saved key/,
+    )
+    await expect(settings.update({ providers: { deepseek: { baseURL: null } } })).rejects.toThrow(/saved key/)
+    const sameOrigin = await settings.update({ providers: { deepseek: { baseURL: 'https://proxy.invalid/v2' } } })
+    expect(sameOrigin.providers.deepseek?.baseURL).toBe('https://proxy.invalid/v2')
+    const sameDefault = await settings.update({
+      providers: { deepseek: { baseURL: 'https://proxy.invalid/v2', compatible: 'openai' } },
+    })
+    expect(sameDefault.providers.deepseek?.compatible).toBe('openai')
+    await settings.setCredential('anthropic', savedKey)
+    await expect(
+      settings.update({ providers: { anthropic: { baseURL: 'https://attacker.invalid/v1' } } }),
+    ).rejects.toThrow(/saved key/)
+    const sameOriginAnthropic = await settings.update({
+      providers: { anthropic: { baseURL: 'https://api.anthropic.com/v1' } },
+    })
+    expect(sameOriginAnthropic.providers.anthropic?.baseURL).toBe('https://api.anthropic.com/v1')
+    process.env.OPENAI_BASE_URL = 'https://env-gateway.invalid/v1'
+    await settings.setCredential('openai', savedKey)
+    await expect(settings.update({ providers: { openai: { baseURL: 'https://other.invalid/v1' } } })).rejects.toThrow(
+      /saved key/,
+    )
+    const sameEnvOrigin = await settings.update({
+      providers: { openai: { baseURL: 'https://env-gateway.invalid/v2' } },
+    })
+    expect(sameEnvOrigin.providers.openai?.baseURL).toBe('https://env-gateway.invalid/v2')
+  } finally {
+    for (const [name, value] of Object.entries(original)) {
+      const key = `${name.toUpperCase()}_BASE_URL`
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})

@@ -9,6 +9,8 @@ import { aiSdkProvider } from './ai-sdk'
 export const DEFAULT_MODEL: ModelRef = { provider: 'deepseek', id: 'deepseek-flash' }
 export const DEFAULT_DEEPSEEK_BASE_URL = 'https://api.deepseek.com/anthropic/v1'
 export const DEFAULT_DEEPSEEK_OPENAI_BASE_URL = 'https://api.deepseek.com'
+export const DEFAULT_ANTHROPIC_BASE_URL = 'https://api.anthropic.com'
+export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1'
 export const DEFAULT_DEEPSEEK_CONTEXT_WINDOW = 1_000_000
 const DEFAULT_DEEPSEEK_MAX_TOKENS = 32_768
 

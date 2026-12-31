@@ -997,7 +997,8 @@ interface Settings {
   缺少凭据的真实 provider 不列出模型，仍可手填 ID。配置文件可选 `models: ModelInfo[]`。
 - `providers` 只含 `apiKeyEnv`、不带登录信息/查询/片段的 HTTP(S) `baseURL`、`compatible`（§7.1）和可选 `modelId`。
   自定义服务的新增或修改需要地址和协议。磁盘上缺字段的旧配置仍可读取和修复。
-  切换自定义服务的源（协议、主机或端口）前须移除已保存的密钥，避免原凭据被发往新地址。
+  任何服务（包括内置服务）的源（协议、主机或端口）发生变化前须移除已保存的密钥，避免原凭据被发往新地址；
+  未配置 `baseURL` 时以内置默认地址和环境变量指定的地址为准。`PUT /api/settings` 检测到已保存密钥对应的源变化时返回 409，不写入配置。
   界面先保存非敏感配置，再独立提交密钥。若第二步失败，保留配置并提示重试。
   `modelId` 只提供候选项，不限制手填模型，不覆盖 `models` 的上下文窗口。服务商名不能包含空白、斜杠或使用原型属性名。
   `deepseek` 与 `anthropic`、`openai` 一样是内置 provider，即使未写入 `config.json` 的 `providers`，只要配置了 `DEEPSEEK_API_KEY`（或 `auth.json`）即可使用。
