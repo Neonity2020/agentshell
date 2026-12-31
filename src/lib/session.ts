@@ -62,8 +62,12 @@ export function notifyFolderSelected(path: string) {
 
 export function useWorkspace() {
   const [target, setTarget] = useState<Workspace>({ bot: activeBot })
-  useEffect(() => {
-    const listener = (path: string) => setTarget(path ? { cwd: path } : { bot: activeBot })
+  // Apply a project selected on another route before the new composer becomes visible.
+  useLayoutEffect(() => {
+    const listener = (path: string) => {
+      setTarget(path ? { cwd: path } : { bot: activeBot })
+      document.querySelector('textarea')?.focus()
+    }
     folderListeners.add(listener)
     if (pendingFolder !== undefined) {
       listener(pendingFolder)
@@ -77,7 +81,7 @@ export function useWorkspace() {
     if (next.bot) activeBot = next.bot
     setTarget(next)
   }
-  return { target, select }
+  return { target, select, activeBot }
 }
 
 export function useSettings() {

@@ -1,3 +1,7 @@
+.new-session + .new-session {
+  color: var(--fg);
+  margin-top: var(--gap);
+}
 .search {
   margin-top: 4px;
   padding: 9px 10px;
@@ -10,16 +14,16 @@
   --session-indent: 9px;
   margin-bottom: 4px;
 }
-.bot-collection > button {
+.project > button {
   width: 100%;
   color: var(--fg);
   text-align: left;
 }
-.bot-collection > button:where(:focus-visible) {
+.project > button:where(:focus-visible) {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
-.bot-collection > button > span:first-of-type {
+.project > button > span:first-of-type {
   flex: 1;
   font-weight: 550;
 }
@@ -34,7 +38,7 @@
 .bot-collection > button > svg:first-child {
   color: var(--accent);
 }
-.bot-collection > button > svg:last-child {
+.project > button > svg:last-child {
   color: var(--muted);
 }
 .bot-collection > button[aria-expanded="false"] > svg:last-child {
@@ -100,7 +104,13 @@
   font-size: 17px;
   letter-spacing: -0.4px;
 }
-.sidebar-dialog input {
+.sidebar-dialog .picker-menu {
+  margin-top: var(--pad);
+  max-height: 55vh;
+  overflow: auto;
+  font-size: 14px;
+}
+.sidebar-dialog > input {
   width: 100%;
   margin-block: var(--pad);
   padding: 10px;
@@ -109,7 +119,7 @@
   border: 1px solid var(--edge);
   transition: border-color 140ms ease;
 }
-.sidebar-dialog input:focus {
+.sidebar-dialog > input:focus {
   border-color: color-mix(in srgb, var(--fg) 24%, var(--edge));
 }
 .sidebar-dialog nav {

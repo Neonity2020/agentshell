@@ -14,7 +14,6 @@ export const en = {
     quit: 'Quit AgentShell',
     quitAll: 'Quit AgentShell Completely',
     file: 'File',
-    newSession: 'New Session',
     openFolder: 'Open Folder…',
     restart: 'Restart Local Server',
     closeWindow: 'Close Window',
@@ -58,7 +57,8 @@ export const en = {
   },
   newSession: 'New session',
   toggleSidebar: 'Toggle sidebar',
-  openFolder: 'Open folder',
+  newBotChat: 'New bot chat',
+  newProject: 'New project',
   settings: 'Settings',
   closeDialog: 'Close dialog',
   dismiss: 'Dismiss',
@@ -96,6 +96,7 @@ export const en = {
   botsHint: 'Chats with the same bot share files. Each chat has its own history.',
   projects: 'Projects',
   projectPath: 'Project path',
+  invalidProjectPath: 'Enter a project folder path.',
   usePath: 'Use path',
   browse: 'Browse folders…',
   pickerError: 'Could not open the folder picker. Enter a path above.',
@@ -295,7 +296,6 @@ export const en = {
   },
   requestFailed: (status: number) => `Request failed (HTTP ${status}).`,
 }
-
 export type Messages = typeof en
 
 const zhCN: Messages = {
@@ -310,7 +310,6 @@ const zhCN: Messages = {
     quit: '退出 AgentShell',
     quitAll: '彻底退出 AgentShell',
     file: '文件',
-    newSession: '新建会话',
     openFolder: '打开文件夹…',
     restart: '重启本地服务',
     closeWindow: '关闭窗口',
@@ -354,7 +353,8 @@ const zhCN: Messages = {
   },
   newSession: '新建会话',
   toggleSidebar: '切换侧栏',
-  openFolder: '打开文件夹',
+  newBotChat: '新建 Bot 对话',
+  newProject: '新建项目',
   settings: '设置',
   closeDialog: '关闭对话框',
   dismiss: '关闭',
@@ -392,6 +392,7 @@ const zhCN: Messages = {
   botsHint: '同一个 Bot 的对话共享文件，聊天记录各自独立。',
   projects: '项目',
   projectPath: '项目路径',
+  invalidProjectPath: '请输入项目目录路径。',
   usePath: '使用此路径',
   browse: '浏览文件夹…',
   pickerError: '无法打开文件夹选择器，请在上方输入路径。',
@@ -588,7 +589,6 @@ const zhCN: Messages = {
 }
 
 export const messages: Record<Locale, Messages> = { en, 'zh-CN': zhCN }
-
 export type Notice =
   string | { key: keyof Messages['notices'] } | { httpStatus: number } | { restored: number; removed: number }
 

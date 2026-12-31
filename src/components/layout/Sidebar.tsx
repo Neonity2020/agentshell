@@ -7,6 +7,7 @@ import type { Notice } from '../../lib/messages'
 import { notifyFolderSelected, useDesktopCommand, useSessions } from '../../lib/session'
 import { okSchema, type SessionSummary } from '../../shared/protocol'
 import { Icon } from './Icon'
+import { ProjectOptions } from './ProjectOptions'
 import { Toasts } from './Status'
 import './sidebar.css'
 
@@ -67,8 +68,8 @@ export function Sidebar({ open }: { open: boolean }) {
     ['Esc', t.shortcutEsc],
     ...(window.agentShell
       ? [
-          ['Ctrl / ⌘ + N', t.newSession],
-          ['Ctrl / ⌘ + O', t.openFolder],
+          ['Ctrl / ⌘ + N', t.newBotChat],
+          ['Ctrl / ⌘ + O', t.native.openFolder],
           ['Ctrl / ⌘ + ,', t.settings],
         ]
       : []),
@@ -76,7 +77,7 @@ export function Sidebar({ open }: { open: boolean }) {
   const navigate = useNavigate()
   const [deleting, setDeleting] = useState('')
   const [toast, setToast] = useState<Notice>('')
-  const [modal, setModal] = useState<'search' | 'shortcuts'>()
+  const [modal, setModal] = useState<'search' | 'shortcuts' | 'newProject'>()
   const dialog = useRef<HTMLDialogElement>(null)
 
   useLayoutEffect(() => {
@@ -96,6 +97,12 @@ export function Sidebar({ open }: { open: boolean }) {
     if (id !== sessionId) return
     if (activeBot && !expanded.has(activeBot)) toggle(activeBot)
     else reveal(document.querySelector('.sidebar nav a[aria-current="page"]'))
+  }
+
+  function startProject(cwd: string) {
+    dialog.current?.close()
+    notifyFolderSelected(cwd)
+    void navigate({ to: '/' })
   }
 
   useDesktopCommand('search', () => {
@@ -171,8 +178,11 @@ export function Sidebar({ open }: { open: boolean }) {
             AgentShell
           </Link>
           <Link to="/" className="new-session" onClick={() => notifyFolderSelected('')}>
-            <Icon name="plus" size={18} /> {t.newSession}
+            <Icon name="bot" size={18} /> {t.newBotChat}
           </Link>
+          <button className="new-session" type="button" aria-haspopup="dialog" onClick={() => setModal('newProject')}>
+            <Icon name="folder" size={18} /> {t.newProject}
+          </button>
           <button
             className="search"
             type="button"
@@ -214,10 +224,16 @@ export function Sidebar({ open }: { open: boolean }) {
             {projects.size > 0 && <h2>{t.projects}</h2>}
             {Array.from(projects, ([cwd, sessions]) => (
               <div className="project" key={cwd}>
-                <div title={cwd}>
+                <button
+                  type="button"
+                  title={cwd}
+                  aria-label={`${t.newSession} · ${cwd}`}
+                  onClick={() => startProject(cwd)}
+                >
                   <Icon name="folder" />
                   <span>{folder(cwd)}</span>
-                </div>
+                  <Icon name="plus" size={14} />
+                </button>
                 {sessions.map(sessionRow)}
               </div>
             ))}
@@ -246,6 +262,11 @@ export function Sidebar({ open }: { open: boolean }) {
           </button>
         </header>
         {modal === 'search' && <SessionSearch sessions={data} select={select} />}
+        {modal === 'newProject' && (
+          <div className="picker-menu">
+            <ProjectOptions projects={[...projects.keys()]} select={startProject} />
+          </div>
+        )}
         {modal === 'shortcuts' && (
           <dl>
             {shortcuts.map(([key, action]) => (

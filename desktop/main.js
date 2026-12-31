@@ -221,7 +221,7 @@ function setLocale(locale) {
 
 function buildMenu() {
   const locale = currentLocale()
-  const t = messages[locale].native
+  const { native: t, newBotChat } = messages[locale]
   const action = (role) => ({ role, label: t[role] })
   const restart = () => void restartServer().catch(() => console.warn('Could not restart AgentShell.'))
   const quitAll = () => void quitCompletely()
@@ -250,7 +250,7 @@ function buildMenu() {
     {
       label: t.file,
       submenu: [
-        { label: t.newSession, accelerator: 'CmdOrCtrl+N', click: () => sendCommand('new-session') },
+        { label: newBotChat, accelerator: 'CmdOrCtrl+N', click: () => sendCommand('new-session') },
         { label: t.openFolder, accelerator: 'CmdOrCtrl+O', click: () => sendCommand('open-folder') },
         { type: 'separator' },
         { label: t.restart, click: restart },
@@ -344,7 +344,7 @@ function buildMenu() {
       Menu.buildFromTemplate([
         { label: t.show, click: showWindow },
         { type: 'separator' },
-        { label: t.newSession, click: () => sendCommand('new-session') },
+        { label: newBotChat, click: () => sendCommand('new-session') },
         { label: t.openFolder, click: () => sendCommand('open-folder') },
         { type: 'separator' },
         { label: t.restart, click: restart },
@@ -369,8 +369,8 @@ function registerIpc() {
   ipcMain.handle('pick-folder', async (event) => {
     if (!trusted(event)) return
     const result = await dialog.showOpenDialog(win, {
-      title: messages[currentLocale()].openFolder,
-      properties: ['openDirectory'],
+      title: messages[currentLocale()].native.openFolder,
+      properties: isMac ? ['openDirectory', 'createDirectory'] : ['openDirectory'],
     })
     if (!result.canceled) return result.filePaths[0]
   })

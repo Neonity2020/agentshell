@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.12 · 状态：侧边栏按 Bot 展示可折叠的会话合集
+> 版本：v1.13 · 状态：新建 Bot 对话和新建项目均有独立入口
+>
+> **v1.13**：侧栏并列提供「新建 Bot 对话」与「新建项目」。可以直接在已有项目目录中新建对话。
+> 共用欢迎页、工作空间选择器和首条消息发送流程。会话协议、数据格式和未选择项目时的 Bot 默认值保持不变。
 >
 > **v1.12**：同一 Bot 的未归档会话组成一个合集，显示名称和会话数，支持展开、收起和搜索。
 > 项目和旧会话仍按目录展示。沿用原有会话列表接口和存储格式。
@@ -234,7 +237,7 @@ agentshell/
 │   ├── routes/                    # 页面：__root.tsx, index.tsx, s.$sessionId.tsx, settings.tsx
 │   ├── components/
 │   │   ├── chat/                  # Transcript, UserMessage, AssistantMessage, Reasoning, ToolGroup, ToolCard, Composer, ...
-│   │   └── layout/                # Sidebar, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField
+│   │   └── layout/                # Sidebar, ProjectOptions, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField
 │   └── lib/
 │       ├── api.ts                 # fetch 封装（带 token、错误归一）
 │       ├── messages.ts            # 桌面原生界面和 SPA 共用的中英文文案
@@ -966,13 +969,21 @@ TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`sr
 菜单与托盘另提供 `Restart Local Server`（重启本地服务并保留当前会话路径与内存草稿）和
 `Quit AgentShell Completely`（停止后台服务后退出）。
 macOS 上启用一体化标题栏（`titleBarStyle: 'hiddenInset'`），顶栏与侧栏品牌区可拖拽并避开交通灯区域。
-原生应用菜单提供新建会话（`Cmd/Ctrl+N`）、打开目录（`Cmd/Ctrl+O`）、搜索会话（`Cmd/Ctrl+K`）、
+原生应用菜单提供新建 Bot 对话（`Cmd/Ctrl+N`）、打开目录（`Cmd/Ctrl+O`）、搜索会话（`Cmd/Ctrl+K`）、
 切换侧栏（`Cmd/Ctrl+B`）、切换右侧面板（`Cmd/Ctrl+Shift+E`）和设置（`Cmd/Ctrl+,`），经 `onCommand` IPC 同步到界面。
 Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位置尺寸、最近打开的项目目录（`lastFolder`）和语言偏好（`locale`），
 启动时校验窗口边界仍在可见屏幕内、目录仍存在。
-新建会话默认沿用当前 Bot，未选择时用 `Default`。在选择器中确认 Bot 即更新当前选择，
-首次发送前经设置页返回或再次点击新建会话也保留该选择。选择只在当前页面内存中保存。`lastFolder` 仅作为项目候选项。
-选择器可通过名称使用新 Bot 或切换已有 Bot，首次发送创建其工作目录。打开目录命令只为本次新会话选中该项目。
+侧栏始终提供两种新建入口，尚无历史会话时也可用。选择工作空间只准备草稿，首次发送才创建会话。
+
+- 「新建 Bot 对话」沿用当前 Bot，未选择时用 `Default`。选择器支持按名称使用新 Bot 或切换已有 Bot。
+  确认后立即记住选择，即使尚未发送、经过设置页或临时使用项目，仍可从选择器切回。选择只保存在当前页面内存中。
+- 「新建项目」打开项目选择框，可输入已有目录路径、选最近项目，桌面端还可浏览文件夹，macOS 可在系统对话框中新建目录。
+  取消时保留原页面、工作空间和草稿。选择后回到欢迎页，显示项目目录和项目快捷提示。
+  点击侧栏已有项目的目录行或使用打开目录命令，也能在指定目录开始新对话。
+  项目选择框和欢迎页均按路径去重展示已有项目，桌面端异步读取的 `lastFolder` 仅补充候选项。
+
+从侧栏或桌面菜单开始新对话后，焦点回到消息框。欢迎页的工作空间选择器仍可双向切换。
+项目只提交 `cwd`，Bot 只提交 `bot`。空白路径在选择时提示，无效目录在发送时保留草稿并报错，禁止回退到 Bot。
 桌面端保存和恢复最近项目时，按实际路径排除 Bots 根目录、子目录及指向它们的链接。无效选择保留原有最近项目。
 侧栏分为「Bot 合集」和「项目」（§11.6）。会话输入框显示 Bot 名或项目名，悬停可查看真实路径。
 每 60 秒检查一次 ping 和原服务进程，连续两次失败或版本变化后，在空闲时重新启动或连接，不重发写请求。保留当前会话路径。
@@ -1203,6 +1214,7 @@ const fake = scriptedProvider([
 |---|---|
 | Bots 工作空间 | 同名共享文件、异名隔离、默认名称大小写冲突、工作目录列表、写入和快照撤销、重新打开和删除保留文件、显式项目和旧会话兼容、CLI 选择 Bot、桌面最近项目排除 Bot 目录和浏览器选择器 |
 | Bot 合集 | 按 Bot 计数与排序、超过 50 条、排除归档、同名项目分离、独立折叠、搜索定位当前会话、追问和切换会话时的运行指示、首条消息失败仍可见、删除后更新、桌面中英文切换 |
+| 新建对话 | 空侧栏双入口、取消保留草稿、空白路径提示、项目和最近目录同时可选、从已有项目新建、输入焦点、目录错误不回退、切回未发送过消息的 Bot、桌面端浏览目录与中英文入口 |
 | `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；`maxSteps`：最后一步的 tool_call 不执行、补 `step_limit` 结果。**队列去向**：turn 以 `done`/`max_steps` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
 | `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |
 | `pricing` | 未配置模型返回 `0`；标准 `inputPerM` + `outputPerM` 计算；`cachedPerM` / `cacheWritePerM` 从 `inputTokens` 扣除并在缺省时回退 `inputPerM`；缓存读/写超过 `inputTokens` 时夹取不为负；部分字段配置与 schema 拒绝负数/非有限数/未知键/原型键；`resolveModelPrice` 忽略原型属性 |

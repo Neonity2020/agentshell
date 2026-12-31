@@ -390,7 +390,7 @@ main {
 .picker:where([open]) summary :where(svg:last-child) {
   transform: rotate(180deg);
 }
-.picker-menu {
+.picker .picker-menu {
   position: absolute;
   bottom: calc(100% + 6px);
   left: 0;
@@ -542,7 +542,7 @@ button:focus-visible:not(:disabled),
   .prompts button {
     font-size: 12px;
   }
-  .picker-menu {
+  .picker .picker-menu {
     width: min(300px, 100vw - 80px);
   }
 }
