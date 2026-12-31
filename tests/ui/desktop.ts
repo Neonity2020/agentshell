@@ -32,6 +32,7 @@ const launch = () =>
       AGENTSHELL_HOME: f.home,
       AGENTSHELL_STATIC_DIR: resolve('dist'),
       AGENTSHELL_PORT: '0',
+      AGENTSHELL_DISABLE_UPDATES: '1',
     },
   })
 const desktop = await launch()

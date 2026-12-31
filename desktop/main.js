@@ -1,5 +1,14 @@
-import { execFile } from 'node:child_process'
-import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -8,6 +17,13 @@ import { z } from 'zod'
 import { localeNames, messages } from '../src/lib/messages.ts'
 import { parseReady } from '../src/server/ready.ts'
 import { localeSchema, MAX_BODY, pingSchema, sessionIdSchema, sessionListSchema } from '../src/shared/protocol.ts'
+import {
+  checkForUpdate,
+  confirmAndInstallUpdate,
+  downloadUpdate,
+  isUpdateEnabled,
+  UPDATE_INTERVAL_MS,
+} from './update.ts'
 
 const isMac = process.platform === 'darwin'
 const isWindows = process.platform === 'win32'
@@ -51,6 +67,11 @@ let quitting = false
 let boundsTimer
 let healthTimer
 let checking = false
+let updateTimer
+let updateWork
+let pendingUpdate
+let dismissedVersion
+let upgrading = false
 let desktopState = {}
 
 const statePath = () => join(app.getPath('userData'), 'desktop-state.json')
@@ -241,6 +262,176 @@ async function checkHealth() {
   }
 }
 
+function updateDialog(options) {
+  if (!win || win.isDestroyed()) return dialog.showMessageBox(options)
+  return dialog.showMessageBox(win, options)
+}
+
+async function showUpdateMessage(options) {
+  try {
+    await updateDialog(options)
+  } catch {
+    // A closed window must not leave an unhandled rejection from an update prompt.
+  }
+}
+
+async function serverIdle() {
+  if (!server) return false
+  try {
+    process.kill(server.pid, 0)
+  } catch (error) {
+    return error.code === 'ESRCH'
+  }
+  try {
+    const ping = await fetch(`${server.origin}/api/ping`, {
+      signal: AbortSignal.timeout(5000),
+      redirect: 'error',
+    })
+    if (!ping.ok || pingSchema.parse(await ping.json()).version !== server.version) return false
+    const list = await fetch(`${server.origin}/api/sessions?limit=${Number.MAX_SAFE_INTEGER}`, {
+      signal: AbortSignal.timeout(5000),
+      redirect: 'error',
+      headers: { authorization: `Bearer ${server.token}` },
+    })
+    if (!list.ok) return false
+    return !sessionListSchema.parse(await list.json()).sessions.some((session) => session.busy)
+  } catch {
+    return false
+  }
+}
+
+function startInstaller(args) {
+  return new Promise((resolve, reject) => {
+    const runtime = join(process.resourcesPath, 'runtime', isWindows ? 'bun.exe' : 'bun')
+    const script = join(process.resourcesPath, 'server', 'install.js')
+    if (!existsSync(runtime) || !existsSync(script)) {
+      reject(new Error('The update helper is missing.'))
+      return
+    }
+    const child = spawn(runtime, [script, ...args], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      cwd: process.resourcesPath,
+    })
+    child.once('error', reject)
+    child.once('spawn', () => {
+      child.unref()
+      resolve()
+    })
+  })
+}
+
+async function offerAndInstall(update) {
+  const t = messages[currentLocale()].native.update
+  let result
+  try {
+    result = await confirmAndInstallUpdate({
+      update,
+      platform: process.platform,
+      exePath: app.getPath('exe'),
+      oldPid: process.pid,
+      userData: app.getPath('userData'),
+      prompt: async () => {
+        try {
+          const answer = await updateDialog({
+            type: 'info',
+            title: t.title,
+            message: t.ready(update.version),
+            buttons: [t.later, t.restart],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          })
+          return answer.response === 1 ? 'install' : 'later'
+        } catch {
+          return 'later'
+        }
+      },
+      confirmIdle: serverIdle,
+      launchInstaller: startInstaller,
+    })
+  } catch {
+    if (upgrading) return
+    await showUpdateMessage({ type: 'error', title: t.title, message: t.failed, buttons: [t.ok], noLink: true })
+    return
+  }
+  if (result === 'later') {
+    dismissedVersion = update.version
+    return
+  }
+  if (result === 'busy') {
+    await showUpdateMessage({ type: 'warning', title: t.title, message: t.busy, buttons: [t.ok], noLink: true })
+    return
+  }
+  if (result === 'not_writable') {
+    await showUpdateMessage({ type: 'warning', title: t.title, message: t.notWritable, buttons: [t.ok], noLink: true })
+    return
+  }
+  upgrading = true
+  quitting = true
+  clearInterval(updateTimer)
+  clearInterval(healthTimer)
+  clearTimeout(boundsTimer)
+  persistBounds()
+  await stopServerProcess(server?.pid)
+  app.quit()
+}
+
+async function checkForUpdates({ manual = false } = {}) {
+  if (!isUpdateEnabled({ packaged, platform: process.platform, arch: process.arch, env: process.env })) return
+  if (updateWork) return updateWork
+  updateWork = (async () => {
+    const t = () => messages[currentLocale()].native.update
+    try {
+      if (pendingUpdate && existsSync(pendingUpdate.zipPath)) {
+        if (manual || dismissedVersion !== pendingUpdate.version) await offerAndInstall(pendingUpdate)
+        return
+      }
+      pendingUpdate = undefined
+      const available = await checkForUpdate({
+        currentVersion: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        fetchImpl: fetch,
+      })
+      if (!available) {
+        if (manual) {
+          const text = t()
+          await showUpdateMessage({
+            type: 'info',
+            title: text.title,
+            message: text.upToDate(app.getVersion()),
+            buttons: [text.ok],
+            noLink: true,
+          })
+        }
+        return
+      }
+      const archive = await downloadUpdate(available, {
+        cacheDir: join(app.getPath('userData'), 'updates'),
+        fetchImpl: fetch,
+      })
+      pendingUpdate = archive
+      if (manual || dismissedVersion !== archive.version) await offerAndInstall(archive)
+    } catch {
+      if (manual) {
+        const text = t()
+        await showUpdateMessage({
+          type: 'error',
+          title: text.title,
+          message: text.checkFailed,
+          buttons: [text.ok],
+          noLink: true,
+        })
+      }
+    } finally {
+      updateWork = undefined
+    }
+  })()
+  return updateWork
+}
+
 function trusted(event) {
   const frame = event.senderFrame
   return frame && !frame.detached && frame === win.webContents.mainFrame && frame.origin === server?.origin
@@ -264,6 +455,7 @@ function buildMenu() {
   const action = (role) => ({ role, label: t[role] })
   const restart = () => void restartServer().catch(() => console.warn('Could not restart AgentShell.'))
   const quitAll = () => void quitCompletely()
+  const checkUpdates = () => void checkForUpdates({ manual: true })
   const template = [
     ...(isMac
       ? [
@@ -271,6 +463,7 @@ function buildMenu() {
             label: app.name,
             submenu: [
               action('about'),
+              { label: t.update.check, click: checkUpdates },
               { type: 'separator' },
               { label: t.settings, accelerator: 'CmdOrCtrl+,', click: () => sendCommand('settings') },
               { type: 'separator' },
@@ -293,6 +486,7 @@ function buildMenu() {
         { label: t.openFolder, accelerator: 'CmdOrCtrl+O', click: () => sendCommand('open-folder') },
         { type: 'separator' },
         { label: t.restart, click: restart },
+        { label: t.update.check, click: checkUpdates },
         ...(!isMac
           ? [
               { label: t.settings, accelerator: 'CmdOrCtrl+,', click: () => sendCommand('settings') },
@@ -402,6 +596,7 @@ function buildMenu() {
         { label: t.openFolder, click: () => sendCommand('open-folder') },
         { type: 'separator' },
         { label: t.restart, click: restart },
+        { label: t.update.check, click: checkUpdates },
         { label: t.quit, click: () => app.quit() },
         { label: t.quitAll, click: quitAll },
       ]),
@@ -515,6 +710,11 @@ async function openWindow() {
   healthTimer = setInterval(() => {
     checkHealth().catch(() => console.warn('Could not reconnect to AgentShell.'))
   }, 60_000)
+  if (isUpdateEnabled({ packaged, platform: process.platform, arch: process.arch, env: process.env })) {
+    clearInterval(updateTimer)
+    updateTimer = setInterval(() => void checkForUpdates().catch(() => {}), UPDATE_INTERVAL_MS)
+    void checkForUpdates().catch(() => {})
+  }
 }
 
 app.setName('AgentShell')
@@ -533,6 +733,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', () => {
     quitting = true
     clearTimeout(boundsTimer)
+    clearInterval(updateTimer)
     persistBounds()
   })
   registerIpc()

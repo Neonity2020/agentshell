@@ -26,13 +26,14 @@
 <安装位置>/resources/                 macOS: AgentShell.app/Contents/Resources/
 ├── icon.icns                         仅 macOS，供主应用的 Info.plist 引用
 ├── app/
-│   ├── package.json                  { type: "module", main: "main.js" }
-│   ├── main.js                       Bun.build 打包后的桌面主进程（electron 外部化，zod/TS 辅助模块内联）
+│   ├── package.json                  { type: "module", main: "main.js", version }
+│   ├── main.js                       Bun.build 打包后的桌面主进程（electron 外部化，update.ts、zod、TS 辅助模块内联）
 │   ├── preload.cjs                   受限 preload（原 desktop/preload.js）
 │   ├── icon.png                      BrowserWindow / Dock / Tray 运行时图标
 │   └── icon.ico                      仅 Windows，写入 exe 的图标
 ├── server/
-│   └── main.js                       Bun.build 打包后的 src/server/main.ts（含 ai SDK、zod 等全部依赖）
+│   ├── main.js                       Bun.build 打包后的 src/server/main.ts（含 ai SDK、zod 等全部依赖）
+│   └── install.js                    Bun.build 打包后的 desktop/install.ts，由内嵌 Bun 单独运行
 ├── web/
 │   └── ...                           vite build 的 dist/ 全部文件
 └── runtime/
@@ -45,6 +46,7 @@
 - `staticDir = resources/web`，启动服务时强制注入 `AGENTSHELL_STATIC_DIR`，不信任外部值
 - `bunExecutable = resources/runtime/bun(.exe)`；服务由它执行 `server/main.js --background`
 - `appDir = resources/app`，preload 用 `resources/app/preload.cjs`，图标用 `resources/app/icon.png`
+- 更新安装助手为 `resources/server/install.js`，由 `resources/runtime/bun(.exe)` 执行，替换安装目录并启动新版
 - 后台服务入口 `src/server/daemon.ts` 用 `process.argv[1]` 重新启动自己，因此开发态的 `main.ts` 与打包后的 `main.js` 都能工作
 - 刻意**不使用 asar**：当前 `main.js` 直接从 `resources/app/` 取 preload 和图标。若以后启用 asar，需要把这两处改为基于 `app.getAppPath()` 的解析，并同步更新 Windows/macOS 两个打包脚本与冒烟测试。
 
@@ -247,7 +249,32 @@ GUI 冒烟、Developer ID 签名与公证留给有相应环境的发行构建机
 | 分发 | 便携目录 + zip | `.app` + DMG + zip |
 | 构建机 | Windows | macOS（公开分发需签名和公证） |
 
-## 4. 发布前验收清单
+## 4. 桌面客户端自动更新
+
+打包后的 macOS（arm64/x64）和 Windows（x64）客户端在启动后及每 6 小时检查一次
+`Neonity2020/agentshell` 的 GitHub 最新正式 Release（Spec §11.1）。应用菜单、Windows 文件菜单和托盘提供
+「检查更新」。开发态、测试（`NODE_ENV=test`）或 `AGENTSHELL_DISABLE_UPDATES=1` 时关闭。
+
+发布新版本时：
+
+1. 将 `package.json` 的 `version` 更新为 `X.Y.Z`，在对应平台分别执行 `package:mac` / `package:win`。
+2. 创建正式 GitHub Release，标签为 `vX.Y.Z` 或 `X.Y.Z`（不能是 draft 或 prerelease）。
+3. 上传现有命名的 ZIP：`AgentShell-X.Y.Z-mac-arm64.zip`、`AgentShell-X.Y.Z-mac-x64.zip`、
+   `AgentShell-X.Y.Z-win32-x64.zip`。GitHub Release API 必须为该资源返回 `sha256:...` 的 `digest`，
+   没有摘要的资源会被客户端拒绝。
+4. 如需公开分发 macOS 包，先按 §2.3 完成 Developer ID 签名与公证再上传。
+
+客户端只接受高于当前版本且匹配当前平台/架构的资源，下载到用户数据目录的 `updates/` 并在后台校验大小和
+SHA-256；校验通过后以当前语言询问，默认「稍后」。用户选择「重启并升级」后才解包到安装目录旁的临时目录、
+校验应用布局与版本、复查本地服务空闲，再由内嵌 Bun 运行 `server/install.js` 等待旧进程退出、重命名替换并启动
+新版；启动失败时恢复旧安装。普通退出不会安装更新，也不会保存内存中的草稿。
+
+离线验证见 `tests/ui/desktop-update.test.ts` 与 `tests/ui/desktop-install.test.ts`；打包冒烟测试通过
+`AGENTSHELL_DISABLE_UPDATES=1` 禁止访问在线更新源。
+
+---
+
+## 5. 发布前验收清单
 
 **Windows**
 

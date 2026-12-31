@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.19 · 状态：可按 Bot 编辑人格，支持 MCP 工具与 Skill 管理
+> 版本：v1.20 · 状态：桌面端自动下载新版，确认后重启升级
+>
+> **v1.20**：独立客户端从本仓库的 GitHub Releases 获取稳定版 ZIP，后台下载校验，用户确认且服务空闲后重启升级。
+> 复用既有平台包，详见 §11.1。Web、CLI、本地服务的接口与事件不变。
 >
 > **v1.19**：设置页接入扩展管理界面，支持 MCP 服务与 SKILL.md 的新建、编辑、启停、删除、连接测试和导入编辑。
 > 已保存的密钥对所有服务（包括内置服务）生效：修改源（协议、主机或端口）前须先移除密钥，否则 `PUT /api/settings` 返回 409。
@@ -293,7 +296,7 @@ agentshell/
 │   ├── ui/collections.ts         # 浏览器冒烟测试中的 Bot 合集和项目切换流程
 │   ├── ui/providers.ts           # 浏览器冒烟测试中的第三方模型设置流程
 │   ├── agent/  server/  lib/  ui/
-├── desktop/                       # main.js + preload.js + icon.svg/icon.png + entitlements.mac.plist
+├── desktop/                       # main.js + preload.js + update.ts + install.ts + 图标和签名权限
 └── evals/                         # M6：run.ts + tasks.ts（固定任务与断言）
 ```
 
@@ -1097,6 +1100,20 @@ macOS 独立客户端通过 Rosetta 运行时，启动内嵌 Bun 的超时放宽
 经 Apple 公证和装订后重新生成 ZIP，再制作、签名、公证和装订 DMG。失败时退出，不能回退为本地构建。
 详细命令见 `docs/packaging.md`。
 
+**桌面客户端升级**（独立于本地服务的 60 秒健康检查）：
+
+- 仅打包的 macOS arm64/x64 和 Windows x64 客户端在启动后及每 6 小时检查一次
+  `Neonity2020/agentshell` 的 GitHub 最新正式 Release。应用菜单（Windows 文件菜单）和托盘可手动检查。
+  开发态、测试或 `AGENTSHELL_DISABLE_UPDATES=1` 时关闭。仅使用匿名 HTTPS，不上报会话、项目或凭据。
+- `desktop/update.ts` 仅接受高于当前包版本的稳定标签 `vX.Y.Z` 或 `X.Y.Z`，按平台和架构选择
+  现有命名的 ZIP。要求 GitHub 提供 SHA-256，限制下载地址、大小和超时，后台下载到用户缓存并校验。
+  同一时间只执行一次，离线失败不阻塞启动，半包不可安装。暂缓后可从菜单再次操作。
+- 校验成功后用当前语言提示版本和未保存内容风险，默认「稍后」。用户选择「重启并升级」后才解包、
+  验证应用和复查服务空闲状态。有任务运行、无法确认空闲或安装位置不可写时保留现版。
+  普通退出不安装，升级不持久化内存草稿。更新逻辑只在主进程及安装助手中运行，不增加渲染进程权限。
+- `desktop/install.ts` 随服务端打包，使用独立的内嵌 Bun 副本等待旧进程退出后在同一文件系统重命名替换、
+  启动新版，替换或启动失败时尝试恢复旧版。保持用户数据目录，旧安装备份与用户工作区分离。
+
 Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位置尺寸、最近打开的项目目录（`lastFolder`）和语言偏好（`locale`），
 启动时校验窗口边界仍在可见屏幕内、目录仍存在。
 侧栏始终提供两种新建入口，尚无历史会话时也可用。选择工作空间只准备草稿，首次发送才创建会话。
@@ -1377,6 +1394,7 @@ const fake = scriptedProvider([
 | UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner` |
 | 后台服务 | 临时 home 启动、并发复用、首页不可用时跳过复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁 |
 | 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
+| 桌面客户端升级 | 离线验证版本和平台选择、异常响应与下载校验、稍后与确认、忙碌保护、替换和失败恢复；打包冒烟禁止请求在线更新源 |
 | 独立客户端 | `smoke:desktop:mac` / `smoke:desktop:win` 用临时 home 和用户目录启动实际产物，检查内嵌运行时和静态资源、回环模型工具回合、关闭隐藏、普通退出后复用服务、展开 Default 合集恢复会话和彻底退出。支持指定 `AGENTSHELL_PACKAGE_DIR` 验证解压目录。另测试资源目录移动后的首页、路由回退与延迟加载。 |
 | 桌面语言 | 中英文切换、原生菜单同步、保留草稿和表单、换端口和重启后恢复、非法语言值回退、历史摘要按当前语言渲染 |
 | 离线评测 | 十项任务及汇总报告，单项准备、执行或断言失败后继续执行其余任务并返回非零退出码 |

@@ -50,6 +50,20 @@ export const en = {
     maximize: 'Maximize',
     show: 'Show AgentShell',
     startupError: 'Could not open the local server. Check Bun, the build and your server settings.',
+    update: {
+      check: 'Check for Updates…',
+      title: 'AgentShell Update',
+      ready: (version: string) =>
+        `AgentShell ${version} is ready to install. Restarting closes the current window; unsaved input and forms kept in memory will be lost. Running tasks must finish first.`,
+      later: 'Later',
+      restart: 'Restart and Update',
+      busy: 'A task is still running or the local server could not confirm it is idle. AgentShell will stay on the current version.',
+      notWritable: 'The installation location is not writable. AgentShell will stay on the current version.',
+      failed: 'Could not prepare the update. AgentShell will stay on the current version.',
+      upToDate: (version: string) => `AgentShell ${version} is up to date.`,
+      checkFailed: 'Could not check for updates. Check your network connection and try again.',
+      ok: 'OK',
+    },
     notification: {
       approval: 'A tool needs your approval.',
       done: 'Task completed.',
@@ -347,6 +361,20 @@ const zhCN: Messages = {
     maximize: '最大化',
     show: '显示 AgentShell',
     startupError: '无法启动本地服务。请检查 Bun、构建产物和服务设置。',
+    update: {
+      check: '检查更新…',
+      title: 'AgentShell 更新',
+      ready: (version: string) =>
+        `AgentShell ${version} 已准备好安装。重启会关闭当前窗口，内存中未保存的输入和表单将丢失；运行中的任务需先结束。`,
+      later: '稍后',
+      restart: '重启并升级',
+      busy: '仍有任务在运行，或无法确认本地服务已空闲。将保留当前版本。',
+      notWritable: '安装位置不可写。将保留当前版本。',
+      failed: '无法准备更新。将保留当前版本。',
+      upToDate: (version: string) => `AgentShell ${version} 已是最新版本。`,
+      checkFailed: '无法检查更新，请检查网络连接后重试。',
+      ok: '确定',
+    },
     notification: {
       approval: '有工具正在等待你的批准。',
       done: '任务已完成。',

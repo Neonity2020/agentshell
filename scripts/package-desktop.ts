@@ -38,6 +38,16 @@ export async function buildResources(resources: string) {
     for (const log of serverBuild.logs) console.error(log)
     throw new Error('Server bundle failed.')
   }
+  const installBuild = await Bun.build({
+    entrypoints: [join(root, 'desktop', 'install.ts')],
+    outdir: join(resources, 'server'),
+    target: 'bun',
+    naming: 'install.js',
+  })
+  if (!installBuild.success) {
+    for (const log of installBuild.logs) console.error(log)
+    throw new Error('Install helper bundle failed.')
+  }
 
   mkdirSync(join(resources, 'runtime'), { recursive: true })
   copyFileSync(process.execPath, join(resources, 'runtime', process.platform === 'win32' ? 'bun.exe' : 'bun'))

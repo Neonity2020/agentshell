@@ -28,6 +28,7 @@ for (const resource of [
   'app/icon.png',
   isMac ? 'icon.icns' : 'app/icon.ico',
   'server/main.js',
+  'server/install.js',
   runtime,
   'web/index.html',
 ]) {
@@ -123,6 +124,7 @@ const launch = () =>
       AGENTSHELL_HOST: '127.0.0.1',
       AGENTSHELL_BUN: join(temp, 'missing-bun'),
       AGENTSHELL_STATIC_DIR: '-',
+      AGENTSHELL_DISABLE_UPDATES: '1',
       DEEPSEEK_API_KEY: crypto.randomUUID(),
     },
     // A cold Rosetta launch may translate both Electron and the bundled Bun before Playwright attaches.
@@ -174,6 +176,32 @@ try {
   assert.equal(await page.locator('html').getAttribute('lang'), 'en')
   assert(!page.url().includes('token'))
   assert.equal(await desktop.evaluate(({ app }) => app.isPackaged), true)
+  const updateProbe = await desktop.evaluate(async ({ Menu }) => {
+    const original = globalThis.fetch
+    let online = 0
+    Object.assign(globalThis, {
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).startsWith('https://api.github.com/')) {
+          online++
+          return Promise.reject(new Error('Online update source is disabled in smoke tests.'))
+        }
+        return original(input, init)
+      },
+    })
+    let clicked = false
+    for (const top of Menu.getApplicationMenu()?.items ?? []) {
+      for (const item of top.submenu?.items ?? []) {
+        if (item.label === 'Check for Updates…') {
+          item.click()
+          clicked = true
+        }
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    Object.assign(globalThis, { fetch: original })
+    return { clicked, online }
+  })
+  assert.deepEqual(updateProbe, { clicked: true, online: 0 })
 
   assert.equal(await desktop.evaluate(({ app }) => app.getVersion()), pkg.version)
   const first = server()

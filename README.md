@@ -98,6 +98,8 @@ bun run desktop
 
 Builds the SPA and launches Electron backed by `bun src/server/main.ts --background`. Closing the window hides it to the Dock/tray so running tasks continue; normal quit leaves the daemon alive, while the menu/tray also offers **Restart Local Server** and **Quit AgentShell Completely**. The desktop UI supports instant switching between **English** and **简体中文** from Settings → Interface or **View → Language** (the browser UI stays English). `bun run desktop` is the development path and needs Bun plus the Electron dev dependency.
 
+Packaged macOS and Windows clients also check GitHub Releases for newer stable versions, download and verify the ZIP in the background, and ask before restarting into the new version; checks are off in development and tests, and can be disabled with `AGENTSHELL_DISABLE_UPDATES=1`. See [docs/packaging.md](./docs/packaging.md#4-桌面客户端自动更新) for the release asset naming and digest requirements.
+
 ### macOS desktop client (standalone)
 
 On a Mac with Xcode Command Line Tools and Bun installed, build and test a package for the current architecture.
