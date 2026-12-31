@@ -1,4 +1,6 @@
+import { dirname } from 'node:path'
 import { z } from 'zod'
+import { workspaceEnv } from '../prompt'
 import type { ToolDef } from '../types'
 
 const schema = z.strictObject({
@@ -16,7 +18,9 @@ export const bash: ToolDef<z.infer<typeof schema>> = {
     const { signal } = ctx
     signal.throwIfAborted()
     const env = Object.fromEntries(
-      Object.entries(process.env).filter(([key]) => !/(?:TOKEN|API_KEY|PASSWORD|SECRET|TICKET)$/i.test(key)),
+      Object.entries(workspaceEnv(ctx.cwd, dirname(dirname(ctx.sessionDir)))).filter(
+        ([key]) => !/(?:TOKEN|API_KEY|PASSWORD|SECRET|TICKET)$/i.test(key),
+      ),
     )
     const proc = Bun.spawn(['bash', '-lc', command], {
       cwd: ctx.cwd,

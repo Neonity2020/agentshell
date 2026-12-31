@@ -392,7 +392,7 @@ main {
 }
 .picker-menu {
   position: absolute;
-  top: calc(100% + 6px);
+  bottom: calc(100% + 6px);
   left: 0;
   z-index: 2;
   padding: 6px;
@@ -400,9 +400,14 @@ main {
   border: 1px solid var(--edge);
   box-shadow: 0 12px 32px color-mix(in srgb, var(--shadow) 28%, transparent);
   border-radius: var(--radius);
-  max-height: 190px;
+  max-height: min(300px, 40vh);
   overflow: auto;
   width: min(400px, 75vw);
+}
+.picker-menu small {
+  display: block;
+  padding: var(--gap);
+  font-weight: 550;
 }
 .picker-menu form {
   display: flex;
@@ -452,6 +457,7 @@ main {
   justify-content: center;
   margin-top: 20px;
   gap: 10px;
+  text-align: center;
 }
 .prompts button {
   padding: 7px 12px;

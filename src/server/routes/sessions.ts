@@ -12,12 +12,17 @@ import { ApiError, body, json, query } from '../http'
 import { saveImages } from '../paths'
 import type { Router } from '../router'
 import { eventStream } from '../sse'
+import { listBots } from '../store'
 import type { RouteDeps } from './index'
 
 export function registerSessionRoutes(router: Router, { hub }: RouteDeps) {
   const root = '/api/sessions'
   const path = `${root}/:id`
-  router.add('GET', root, (req) => json({ sessions: hub.list(query(req, listSessionsSchema)) }))
+  router.add('GET', root, (req) => {
+    const sessions = hub.list(query(req, listSessionsSchema))
+    const bots = listBots(hub.home)
+    return json({ sessions, bots: bots.length ? bots : undefined })
+  })
   router.add('POST', root, async (req) =>
     json({ session: await hub.create(await body(req, createSessionSchema)) }, 201),
   )

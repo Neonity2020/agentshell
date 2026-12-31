@@ -148,8 +148,8 @@ function Chat({ id }: { id: string }) {
                 {state && (
                   <>
                     <span title={state.cwd}>
-                      <Icon name="folder" />
-                      {folder(state.cwd)}
+                      <Icon name={state.bot ? 'bot' : 'folder'} />
+                      {state.bot ? `Bots · ${state.bot}` : folder(state.cwd)}
                     </span>
                     <span>{state.approvalMode === 'auto' ? t.autoApproval : t.askApproval}</span>
                   </>

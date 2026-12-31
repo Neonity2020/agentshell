@@ -1,4 +1,3 @@
-import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -8,15 +7,13 @@ import type { Provider } from './agent/types'
 import { SessionController } from './server/controller'
 import { SettingsStore } from './server/settings'
 import { SessionStore } from './server/store'
-import { modelRefSchema, type WireEvent } from './shared/protocol'
+import { botNameSchema, modelRefSchema, pathParam, type WireEvent } from './shared/protocol'
 
-const usage = 'Usage: bun run cli -- [-p "task"] [--cwd DIR] [--model provider/id]'
+const usage = 'Usage: bun run cli -- [-p "task"] [--bot NAME | --cwd DIR] [--model provider/id]'
 const flags = z.strictObject({
   prompt: z.string().trim().min(1).optional(),
-  cwd: z
-    .string()
-    .min(1)
-    .default(() => process.cwd()),
+  cwd: pathParam.optional(),
+  bot: botNameSchema.optional(),
   model: z
     .string()
     .regex(/^[^\s/]+\/\S+$/)
@@ -25,7 +22,12 @@ const flags = z.strictObject({
 async function settings(argv: string[], provider?: Provider) {
   const { values } = parseArgs({
     args: argv[0] === '--' ? argv.slice(1) : argv,
-    options: { prompt: { type: 'string', short: 'p' }, cwd: { type: 'string' }, model: { type: 'string' } },
+    options: {
+      prompt: { type: 'string', short: 'p' },
+      cwd: { type: 'string' },
+      bot: { type: 'string' },
+      model: { type: 'string' },
+    },
   })
   const args = flags.parse(values)
   const home = resolve(
@@ -36,13 +38,11 @@ async function settings(argv: string[], provider?: Provider) {
   )
   const settingsStore = new SettingsStore(home, provider)
   const { config } = settingsStore
-  const cwd = await realpath(args.cwd)
-  if (!(await stat(cwd)).isDirectory()) throw new Error('Expected a directory')
   const ref = args.model
   const model = ref
     ? modelRefSchema.parse({ provider: ref.slice(0, ref.indexOf('/')), id: ref.slice(ref.indexOf('/') + 1) })
     : config.defaultModel
-  return { home, cwd, approvalMode: config.approvalMode, model, settingsStore, prompt: args.prompt }
+  return { ...args, home, approvalMode: config.approvalMode, model, settingsStore }
 }
 
 export async function runCli(argv: string[], provider?: Provider): Promise<number> {
@@ -51,7 +51,7 @@ export async function runCli(argv: string[], provider?: Provider): Promise<numbe
     console.error(`Invalid CLI arguments, workspace or configuration.\n${usage}`)
     return 1
   }
-  const { home, cwd, approvalMode, model, settingsStore, prompt } = args
+  const { home, cwd, bot, approvalMode, model, settingsStore, prompt } = args
   const { redact } = settingsStore
   const log = (message: string) => console.error(redact(message))
   const terminal = process.stdin.isTTY === true
@@ -93,7 +93,8 @@ export async function runCli(argv: string[], provider?: Provider): Promise<numbe
     } else rl?.close()
   }
   try {
-    store = await SessionStore.create(home, { cwd, model, approvalMode }, redact)
+    store = await SessionStore.create(home, { cwd, bot, model, approvalMode }, redact)
+    if (store.meta.bot) log(`[Bots] ${store.meta.cwd}`)
     controller = new SessionController(store, {
       ...settingsStore.options(store),
       onEvent,

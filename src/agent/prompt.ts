@@ -1,6 +1,19 @@
+import { realpathSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
 import { arch, platform, release } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
+
+export function workspaceEnv(cwd: string, home: string) {
+  const parent = dirname(cwd)
+  if (basename(parent) !== 'bots' || parent !== join(realpathSync(home), 'bots')) return process.env
+  // A custom home may itself be inside the project that launched AgentShell.
+  const env = { ...process.env }
+  delete env.GIT_DIR
+  delete env.GIT_WORK_TREE
+  delete env.GIT_INDEX_FILE
+  env.GIT_CEILING_DIRECTORIES = [parent, env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(delimiter)
+  return env
+}
 
 export function buildSystemPrompt(cwd: string): string {
   return `You are a coding agent working in ${cwd}. You complete the user's task by reading files, editing them and running commands with the tools provided.
@@ -23,9 +36,10 @@ async function instructions(path: string) {
 
 export async function buildContextBlock(cwd: string, home: string, now = Date.now()): Promise<string> {
   const git = Bun.which('git')
+  const env = workspaceEnv(cwd, home)
   async function gitOutput(...args: string[]) {
     if (!git) return ''
-    const proc = Bun.spawn([git, ...args], { cwd, stdout: 'pipe', stderr: 'ignore' })
+    const proc = Bun.spawn([git, ...args], { cwd, env, stdout: 'pipe', stderr: 'ignore' })
     const text = await new Response(proc.stdout).text()
     return (await proc.exited) === 0 ? text.trim() : ''
   }

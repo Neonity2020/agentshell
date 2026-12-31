@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.10 · 状态：在 v1.9 基础上补齐模型计费、README 与样式 lint 清理
+> 版本：v1.11 · 状态：新会话默认使用独立的 Bots 工作空间
+>
+> **v1.11**：未指定项目时，Web、桌面端和 CLI 使用所选 Bot 的工作空间。同一 Bot 的会话共享文件，聊天记录彼此独立。
+> 显式选择项目或指定 `cwd` 时继续使用项目目录。旧会话保持原目录，HTTP 路径、工具名和 SSE 事件名不变。
 >
 > **v1.10**：新增 `src/agent/pricing.ts`（按 `config.json` 的 `pricing` 计算每次 `model_call.costUsd` 并累计到会话 `usage.costUsd` / `.state/meta.json.totalCostUsd`，含崩溃恢复；未配置模型缺省为 `0`），在 `ContextMeter` 中显示非零会话费用；补充含 bash 无沙箱说明的 `README.md`；修复 `src/styles.css` 的选择器优先级 lint 警告。
 >
@@ -277,6 +280,7 @@ $AGENTSHELL_HOME/                      # 默认 ~/.agentshell，0700
 ├── auth.json                          # 可选：API key（0600）
 ├── server.json                        # 运行中服务 {port,token,pid,version,startedAt}（0600）
 ├── startup.lock                       # 后台启动器互斥，READY 或启动失败后释放
+├── bots/<bot>/                        # 每个 Bot 独立的持久工作目录，0700，同一 Bot 跨会话共享
 ├── sessions/
 │   └── <sessionId>/                   # 见 §6.2
 ├── snapshots/
@@ -311,6 +315,7 @@ interface SessionMeta {
   id: string
   title: string                 // 默认取首条用户消息前 60 字；模型不参与
   cwd: string                   // 绝对路径，realpath
+  bot?: string                  // Bot 名称，省略表示显式选择的项目或旧会话
   createdAt: number             // epoch ms
   updatedAt: number
   model: { provider: string; id: string }
@@ -319,6 +324,17 @@ interface SessionMeta {
   pinned?: boolean
 }
 ```
+
+创建时 `bot` 与 `cwd` 互斥。未指定项目时，使用指定的 Bot，省略名称时使用 `Default`。
+Bot 名经 trim 和 NFC 规范化，1–48 个字符，以字母或数字开头，可含中英文、数字、组合标记、空格、下划线和短横线。
+只列出能按规范名称原样打开的工作目录。在不区分大小写的文件系统上，首次创建时为内置的 `Default` 保留拼写，
+不得让 `default` 等新名称抢占其目录。已有目录不自动改名或合并。
+服务端按需创建或复用 `$AGENTSHELL_HOME/bots/<bot>/`，持久化名称和真实路径。禁止符号链接替换工作目录，
+禁止把 Bots 目录作为显式项目。创建或校验失败不得回退到服务启动目录、上次的项目或其它目录。
+模型上下文、文件工具、命令、预览和 Git 快照都使用所选目录。不同 Bot 各有独立目录，同名 Bot 跨会话共享文件。
+自定义 home 位于 Git 仓库内时，Bot 的上下文和 bash 默认 Git 查找止于工作目录，避免继承外层项目的仓库和指令。
+仍加载全局 `$AGENTSHELL_HOME/AGENTS.md` 和 Bot 自己的指令。bash 仍按当前用户权限执行（§12.2）。
+聊天记录、上下文、附件、输出、审批和队列仍按会话隔离。删除对话只移动会话目录，保留 Bot 及其文件。
 
 ### 6.3 Transcript 与消息
 
@@ -718,6 +734,7 @@ export interface SessionState {
   id: string
   title: string
   cwd: string
+  bot?: string
   createdAt: number
   updatedAt: number
   busy: boolean
@@ -821,8 +838,8 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 | # | 方法 | 路径 | 请求体 | 响应 | 说明 |
 |---|---|---|---|---|---|
 | 1 | GET | `/api/ping` | — | `{ok:true, version}` | **唯一免鉴权**的接口，不含任何敏感信息 |
-| 2 | GET | `/api/sessions?limit=50&archived=0` | — | `{sessions: SessionSummary[]}` | 按 `updatedAt` 降序；`busy` 实时 |
-| 3 | POST | `/api/sessions` | `{cwd?: string, model?: ModelRef, title?: string}` | `201 {session: SessionSummary}` | 缺省 cwd 用服务启动目录；创建目录、写 session.json、建首个快照 |
+| 2 | GET | `/api/sessions?limit=50&archived=0` | — | `{sessions: SessionSummary[], bots?: string[]}` | 按 `updatedAt` 降序；`busy` 实时；已有 Bot 目录列表不受会话条数限制，空时可省略 |
+| 3 | POST | `/api/sessions` | `{bot?: string, cwd?: string, model?: ModelRef, title?: string}` | `201 {session: SessionSummary}` | 按 §6.2 选择 Bot 或项目，写 session.json、建首个快照 |
 | 4 | GET | `/api/sessions/:id?history=recent` | — | `SessionOpen` | §9.5 |
 | 5 | GET | `/api/sessions/:id/events?after=<seq>` | — | `text/event-stream` | §9.3；`after` 必填，缺失 → 400 |
 | 6 | POST | `/api/sessions/:id/messages` | `{text: string, images?: ImageInput[], mode?: 'steer'\|'queue'}` | `202 {ok:true, queued: boolean, queueId?: string}` | 空闲时直接开 turn；`text` 与 `images` 至少一个非空。`ImageInput = {mediaType, dataBase64}`（新上传）或 `{path, mediaType}`（引用本会话 `attachments/` 下已有文件：`giveBack` 回填后再发的场景） |
@@ -840,7 +857,7 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 | 18 | POST | `/api/sessions/:id/model` | `{model: ModelRef}` | `{state: SessionState}` | 空闲时切模型；busy 时 409 |
 | 19 | POST | `/api/settings/credentials` | `{provider: string, apiKey: string \| null}` | `Settings` | 仅写不回显：原子写入 `auth.json`（0600）并立即刷新内存凭据与脱敏器；`null` 清除已保存的 key |
 
-`SessionSummary`：`{id, title, cwd, createdAt, updatedAt, busy, model, turn, contextUsed, contextWindow, costUsd, lastMessage?: string}`。
+`SessionSummary`：`{id, title, cwd, bot?: string, createdAt, updatedAt, busy, model, turn, contextUsed, contextWindow, costUsd, lastMessage?: string}`。
 `SessionOpen`：`{session: SessionSummary, state: SessionState, seq: number, history: WireEvent[]}`（`history` 为回放事件，按时间升序；`WireEvent` 的类型见 §9.3）。
 
 **通用规则**
@@ -896,6 +913,8 @@ interface Settings {
 
 ### 10.1 私有 git 仓库
 
+- 位于 home 内的工作目录仅允许当前 Bot 的 `bots/<bot>` 建立快照。快照、diff 和撤销覆盖共享工作目录，
+  撤销前需明确提示同一 Bot 其它会话的后续改动也会受到影响。
 - 位置：`$AGENTSHELL_HOME/snapshots/<sha1(realpath(cwd))>.git/`（bare 目录结构，但作为 `--git-dir` 使用）。
 - 初始化（幂等）：`git init --bare --quiet <dir>`；配置 `core.bare=false`；在 `<dir>/config` 写 `[core] worktree = <cwd>` 不如一律用命令行参数 `--git-dir=D --work-tree=W` 明确；设 `user.name=agentshell`、`user.email=agentshell@local`、`core.excludesFile=<dir>/ignore`（内容：`.agentshell/`、`*.tmp` 不必须）。
 - 如果 `cwd` 本身是 git 仓库：把 `<cwd>/.git/objects` 的绝对路径写入 `<dir>/objects/info/alternates`，这样已提交过的对象不重复存（`git commit` 会写新对象到 `<dir>/objects`，旧对象从 alternates 读）。
@@ -931,7 +950,7 @@ interface Checkpoint { turn: number; commit: string; at: number }
 
 | 路由 | 内容 |
 |---|---|
-| `/` | 欢迎页：标题、项目选择器（`/api/sessions` 里出现过的 cwd 去重）、输入框；发送即在当前 cwd 创建会话并跳转 `/s/<id>` |
+| `/` | 欢迎页：默认选中 Bots 工作空间。选择器可切到显式项目或切回 Bots。发送时按选择创建会话并跳转 `/s/<id>` |
 | `/s/$sessionId` | 主界面：左侧会话侧栏，中间对话，右侧可折叠面板（Changes / Files，M4 起） |
 | `/settings` | 界面偏好（主题、桌面语言，即时生效）、模型（provider / model / key env 提示）、审批模式、上下文阈值 |
 
@@ -948,6 +967,11 @@ macOS 上启用一体化标题栏（`titleBarStyle: 'hiddenInset'`），顶栏�
 切换侧栏（`Cmd/Ctrl+B`）、切换右侧面板（`Cmd/Ctrl+Shift+E`）和设置（`Cmd/Ctrl+,`），经 `onCommand` IPC 同步到界面。
 Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位置尺寸、最近打开的项目目录（`lastFolder`）和语言偏好（`locale`），
 启动时校验窗口边界仍在可见屏幕内、目录仍存在。
+新建会话默认沿用当前 Bot，未选择时用 `Default`。在选择器中确认 Bot 即更新当前选择，
+首次发送前经设置页返回或再次点击新建会话也保留该选择。选择只在当前页面内存中保存。`lastFolder` 仅作为项目候选项。
+选择器可通过名称使用新 Bot 或切换已有 Bot，首次发送创建其工作目录。打开目录命令只为本次新会话选中该项目。
+桌面端保存和恢复最近项目时，按实际路径排除 Bots 根目录、子目录及指向它们的链接。无效选择保留原有最近项目。
+侧栏按 Bot 或项目分组。会话输入框显示 Bot 名或项目名，悬停可查看真实路径。
 每 60 秒检查一次 ping 和原服务进程，连续两次失败或版本变化后，在空闲时重新启动或连接，不重发写请求。保留当前会话路径。
 按会话在桌面进程内存中暂存草稿文本，刷新和换端口重连后可恢复，发送成功后清除，退出应用后丢弃。
 等待发送结果时切走会话，成功后仍清除已发送的草稿，失败时保留。
@@ -1097,7 +1121,7 @@ M5 直接粘贴或拖入 §9.4 支持的图片，发送前可移除。首条消�
 
 M4 右侧面板按需打开。点击本地文件链接或输入路径预览文本和图片，文本以纯文本展示，图片卸载时释放 blob URL。
 与 `read` 一样，`outputs/<文件名>.txt` 优先匹配本会话的工具输出，工作区同名路径可用 `./outputs/…`。
-撤销前提示会恢复本轮开始以来的所有未忽略改动，包括手动修改和新增文件，用户确认后再调用接口 13。
+撤销前提示会恢复本轮开始以来的所有未忽略改动，包括手动修改、其它对话的修改和新增文件，用户确认后再调用接口 13。
 
 ---
 
@@ -1136,7 +1160,9 @@ M4 右侧面板按需打开。点击本地文件链接或输入路径预览文�
 
 ## 13. CLI（`src/cli.ts`）
 
-- `bun run cli -- -p "<task>" [--cwd DIR] [--model provider/id]`：headless。复用 `runTurn`（不经过 HTTP），事件以人类可读格式打到 **stderr**，最终回复打到 **stdout**；退出码：`0` 成功、`1` 出错、`130` 被中断。
+- `bun run cli -- -p "<task>" [--bot NAME | --cwd DIR] [--model provider/id]`：headless。复用 `runTurn`（不经过 HTTP），事件以人类可读格式打到 **stderr**，最终回复打到 **stdout**；退出码：`0` 成功、`1` 出错、`130` 被中断。
+- headless 和 REPL 使用 `--bot NAME` 选择 Bot，省略时使用 `Default`，在 stderr 提示其路径。
+  `--cwd .` 显式使用当前目录，`--cwd` 与 `--bot` 互斥。
 - `bun run cli`（无 `-p`）：最小 REPL（读行 → 发消息 → 打印事件 → 等 turn 结束）。REPL 不需要花哨 TUI，但 Ctrl-C 要能中断当前 turn。
 - CLI 与 Web 共享同一套 `store.ts` / `SessionController`（无 HTTP 也要能 journal、快照）。
 - M1 每次启动新建一个会话，REPL 各轮复用它；审批默认拒绝，只有明确同意或配置 `auto` 才会执行写操作。
@@ -1163,6 +1189,7 @@ const fake = scriptedProvider([
 
 | 范围 | 用例 |
 |---|---|
+| Bots 工作空间 | 同名共享文件、异名隔离、默认名称大小写冲突、工作目录列表、写入和快照撤销、重新打开和删除保留文件、显式项目和旧会话兼容、CLI 选择 Bot、桌面最近项目排除 Bot 目录和浏览器选择器 |
 | `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；`maxSteps`：最后一步的 tool_call 不执行、补 `step_limit` 结果。**队列去向**：turn 以 `done`/`max_steps` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
 | `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |
 | `pricing` | 未配置模型返回 `0`；标准 `inputPerM` + `outputPerM` 计算；`cachedPerM` / `cacheWritePerM` 从 `inputTokens` 扣除并在缺省时回退 `inputPerM`；缓存读/写超过 `inputTokens` 时夹取不为负；部分字段配置与 schema 拒绝负数/非有限数/未知键/原型键；`resolveModelPrice` 忽略原型属性 |

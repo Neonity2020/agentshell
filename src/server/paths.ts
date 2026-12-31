@@ -58,7 +58,11 @@ export async function preview(store: SessionStore, raw: string) {
   const home = await realpath(store.home)
   if (attachment && path !== join(home, 'sessions', store.meta.id, raw)) throw forbidden()
   if (inside(home, path)) {
-    if (!inside(join(home, 'sessions', store.meta.id), path) && !inside(join(home, 'screenshots'), path))
+    if (
+      !inside(join(home, 'sessions', store.meta.id), path) &&
+      !inside(join(home, 'screenshots'), path) &&
+      !(store.meta.bot && inside(store.meta.cwd, path))
+    )
       throw forbidden()
   } else if (!inside(store.meta.cwd, path) && !inside(await realpath('/tmp'), path)) throw forbidden()
   const image = images.get(extname(path).toLowerCase())
