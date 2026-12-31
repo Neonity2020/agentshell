@@ -1,6 +1,15 @@
 import { join } from 'node:path'
 import { z } from 'zod'
-import { configSchema, createProvider, credentials } from '../agent/provider'
+import {
+  type AgentConfig,
+  configSchema,
+  createProvider,
+  credentials,
+  DEFAULT_ANTHROPIC_BASE_URL,
+  DEFAULT_DEEPSEEK_BASE_URL,
+  DEFAULT_DEEPSEEK_OPENAI_BASE_URL,
+  DEFAULT_OPENAI_BASE_URL,
+} from '../agent/provider'
 import type { Provider } from '../agent/types'
 import {
   type BotPersona,
@@ -20,6 +29,27 @@ import { agentSettings, ConfigError, contextWindowFor, readAgentConfig } from '.
 import { readPrivateJson, writeFileAtomic } from './fs'
 import { ApiError } from './http'
 import { type SessionStore, workspace } from './store'
+
+type ProviderConfig = NonNullable<AgentConfig['providers']>[string]
+
+function providerOrigin(name: string, config: ProviderConfig | undefined): string | undefined {
+  let raw = config?.baseURL
+  if (!raw && builtinProviders.includes(name)) {
+    if (name === 'anthropic') raw = process.env.ANTHROPIC_BASE_URL || DEFAULT_ANTHROPIC_BASE_URL
+    else if (name === 'deepseek')
+      raw =
+        config?.compatible === 'openai'
+          ? DEFAULT_DEEPSEEK_OPENAI_BASE_URL
+          : process.env.DEEPSEEK_BASE_URL || DEFAULT_DEEPSEEK_BASE_URL
+    else raw = process.env.OPENAI_BASE_URL || DEFAULT_OPENAI_BASE_URL
+  }
+  if (!raw) return undefined
+  try {
+    return new URL(raw).origin
+  } catch {
+    return undefined
+  }
+}
 
 const personasSchema = z
   .array(z.strictObject({ bot: botNameSchema, persona: botPersonaSchema }))
@@ -153,9 +183,8 @@ export class SettingsStore {
       const next = { ...current, ...patch }
       if (patch.providers) {
         for (const [name, provider] of Object.entries(patch.providers)) {
-          if (builtinProviders.includes(name) || !this.keys[name]) continue
-          const previous = current.providers?.[name]?.baseURL
-          if (previous && provider.baseURL && new URL(previous).origin !== new URL(provider.baseURL).origin)
+          if (!this.keys[name]) continue
+          if (providerOrigin(name, current.providers?.[name]) !== providerOrigin(name, provider))
             throw new ApiError('conflict', 'Remove the saved key before changing the provider host.')
         }
         next.providers = { ...current.providers, ...patch.providers }

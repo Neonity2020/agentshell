@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.18 · 状态：可按 Bot 编辑人格，支持 MCP 工具与 Skill 管理
+> 版本：v1.19 · 状态：可按 Bot 编辑人格，支持 MCP 工具与 Skill 管理
+>
+> **v1.19**：设置页接入扩展管理界面，支持 MCP 服务与 SKILL.md 的新建、编辑、启停、删除、连接测试和导入编辑。
+> 已保存的密钥对所有服务（包括内置服务）生效：修改源（协议、主机或端口）前须先移除密钥，否则 `PUT /api/settings` 返回 409。
 >
 > **v1.18**：合并 MCP 工具与 Skill 管理。桌面设置可管理 MCP 服务与导入的 SKILL.md，Agent、Web 会话和 CLI
 > 按轮加载已启用的扩展，复用已有审批、工具事件和结果截断逻辑。详见 §8.1、§9.7、§11.1。
@@ -997,7 +1000,8 @@ interface Settings {
   缺少凭据的真实 provider 不列出模型，仍可手填 ID。配置文件可选 `models: ModelInfo[]`。
 - `providers` 只含 `apiKeyEnv`、不带登录信息/查询/片段的 HTTP(S) `baseURL`、`compatible`（§7.1）和可选 `modelId`。
   自定义服务的新增或修改需要地址和协议。磁盘上缺字段的旧配置仍可读取和修复。
-  切换自定义服务的源（协议、主机或端口）前须移除已保存的密钥，避免原凭据被发往新地址。
+  任何服务（包括内置服务）的源（协议、主机或端口）发生变化前须移除已保存的密钥，避免原凭据被发往新地址；
+  未配置 `baseURL` 时以内置默认地址和环境变量指定的地址为准。`PUT /api/settings` 检测到已保存密钥对应的源变化时返回 409，不写入配置。
   界面先保存非敏感配置，再独立提交密钥。若第二步失败，保留配置并提示重试。
   `modelId` 只提供候选项，不限制手填模型，不覆盖 `models` 的上下文窗口。服务商名不能包含空白、斜杠或使用原型属性名。
   `deepseek` 与 `anthropic`、`openai` 一样是内置 provider，即使未写入 `config.json` 的 `providers`，只要配置了 `DEEPSEEK_API_KEY`（或 `auth.json`）即可使用。
@@ -1134,8 +1138,11 @@ Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位�
 应用内的提示、计数、快捷键说明和无障碍标签按当前语言渲染。用户内容、模型回复、工具名和输出、
 路径、服务端原始诊断保持原文。系统控件由操作系统本地化。浏览器版沿用英文。
 
-桌面设置的扩展管理界面使用 `src/components/layout/Extensions.tsx`，提供中英双语的 MCP 和 Skill 管理。
-支持新建、编辑、启停、确认删除、测试 MCP 连接并查看工具，以及导入和编辑 SKILL.md。更改从下一轮生效。
+设置页「常规」下方使用 `src/components/layout/Extensions.tsx` 提供中英双语的 MCP 和 Skill 管理。
+MCP 服务支持新建、编辑、启停和确认删除，可在保存前测试连接并查看返回的工具名；
+stdio 的参数与环境变量名按行填写，HTTP 地址和 Bearer 环境变量名在保存与测试前校验。
+Skill 支持导入本地 SKILL.md、编辑原文、启停和确认删除。每次操作都以当前 `revision` 调用 `PUT /api/extensions` 原子保存，
+冲突或校验失败保留当前内容并显示错误；保存后立即回读新视图，更改从下一轮生效。
 
 ### 11.2 客户端流与重连（`src/lib/stream.ts`）
 

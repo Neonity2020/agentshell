@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, Outlet, useMatch } from '@tanstack/react-router'
 import { useContext, useState } from 'react'
 import { DeepSeekSetupDialog } from '../components/layout/DeepSeekSetup'
+import { ExtensionsSettings } from '../components/layout/Extensions'
 import { Icon } from '../components/layout/Icon'
 import { ModelField, parseModel } from '../components/layout/ModelField'
 import { ProviderSetup } from '../components/layout/ProviderSetup'
@@ -314,6 +315,7 @@ function SettingsPage() {
           </div>
         )}
         {data && <SettingsForm initial={data} />}
+        <ExtensionsSettings />
       </section>
       <Outlet />
     </>

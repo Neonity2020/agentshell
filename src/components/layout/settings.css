@@ -577,3 +577,103 @@ main {
 .setup-link:focus-visible {
   background: var(--raised);
 }
+.extensions-settings {
+  padding-top: 8px;
+}
+.extensions-help {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+  margin: 0 0 var(--pad);
+}
+.extension-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap);
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.extension-info {
+  min-width: 0;
+  flex: 1 1 240px;
+  overflow-wrap: anywhere;
+}
+.extension-item[data-enabled="false"] .extension-info {
+  opacity: 0.65;
+}
+.extension-meta {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.extension-switch {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+  accent-color: var(--accent);
+}
+.extension-switch input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.setup-card-actions:has(.extension-switch) {
+  align-items: center;
+  gap: var(--gap);
+}
+.extension-dialog {
+  width: min(620px, 94%);
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+.extension-dialog fieldset {
+  display: grid;
+  gap: var(--gap);
+  margin: 0;
+  padding: 0 0 var(--pad);
+  border: 0;
+}
+.extension-dialog .compatible {
+  margin-block: 0;
+}
+.extension-dialog textarea {
+  resize: vertical;
+  min-height: 72px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.extension-dialog small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+}
+.extension-dialog .form-actions {
+  flex-wrap: wrap;
+}
+.setup-dialog.extension-dialog .form-actions button:first-child {
+  margin-right: auto;
+}
+.extension-tools {
+  margin-top: var(--pad);
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 13px;
+}
+.extension-tools ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.extension-tools code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.extensions-settings .settings-form fieldset {
+  min-width: 0;
+}
