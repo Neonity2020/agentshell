@@ -1,18 +1,18 @@
 # AgentShell 桌面客户端打包方案（Windows / macOS）
 
-本文只讲**打包与分发**；协议、接口、桌面运行行为以 [Spec.md](../Spec.md) 为准。两个平台共用同一套桌面程序和三块资源，只是外壳（Electron 可执行文件/应用包）与签名体系不同。
+本文只讲**打包与分发**；协议、接口、桌面运行行为以 [Spec.md](../Spec.md) 为准。两个平台共用同一套桌面程序、资源构建脚本和离线冒烟测试。
 
 | 项目 | Windows | macOS |
 | --- | --- | --- |
-| 状态 | **已实现并验证** | **方案已定，待在 macOS 构建机实现** |
-| 入口命令 | `bun run package:win` | `bun run package:mac`（待新增） |
+| 状态 | **已实现并验证** | **已实现，已验证 Apple Silicon 本地构建** |
+| 入口命令 | `bun run package:win` | `bun run package:mac` |
 | 构建主机 | Windows 10/11 + Bun | macOS + Xcode Command Line Tools + Bun |
 | 产物 | `AgentShell-win32-x64/` 目录 + zip | `AgentShell.app` + dmg + zip |
 | 内嵌服务端运行时 | `resources/runtime/bun.exe` | `Contents/Resources/runtime/bun` |
 | 架构 | win32-x64（Electron/Bun 均为 x64） | arm64、x64 分别构建（可选后续做 universal） |
-| 签名 | 可选 Authenticode（`signtool`）；当前构建未签名 | Developer ID Application + hardened runtime + 公证（公开发布必需） |
+| 签名 | 可选 Authenticode（`signtool`）；当前构建未签名 | 默认 ad-hoc；公开分发需 Developer ID、hardened runtime 和公证 |
 | 停止服务 | `taskkill /PID <pid> /T /F` | `SIGTERM`，3 秒后 `SIGKILL` |
-| 构建脚本 | `scripts/package-windows.ts` | `scripts/package-macos.ts`（待新增） |
+| 构建脚本 | `scripts/package-windows.ts` | `scripts/package-macos.ts` |
 
 ---
 
@@ -24,12 +24,13 @@
 
 ```
 <安装位置>/resources/                 macOS: AgentShell.app/Contents/Resources/
+├── icon.icns                         仅 macOS，供主应用的 Info.plist 引用
 ├── app/
 │   ├── package.json                  { type: "module", main: "main.js" }
 │   ├── main.js                       Bun.build 打包后的桌面主进程（electron 外部化，zod/TS 辅助模块内联）
 │   ├── preload.cjs                   受限 preload（原 desktop/preload.js）
 │   ├── icon.png                      BrowserWindow / Dock / Tray 运行时图标
-│   └── icon.ico / icon.icns          可执行文件/应用包图标（Windows 为 .ico，macOS 为 .icns）
+│   └── icon.ico                      仅 Windows，写入 exe 的图标
 ├── server/
 │   └── main.js                       Bun.build 打包后的 src/server/main.ts（含 ai SDK、zod 等全部依赖）
 ├── web/
@@ -52,8 +53,8 @@
 - 打包后的服务只监听 `127.0.0.1`，token 由桌面壳经 READY 行接收，不写日志。
 - 不把 token、草稿、API key 写进打包产物或 `desktop-state.json`。
 - 桌面冒烟测试必须使用临时 `AGENTSHELL_HOME` 和临时 Electron 用户目录，绝不碰真实的 `~/.agentshell`。
-- 版本号统一取 `package.json` 的 `version`；产物文件名使用 `AgentShell-<version>-<platform>-<arch>`。
-- 服务端、前端、桌面主进程分别在两个平台独立打包（Bun.build + Vite），不提交构建产物；最终安装包作为 CI artifact 或 release asset 上传。
+- 版本号统一取 `package.json` 的 `version`。归档文件名使用 `AgentShell-<version>-<platform>-<arch>`。
+- 两平台共用 `scripts/package-desktop.ts` 检查 Electron 并构建资源。构建产物留在 `release/`，不提交到 Git。
 
 ---
 
@@ -142,179 +143,92 @@ signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f cert.pf
 
 ### 1.7 CI 建议
 
-- 现有测试 CI 已包含 `windows-latest`（lint → build → typecheck → test）。
+- 现有 `windows-latest` 在 lint → build → typecheck → test 后复用本次 SPA 构建，运行 `scripts/package-windows.ts`。
 - 发布流水线（tag 触发）增加 Windows job：`bun run package:win` → 可选 `signtool` → 上传 zip。桌面 GUI 冒烟依赖交互式桌面会话，建议在自托管 Windows runner 或本地发布前执行；无 GUI 的 CI 只做打包与产物存在性检查。
 
 ---
 
-## 2. macOS 打包方案（待实现，在 macOS 构建机执行）
+## 2. macOS 独立客户端
 
-macOS 没有 Windows 那种“绿色目录 exe”，必须产出签名的 `.app` 应用包（再包成 DMG/zip），且签名、公证只能使用 macOS 工具完成。**本仓库当前只有开发态 `bun run desktop`，尚未新增 macOS 打包脚本；以下为落地规格。**
+### 2.1 本地构建
 
-### 2.1 目标与边界
-
-- 分发方式：**Developer ID 分发**（`.dmg` / `.zip`），不面向 Mac App Store。原因是应用会 `spawn` 自带的 Bun 运行时执行本地服务与 shell 工具，App Sandbox / App Store 审核不适合该模型。
-- 架构：**arm64 与 x64 分别构建、分别发布**（Apple Silicon 与 Intel 各用匹配的 Electron 和 Bun，避免 Rosetta）。
-  - 暂不做 universal：Electron 可以 lipo 成 universal，但 Bun 运行时也是架构相关的；后续若做 universal，应在 `resources/runtime/` 同时放 `bun-arm64` 与 `bun-x64`，由 `desktop/main.js` 按 `process.arch` 选择，两个都签同一 Developer ID。第一版保持简单，分别打包。
-- 最低系统版本：跟随 Electron 45 的要求，在 `Info.plist` 写 `LSMinimumSystemVersion`（以 Electron 45 官方最低支持版本为准；该 macOS 方案尚未在真实 macOS 上实测）。
-- 产物命名：`AgentShell-<version>-mac-arm64.dmg` / `.zip`、`AgentShell-<version>-mac-x64.dmg` / `.zip`。
-
-### 2.2 `.app` 目标布局
-
-```
-release/AgentShell-0.1.0-mac-arm64/
-└── AgentShell.app/
-    └── Contents/
-        ├── Info.plist                 CFBundleIdentifier=com.agentshell.desktop,
-        │                              CFBundleExecutable=AgentShell, CFBundleIconFile=icon.icns,
-        │                              CFBundleShortVersionString / CFBundleVersion = package.json version
-        ├── MacOS/
-        │   └── AgentShell              Electron 主可执行文件（由 Electron 改名/重写 helper）
-        ├── Frameworks/                 Electron Framework 与 Helper .app（按产品名重命名）
-        ├── Resources/
-        │   ├── app/
-        │   │   ├── package.json       { type: "module", main: "main.js" }
-        │   │   ├── main.js             Bun.build 结果，external: ["electron"]
-        │   │   ├── preload.cjs
-        │   │   ├── icon.png
-        │   │   └── icon.icns
-        │   ├── server/main.js          Bun.build 结果，target: "bun"
-        │   ├── web/                    vite build 的 dist/
-        │   └── runtime/
-        │       └── bun                 当前架构的 Bun（chmod 755）
-        └── _CodeSignature/             codesign 生成
-```
-
-`desktop/main.js` 已经按这套布局实现：非 Windows 的打包分支取 `resources/runtime/bun`（无 `.exe`），`stopServerProcess` 走 POSIX `SIGTERM`；`app.dock.setIcon` 使用 `resources/app/icon.png`；`app.isPackaged` 分支与窗口菜单的 macOS 分支（`hiddenInset` 标题栏、`zoom` role、`Cmd+Q` 等）保持现有行为。**只要打包脚本产出上面的目录，主进程代码无需改动。**
-
-### 2.3 前置条件
-
-- macOS 构建机（arm64 产物用 Apple Silicon；x64 产物用 Intel，或使用下载的 x64 Electron 与 `bun-darwin-x64`）
-- Xcode Command Line Tools：`codesign`、`xcrun notarytool`、`xcrun stapler`、`hdiutil`、`ditto`、`iconutil`、`sips`、`/usr/libexec/PlistBuddy`
-- Bun >= 1.5、仓库依赖（`bun install`）
-- 公开发布还需要：Apple Developer Program 账号、`Developer ID Application` 证书（导入构建机 keychain 或 CI secret）、App Store Connect API Key（用于 `notarytool`）
-- 建议新增 devDependencies（仅构建期）：`@electron/packager`（生成/重命名 `.app`、Helper、Info.plist、图标）。如果坚持零新增依赖，也可以直接复制 `node_modules/electron/dist/Electron.app` 并手工重命名，但 helper 名称、Info.plist 与签名容易遗漏，推荐前者。
-
-### 2.4 推荐打包流程（`scripts/package-macos.ts` 待新增）
-
-`package.json` 增加：
-
-```json
-"package:mac": "bun run build && bun run scripts/package-macos.ts"
-```
-
-脚本只在 `process.platform === 'darwin'` 运行，按以下步骤：
-
-1. **校验与清理**：确认 `darwin`、`dist/index.html` 存在；根据 `process.arch`（`arm64` 或 `x64`）生成 `release/AgentShell-<version>-mac-<arch>/`；清理旧目录并给出被占用时的明确错误。
-2. **构建两个 bundle**（与 Windows 完全相同的 `Bun.build` 参数）：
-   - `src/server/main.ts` → 临时目录 `server/main.js`（`target: 'bun'`）
-   - `desktop/main.js` → 临时目录 `app/main.js`（`target: 'node'`、`format: 'esm'`、`external: ['electron']`）
-   - 写 `app/package.json`、复制 `desktop/preload.js → app/preload.cjs`、复制 `desktop/icon.png`。
-3. **生成 `.icns`**：
-   - 用 `sips -z N N desktop/icon.png --out ...` 生成 `icon.iconset/icon_{16,32,128,256,512}x{...}{,@2x}.png`（或直接准备 `desktop/icon.icns` 并提交）；
-   - `iconutil -c icns icon.iconset -o app/icon.icns`；把 `icon.icns` 交给打包器设置 `Contents/Resources/icon.icns` 与 `CFBundleIconFile`。
-4. **生成 `AgentShell.app` 骨架**：用 `@electron/packager`（或等价脚本）以 `electron` 版本 45.8.3 为源，`platform: 'darwin'`、`arch: 'arm64' | 'x64'`，设置：
-   - `appBundleId: 'com.agentshell.desktop'`、`appVersion: <package.json version>`、`appName: 'AgentShell'`
-   - `icon: <icon.icns>`
-   - **不要启用 asar**（`asar: false`），保持 `Contents/Resources/app/` 目录，与现有 `desktop/main.js` 路径一致
-   - `extraResource` 或打包后复制：`server/`、`web/`、`runtime/bun`（`bun` 为 `process.execPath`，复制后 `chmod 0o755`）
-   - 把 `app/` 放到 `Contents/Resources/app/`
-   - 产物重命名为 `AgentShell.app`，确认 `Contents/MacOS/AgentShell` 可执行、`Info.plist` 中 `CFBundleExecutable` 与之一致。
-5. **先自检未签名产物**：用与 `tests/ui/desktop-package.ts` 同构的冒烟测试（临时 `AGENTSHELL_HOME`、临时 `--user-data-dir`，本地回环模型流执行一次 `bash` 工具回合）启动 `AgentShell.app/Contents/MacOS/AgentShell`，验证打包路径、静态资源、关闭到 Dock/托盘、服务复用和彻底退出。
-6. **签名**（见 2.5）。
-7. **公证、打包 DMG/zip**（见 2.6）。
-
-> 说明：Electron 二进制本身来自 `node_modules/electron`（安装时按当前主机架构下载）。如果要在同一台 Apple Silicon 上产出 x64 包，需要用 `@electron/get` 显式下载 `darwin-x64` 的 Electron zip，同时从 Bun 发布页获取 `bun-darwin-x64`；为避免跨架构特例，**推荐用 arm64 与 x64 两个 CI runner 各自构建原生包**。
-
-### 2.5 签名方案（Developer ID + Hardened Runtime）
-
-公开发布必须签名并开启 Hardened Runtime，否则公证会被拒绝。签名顺序是从内到外，**不要依赖 `--deep` 代替逐个签名**：
-
-1. **Bun 运行时**（`Contents/Resources/runtime/bun`）单独签名，并带 JIT 权限：
-   ```bash
-   codesign --force --timestamp --options runtime \
-     --entitlements desktop/entitlements.bun.plist \
-     --sign "$IDENTITY" "AgentShell.app/Contents/Resources/runtime/bun"
-   ```
-   `desktop/entitlements.bun.plist`（待新增）：
-   ```xml
-   <key>com.apple.security.cs.allow-jit</key><true/>
-   <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
-   ```
-2. **Electron 嵌套代码**（`Contents/Frameworks` 下的 Helper `.app`、Electron Framework、动态库、crashpad 等），全部用同一 `$IDENTITY`、`--options runtime --timestamp`、应用 entitlements 逐个签名。`desktop/entitlements.mac.plist`（待新增）至少包含 Electron/V8 需要的：
-   ```xml
-   <key>com.apple.security.cs.allow-jit</key><true/>
-   <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
-   ```
-   > 应用不启用 App Sandbox（需要启动本地 Bun 服务、读写用户工作区、执行 shell 命令）。如果后续引入原生模块导致库校验失败，再评估 `disable-library-validation`，不要默认放开。
-3. **主程序与 `.app`**：
-   ```bash
-   codesign --force --timestamp --options runtime \
-     --entitlements desktop/entitlements.mac.plist \
-     --sign "$IDENTITY" "AgentShell.app/Contents/MacOS/AgentShell"
-   codesign --force --timestamp --options runtime \
-     --entitlements desktop/entitlements.mac.plist \
-     --sign "$IDENTITY" "AgentShell.app"
-   codesign --verify --deep --strict --verbose=2 "AgentShell.app"
-   ```
-   `$IDENTITY` 形如 `Developer ID Application: <Team Name> (<TEAMID>)`，从 `security find-identity -v -p codesigning` 获取。
-
-### 2.6 公证与 DMG/zip
-
-推荐流程（先公证 `.app` 并 staple，再制作并公证 DMG；这样离线首次启动也能通过 Gatekeeper）：
+在安装了 Bun、Xcode Command Line Tools 的 Mac 上运行以下命令。首次安装 Electron 可能需要下载运行时。
 
 ```bash
-# 一次性：把 Apple ID / App Store Connect API Key 存进 keychain profile
-xcrun notarytool store-credentials "AC_PASSWORD" --apple-id ... --team-id ... --password ...
-
-# 1) 打包并公证 app
-ditto -c -k --keepParent "AgentShell.app" "AgentShell-0.1.0-mac-arm64.zip"
-xcrun notarytool submit "AgentShell-0.1.0-mac-arm64.zip" --keychain-profile "AC_PASSWORD" --wait
-xcrun stapler staple "AgentShell.app"
-xcrun stapler validate "AgentShell.app"
-
-# 2) 制作 DMG（srcfolder 是包含 AgentShell.app 的暂存目录）
-hdiutil create -volname "AgentShell" -srcfolder stage -ov -format UDZO "AgentShell-0.1.0-mac-arm64.dmg"
-codesign --force --timestamp --sign "$IDENTITY" "AgentShell-0.1.0-mac-arm64.dmg"
-xcrun notarytool submit "AgentShell-0.1.0-mac-arm64.dmg" --keychain-profile "AC_PASSWORD" --wait
-xcrun stapler staple "AgentShell-0.1.0-mac-arm64.dmg"
-xcrun stapler validate "AgentShell-0.1.0-mac-arm64.dmg"
-
-# 3) Gatekeeper 验收
-spctl -a -vvv -t install "AgentShell.app"
-spctl -a -vvv -t open --context context:primary-signature "AgentShell-0.1.0-mac-arm64.dmg"
+bun install
+bun run package:mac
+bun run smoke:desktop:mac
 ```
 
-同时保留 zip（Squirrel/自动更新或直接分发用）与 DMG（普通用户下载拖入 Applications）。
+构建取当前 Bun 的架构。Apple Silicon 使用 `arm64`，Intel 使用 `x64`。
+脚本用 `lipo` 检查 Electron 与 Bun 是否包含目标架构。若不匹配，请用同一架构安装依赖并构建。
+最低 macOS 版本沿用 Electron 自带的 `LSMinimumSystemVersion`。
 
-### 2.7 本地/内部测试（无 Developer ID）
+```
+release/
+├── AgentShell-0.1.0-mac-arm64/
+│   └── AgentShell.app/
+│       └── Contents/
+│           ├── Info.plist
+│           ├── MacOS/AgentShell
+│           ├── Frameworks/           Electron Framework、AgentShell Helper 等
+│           └── Resources/            见 §0.1
+├── AgentShell-0.1.0-mac-arm64.zip
+└── AgentShell-0.1.0-mac-arm64.dmg
+```
 
-- 内部验证可只做 ad-hoc 签名：`codesign --force --deep --sign - AgentShell.app`；或完全不签。
-- 未公证的包在其他 Mac 上会被 Gatekeeper 拦截，需要右键“打开”或 `xattr -dr com.apple.quarantine`；**不能作为公开分发方案**。
-- 任何情况下都不要把签名证书、证书密码、App Store Connect API Key 写入仓库、打包产物或日志；CI 中只从 Secrets 注入临时 keychain。
+默认的 ad-hoc 签名用于本机测试。这个命令不会提交 Apple 公证，产物不能直接用作公开发行包。
+可直接打开生成的 `AgentShell.app`，或打开 DMG，将应用拖到 Applications。
+普通退出会保留后台服务。替换正在使用的版本前，可从菜单选择「彻底退出 AgentShell」。
 
-### 2.8 CI 矩阵建议
+### 2.2 构建与校验
 
-- **PR/主分支测试**：保持现有测试矩阵，并补一个 macOS 打包检查 job（不签名）：
-  - `macos-14`（Apple Silicon，`arm64`）→ `bun run package:mac` → 上传未签名 zip 作为 artifact；
-  - `macos-26-intel`（本仓库已有 Intel runner）→ `bun run package:mac` → 上传未签名 zip；
-  - 可选：在 runner 上运行 Playwright `_electron` 冒烟（将 `tests/ui/desktop-package.ts` 泛化为 `desktop-package.mac.ts`，菜单文案/路径断言按平台区分）。
-- **tag 发布 job**（需配置 Secrets）：
-  - 两个 runner 分别导入 Developer ID 证书与 notarytool 凭据；
-  - 执行签名 → 公证 → staple → DMG/zip → 上传 GitHub Release；
-  - 发布前校验 `codesign --verify --deep --strict`、`spctl -a -vvv`、`stapler validate`，以及打包冒烟。
-- 与 Windows 的发布 job 合并为一个 `release` workflow，按 `v*` tag 触发，两端产物版本号一致。
+1. `package:mac` 先运行 Vite 构建。打包脚本在 `release/` 下的独立临时目录中工作。
+   `ditto` 保留 Electron Framework 的相对符号链接。主程序和各 Helper 的文件名、标识、版本写入各自的 Info.plist。
+   主应用 ID 为 `com.agentshell.desktop`。脚本移除示例应用及其完整性记录。
+2. 复制 SPA 和内嵌 Bun，打包服务与桌面入口。`sips` 和 `iconutil` 从 `desktop/icon.png` 生成多尺寸图标。
+   Electron 和 Chromium 的许可文件保留在 Resources 目录。
+3. 从内到外签名。Bun、Electron Helper 与主应用共用 `desktop/entitlements.mac.plist` 的 JIT 权限。
+   动态库、框架内部程序和各框架单独签名。`codesign --verify --deep --strict` 检查应用，
+   另行检查内嵌 Bun 签名并执行 `bun --version` 比对版本。
+4. 用 `ditto` 创建 ZIP，保留顶层 AgentShell.app。DMG 另含指向 `/Applications` 的快捷方式。
+   优先用 `diskutil image create from`，旧构建机回退到 `hdiutil create`。磁盘映像通过
+   `hdiutil verify` 后，才替换同版本、同架构的构建产物。
 
-### 2.9 macOS 落地时需要新增/修改的文件清单
+### 2.3 公开分发
 
-- [ ] `scripts/package-macos.ts`（新增，流程见 2.4）
-- [ ] `package.json`：增加 `package:mac`，必要时加 `@electron/packager` devDependency
-- [ ] `desktop/entitlements.mac.plist`、`desktop/entitlements.bun.plist`（新增）
-- [ ] `desktop/icon.icns`（可提交，或在脚本内用 `iconutil` 生成）
-- [ ] `tests/ui/desktop-package.mac.ts`（或把现有 `desktop-package.ts` 按平台参数化）
-- [ ] `.github/workflows/`：macOS 打包/发布 job（可选签名 Secrets）
-- [ ] `Spec.md` §11.1、§16 与 `README.md`：把 macOS 从“待实现方案”改为“已实现”并记录实测结果
-- [ ] 现有 `desktop/main.js`、`src/server/daemon.ts`、`src/agent/shell.ts` 原则上无需改动；若打包器启用 asar 或重命名后路径变化，再同步调整 `appDir` 解析
+此步骤会把包含应用的 ZIP 和 DMG **发送给 Apple**。公开分发前需在构建机安装 Developer ID Application 证书，
+并用 `xcrun notarytool store-credentials` 将公证凭据存入钥匙串。只传身份名称和钥匙串配置名。
+请勿将证书、私钥或密码写进仓库、脚本或构建日志。
+
+```bash
+bun run package:mac --notarize "$IDENTITY" "$KEYCHAIN_PROFILE"
+```
+
+`IDENTITY` 是以 `Developer ID Application: ` 开头的完整签名身份名称。
+`KEYCHAIN_PROFILE` 是上述钥匙串配置名。显式指定此模式时，脚本会完成以下步骤。
+
+1. 为嵌套代码和应用启用 hardened runtime 和时间戳，使用指定的身份签名。
+2. 将临时 ZIP 提交公证并等待 `Accepted`。对应用运行 `stapler staple`、`stapler validate` 及
+   `spctl --assess --type execute`，再从已装订的应用生成最终 ZIP。
+3. 创建并签名 DMG，单独提交公证，装订并验证，通过 `spctl` 检查磁盘映像。
+
+失败时命令以非零状态退出，不会自动改用 ad-hoc 签名。不要将之前留下的同名本地包当作发布产物。
+这条命令不创建 GitHub Release。当前本地只验收了 ad-hoc 构建，正式签名与公证仍需在发行环境实测。
+
+### 2.4 验证范围
+
+`bun run smoke:desktop:mac` 在临时 home 和临时 Electron 用户目录中启动打包应用，限制 PATH 到系统目录。
+它检查应用和内嵌 Bun 签名、静态资源、实际服务进程路径、离线模型与 shell 工具回合、隐藏窗口、退出后复用和彻底退出。
+可用以下命令复验 ZIP 解压目录或从 DMG 复制出的应用。变量指向包含 `AgentShell.app` 的目录。
+
+```bash
+AGENTSHELL_PACKAGE_DIR="/path/to/extracted folder" bun run smoke:desktop:mac
+```
+
+Apple Silicon 上已通过直接启动、ZIP 解压和从 DMG 复制到临时目录后的测试，覆盖含空格及中文的路径。
+CI 复用现有的 `macos-26-intel`，在测试后运行 `scripts/package-macos.ts`，只做本地签名和打包检查。
+GUI 冒烟、Developer ID 签名与公证留给有相应环境的发行构建机。
 
 ---
 
@@ -322,16 +236,16 @@ spctl -a -vvv -t open --context context:primary-signature "AgentShell-0.1.0-mac-
 
 | 关注点 | Windows | macOS |
 | --- | --- | --- |
-| 外壳获取 | `node_modules/electron/dist` 直接复制并改名 | `Electron.app` 整体复制/由 `@electron/packager` 生成，需重写 Info.plist/Helper |
+| 外壳获取 | `node_modules/electron/dist` 直接复制并改名 | 用 `ditto` 复制 `Electron.app`，重写 Info.plist 与 Helper |
 | Bun 运行时文件名 | `resources/runtime/bun.exe` | `resources/runtime/bun`（chmod 755） |
 | 图标 | `png-to-ico` 生成 `.ico`，`rcedit` 写入 exe | `iconutil` 生成 `.icns`，plist/icon 写入 `.app` 包 |
 | 版本/元数据 | exe VersionInfo（rcedit） | `Info.plist` 的 `CFBundleShortVersionString` / `CFBundleVersion` |
 | 架构 | x64（当前） | arm64 / x64 分开构建；universal 需要双 Bun 运行时，后置 |
-| 进程清理 | `taskkill /PID /T /F`；Git Bash 用 MSYS `kill -<pgid>` | `SIGTERM` 等待 3 秒，随后 `SIGKILL`（POSIX 进程组） |
+| 进程清理 | `taskkill /PID /T /F`；Git Bash 用 MSYS `kill -<pgid>` | `SIGTERM` 等待 3 秒，随后 `SIGKILL` |
 | 关闭窗口 | 隐藏到系统托盘 | 隐藏到 Dock/托盘，`activate` 恢复 |
-| 签发 | 可选 Authenticode `signtool` | 必需 Developer ID + hardened runtime + notarytool 公证 + staple |
+| 签发 | 可选 Authenticode `signtool` | 本地 ad-hoc；公开分发用 Developer ID、hardened runtime、公证与装订 |
 | 分发 | 便携目录 + zip | `.app` + DMG + zip |
-| 构建机 | Windows | macOS（签名/公证强制） |
+| 构建机 | Windows | macOS（公开分发需签名和公证） |
 
 ## 4. 发布前验收清单
 

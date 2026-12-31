@@ -11,7 +11,7 @@ Dependencies flow strictly downward:
 - **Agent (`src/agent/`)**: Pure TypeScript loop (`loop.ts`), context/compaction (`context.ts`), pricing (`pricing.ts`), git checkpoints (`snapshot.ts`), AI SDK provider adapters (`provider/`), and the six tools (`read`, `write`, `edit`, `bash`, `glob`, `grep` in `tools/`). No React, TanStack, server, or UI imports.
 - **Server (`src/server/`)**: Single `Bun.serve` process (`main.ts`, `app.ts`, `router.ts`) serving both `/api/*` and built `dist/` static assets, plus `daemon.ts` background lifecycle, `SessionController`, `SessionStore` (`journal.jsonl` + `transcript.json`), SSE replay buffer, auth/tickets, and file sandbox.
 - **Web UI (`src/routes/`, `src/components/`, `src/lib/`)**: Client-side React 19 + TanStack Router SPA with pure event reducer (`reducer.ts`), fetch-based SSE client (`stream.ts`), paced streaming renderer (`pacer.ts`), diff/changes panel, file preview, and settings.
-- **Desktop (`desktop/`, `scripts/package-windows.ts`)**: Thin Electron wrapper managing the background server, window/tray lifecycle, native menus, in-memory draft preservation across restarts, and instant `en` / `zh-CN` UI switching. `bun run package:win` builds a self-contained Windows client with its own Bun runtime, bundled server and SPA.
+- **Desktop (`desktop/`, `scripts/package-*.ts`)**: Thin Electron wrapper managing the background server, window/tray lifecycle, native menus, in-memory draft preservation across restarts, and instant `en` / `zh-CN` UI switching. The macOS and Windows packages include Bun, the server and the SPA.
 - **CLI (`src/cli.ts`)**: Headless and minimal REPL entrypoints using the same `SessionStore` and `SessionController` without HTTP.
 - **Shared protocol (`src/shared/protocol.ts`)**: Single source of truth for wire types and zod schemas.
 
@@ -77,9 +77,27 @@ bun run desktop
 
 Builds the SPA and launches Electron backed by `bun src/server/main.ts --background`. Closing the window hides it to the Dock/tray so running tasks continue; normal quit leaves the daemon alive, while the menu/tray also offers **Restart Local Server** and **Quit AgentShell Completely**. The desktop UI supports instant switching between **English** and **简体中文** from Settings → Interface or **View → Language** (the browser UI stays English). `bun run desktop` is the development path and needs Bun plus the Electron dev dependency.
 
-### Windows desktop client (standalone)
+### macOS desktop client (standalone)
 
-> Full packaging schemes for both platforms — file layouts, signing/notarization, and CI matrices — are documented in [docs/packaging.md](./docs/packaging.md). Windows is implemented; macOS is a macOS-host plan.
+On a Mac with Xcode Command Line Tools and Bun installed, build and test a package for the current architecture.
+
+```bash
+bun install
+bun run package:mac
+bun run smoke:desktop:mac
+```
+
+For version 0.1.0 on Apple Silicon, the build produces three outputs under `release/`.
+
+- `AgentShell-0.1.0-mac-arm64/AgentShell.app` runs directly.
+- `AgentShell-0.1.0-mac-arm64.dmg` lets you drag the app into Applications.
+- `AgentShell-0.1.0-mac-arm64.zip` contains the same app.
+
+Intel builds use `x64` in the filenames. The app includes its own runtime and works without Bun, Node or this repository.
+The default build uses a local ad-hoc signature. **Use it for local testing only.** For public distribution, follow
+the [Developer ID signing and notarization steps](./docs/packaging.md#23-公开分发).
+
+### Windows desktop client (standalone)
 
 On Windows, build the self-contained portable client (requires Bun and the repo on the build machine only):
 
@@ -237,6 +255,7 @@ bun run eval           # 10 offline scripted-provider engine evals
 bun run smoke             # Playwright Chromium E2E smoke test (offline)
 bun run smoke:desktop     # Electron desktop shell smoke test (offline; ~4 min on Windows)
 bun run smoke:desktop:win # Packaged Windows client smoke test (run after `bun run package:win`)
+bun run smoke:desktop:mac # Packaged macOS client smoke test (run after `bun run package:mac`)
 ```
 
 All tests use temporary `AGENTSHELL_HOME` directories and offline scripted providers; they never access the network, real models, or `~/.agentshell`.

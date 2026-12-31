@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.13 · 状态：支持在设置中接入第三方模型 API
+> 版本：v1.14 · 状态：增加 macOS 独立客户端打包
+>
+> **v1.14**：macOS 按本机架构生成内嵌 Bun 的 AgentShell.app、DMG 和 ZIP（§11.1、§16 M8）。
+> 默认构建仅作本地验证，公开分发需显式选择 Developer ID 签名与公证。工具、事件和 HTTP 路径不变。
 >
 > **v1.13**：设置页可添加和编辑具名第三方模型服务，选择 OpenAI Chat Completions、OpenAI Responses 或
 > Anthropic Messages，指定地址、模型 ID 和独立凭据。Web、桌面端和 CLI 共用配置。工具、事件和 HTTP 路径不变。
@@ -40,7 +43,7 @@
 
 ## 0. 如何使用本文档
 
-- **实施顺序**：按 §16 的里程碑 M0 → M6 推进，每个里程碑末尾的验收清单就是完成定义（DoD），全部打勾才进入下一个。
+- **实施顺序**：按 §16 的里程碑 M0 → M8 推进，每个里程碑末尾的验收清单就是完成定义（DoD），全部打勾才进入下一个。
 - **代码归属**：§4.3 的 `src/` 目录结构是强制的；§6~§9 中的 TypeScript 类型/接口是契约，名字不要改。
 - **可验证优先**：§14 列出的测试是必须写的；没有测试的行为视为未实现。
 - **范围控制**：§2 的"非目标"在 v1 内一律不做，不要"顺手加上"。
@@ -134,8 +137,10 @@
     "format": "biome check --write .",
     "desktop": "bun run build && electron desktop/main.js",
     "package:win": "bun run build && bun run scripts/package-windows.ts",
+    "package:mac": "bun run build && bun run scripts/package-macos.ts",
     "smoke:desktop": "bun run build && bun run tests/ui/desktop.ts",
-    "smoke:desktop:win": "bun run tests/ui/desktop-package.ts", // 需先 package:win（M7）
+    "smoke:desktop:win": "bun run tests/ui/desktop-package.ts win32", // 需先 package:win（M7）
+    "smoke:desktop:mac": "bun run tests/ui/desktop-package.ts darwin", // 需先 package:mac（M8）
     "eval": "bun run evals/run.ts"           // M6
   }
 }
@@ -201,8 +206,10 @@ agentshell/
 ├── Spec.md
 ├── package.json  tsconfig.json  biome.json  vite.config.ts  index.html
 ├── scripts/dev.ts                # bun run dev：API + Vite 两个子进程（§4.2）
+├── scripts/package-desktop.ts    # Windows / macOS 共用的 Electron 检查和桌面资源构建
 ├── scripts/package-windows.ts    # bun run package:win：独立 Windows 客户端目录与 zip（§11.1）
-├── .github/workflows/ci.yml      # lint → build → typecheck → test（macos-26-intel + ubuntu-latest）
+├── scripts/package-macos.ts      # bun run package:mac：独立 macOS 应用、DMG 与 ZIP（§11.1）
+├── .github/workflows/ci.yml      # lint → build → typecheck → test，macOS、Windows 另检查打包
 ├── src/
 │   ├── shared/
 │   │   └── protocol.ts            # 全部 wire 类型 + zod schema（§6.3、§9.2、§9.3）
@@ -261,7 +268,7 @@ agentshell/
 │   ├── fake-provider.ts           # 脚本化 Provider（§14）
 │   ├── ui/providers.ts           # 浏览器冒烟测试中的第三方模型设置流程
 │   ├── agent/  server/  lib/  ui/
-├── desktop/                       # M6：main.js + preload.js + icon.svg/icon.png
+├── desktop/                       # main.js + preload.js + icon.svg/icon.png + entitlements.mac.plist
 └── evals/                         # M6：run.ts + tasks.ts（固定任务与断言）
 ```
 
@@ -1008,8 +1015,15 @@ Windows 下 `bun run package:win` 生成 `release/AgentShell-win32-x64/` 与同�
 `taskkill /PID <pid> /T /F` 停止服务进程树。打包脚本仅用 devDependencies 中的 `rcedit` 与 `png-to-ico`
 写入 exe 图标和版本资源；打包产物未签名，首次运行可能触发 SmartScreen 提示。`bun run smoke:desktop:win`
 用临时 home 与 Electron 用户目录启动打包产物，验证内嵌运行时、界面、一次离线回合、托盘隐藏、服务复用和彻底退出。
-Windows 与 macOS 的完整打包方案、产物布局、签名/公证和 CI 矩阵见 `docs/packaging.md`：Windows 方案已由 `package:win`
-实现；macOS 方案需在 macOS 构建机实现并完成 Developer ID 签名与公证，复用同一套 `resources/{app,server,web,runtime}` 布局。
+macOS 下 `bun run package:mac` 按当前 Bun 架构（arm64 或 x64）构建，校验 Electron 与 Bun 的架构一致。
+产物为 `release/AgentShell-<version>-mac-<arch>/AgentShell.app` 及同名目录旁的 ZIP、DMG。
+主应用 ID 为 `com.agentshell.desktop`，版本取自 package.json，保留 Electron 的最低系统版本。
+主程序、图标和 Helper 使用 AgentShell 品牌；`Contents/Resources/{app,server,web,runtime}` 复用 Windows 布局，
+运行时为可执行的 `runtime/bun`，无需系统安装 Bun、Node 或源码。DMG 提供拖入 Applications 的快捷方式。
+先签名嵌套代码再签名应用，校验通过后打包。默认使用 ad-hoc 签名，禁止自动提交公证。
+公开分发须显式指定 `--notarize`、Developer ID Application 身份和钥匙串配置名，启用 hardened runtime，
+经 Apple 公证和装订后重新生成 ZIP，再制作、签名、公证和装订 DMG。失败时退出，不能回退为本地构建。
+详细命令见 `docs/packaging.md`。
 
 Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位置尺寸、最近打开的项目目录（`lastFolder`）和语言偏好（`locale`），
 启动时校验窗口边界仍在可见屏幕内、目录仍存在。
@@ -1252,6 +1266,7 @@ const fake = scriptedProvider([
 | UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner` |
 | 后台服务 | 临时 home 启动、并发复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁 |
 | 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
+| 独立客户端 | `smoke:desktop:mac` / `smoke:desktop:win` 用临时 home 和用户目录启动实际产物，检查内嵌运行时和静态资源、回环模型工具回合、关闭隐藏、普通退出后复用服务和彻底退出。支持指定 `AGENTSHELL_PACKAGE_DIR` 验证解压目录。 |
 | 桌面语言 | 中英文切换、原生菜单同步、保留草稿和表单、换端口和重启后恢复、非法语言值回退、历史摘要按当前语言渲染 |
 | 离线评测 | 十项任务及汇总报告，单项准备、执行或断言失败后继续执行其余任务并返回非零退出码 |
 | E2E（M5 起，可选 CI 任务） | Playwright：起服务 → 新会话 → 发消息 → 文本出现 → 工具组出现 → 审批 → 完成；刷新后历史一致；断网重连 |
@@ -1390,6 +1405,17 @@ const fake = scriptedProvider([
 临时 home 下验证了 IPv4、IPv6 和 localhost 并发启动复用。断开 SSE 后任务继续完成，复用和重启均可回放。
 用加速时钟验证了 30 分钟空闲退出和会话锁释放。离线评测通过 10/10，平均 3.0 步，费用为零。
 注入准备错误和断言错误后，报告仍包含全部 10 项，进程以 1 退出。全程未调用真实模型。
+
+### M8 — macOS 桌面客户端（v1.14）
+- [x] 两个平台共用资源构建和打包冒烟，保持 Windows 产物和开发态启动方式不变。
+- [x] macOS 生成应用、ZIP 和 DMG，验证嵌套签名、内嵌 Bun 与磁盘映像。CI 在现有 macOS、Windows 构建机增加打包步骤。
+- [x] Apple Silicon 本地通过独立应用、ZIP 解压及 DMG 复制后的离线冒烟测试。
+- [x] 区分本地签名和显式公证流程。公开发布前须另在对应架构验证 Developer ID、公证和 Gatekeeper。
+
+本地 arm64 构建通过 lint、类型检查、201 项测试、10 项离线评测及 Chromium 和 Electron 冒烟测试。
+ZIP 和 DMG 中的应用均在含中文和空格的临时目录运行，确认服务使用包内的 Bun 和服务端入口。
+本次使用 ad-hoc 签名。公证接受、拒绝及系统评估失败的分支只用离线替身验证，未向 Apple 提交。
+Intel Mac 和 Windows 打包步骤尚待对应平台实测。
 
 ---
 
