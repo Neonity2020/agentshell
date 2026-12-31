@@ -182,7 +182,7 @@ agentshell/
 ├── Spec.md
 ├── package.json  tsconfig.json  biome.json  vite.config.ts  index.html
 ├── scripts/dev.ts                # bun run dev：API + Vite 两个子进程（§4.2）
-├── .github/workflows/ci.yml      # lint → build → typecheck → test（macOS + Linux）
+├── .github/workflows/ci.yml      # lint → build → typecheck → test（macos-26-intel + ubuntu-latest）
 ├── src/
 │   ├── shared/
 │   │   └── protocol.ts            # 全部 wire 类型 + zod schema（§6.3、§9.2、§9.3）
