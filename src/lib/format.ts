@@ -1,4 +1,5 @@
 import type { ApprovalRequest, ModelRef } from '../shared/protocol'
+import type { Messages } from './messages'
 
 export function tokens(value: number) {
   return value < 1000 ? String(value) : `${Math.round(value / 100) / 10}K`
@@ -8,10 +9,10 @@ export function modelName(model: ModelRef) {
   return `${model.provider}/${model.id}`
 }
 
-export function duration(ms: number) {
+export function duration(ms: number, t: Messages) {
   const seconds = Math.max(0, Math.floor(ms / 1000))
-  if (seconds < 1) return '<1s'
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+  if (seconds < 1) return `<1${t.second}`
+  return seconds < 60 ? `${seconds}${t.second}` : `${Math.floor(seconds / 60)}${t.minute} ${seconds % 60}${t.second}`
 }
 
 export function toolTitle({ name, input, description }: Pick<ApprovalRequest, 'name' | 'input' | 'description'>) {

@@ -1,6 +1,7 @@
 import { useContext, useEffect, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { useMessages } from '../../lib/i18n'
 import type { TimelineItem } from '../../lib/reducer'
 import { OpenFile } from '../layout/ChangesPanel'
 import { Icon } from '../layout/Icon'
@@ -8,9 +9,10 @@ import { Theme, useNow } from '../layout/Status'
 import type { highlight } from './highlight'
 
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
+  const t = useMessages()
   const theme = useContext(Theme)
   const [wrap, setWrap] = useState(false)
-  const [copy, setCopy] = useState('Copy')
+  const [copy, setCopy] = useState<'copy' | 'copied' | 'copyFailed'>('copy')
   const [tokens, setTokens] = useState<Awaited<ReturnType<typeof highlight>>>()
   useEffect(() => {
     if (!lang) return
@@ -32,28 +34,28 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
     }
   }, [code, lang, theme])
   useEffect(() => {
-    if (copy === 'Copy') return
-    const timer = setTimeout(() => setCopy('Copy'), 2000)
+    if (copy === 'copy') return
+    const timer = setTimeout(() => setCopy('copy'), 2000)
     return () => clearTimeout(timer)
   }, [copy])
   async function copyCode() {
     try {
       await navigator.clipboard.writeText(code)
-      setCopy('Copied')
+      setCopy('copied')
     } catch {
-      setCopy('Copy failed')
+      setCopy('copyFailed')
     }
   }
   return (
     <div className="code-block">
       <div>
-        <span>{lang || 'text'}</span>
+        <span>{lang || t.text}</span>
         <button type="button" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
-          Wrap
+          {t.wrap}
         </button>
         <button type="button" onClick={copyCode}>
           <Icon name="copy" size={13} />
-          {copy}
+          {t[copy]}
         </button>
       </div>
       <pre className={wrap ? 'wrap' : ''}>
@@ -110,19 +112,24 @@ const components: Components = {
       <LocalFile href={href}>{children}</LocalFile>
     )
   },
-  img({ alt, src }) {
-    return <LocalFile href={typeof src === 'string' ? src : undefined}>{alt || 'Image'}</LocalFile>
+  img: function ImageLink({ alt, src }) {
+    const t = useMessages()
+    return <LocalFile href={typeof src === 'string' ? src : undefined}>{alt || t.image}</LocalFile>
   },
 }
 
 type Assistant = Extract<TimelineItem, { kind: 'assistant' }>
 
 function ReasoningBlock({ item }: { item: Assistant }) {
+  const t = useMessages()
   const now = useNow(!!item.streaming && item.reasoningMs === undefined)
   const ms = item.reasoningMs ?? Math.max(0, now - item.at)
   return (
     <details className="reasoning">
-      <summary>Thinking · {(ms / 1000).toFixed(1)}s</summary>
+      <summary>
+        {t.thinking} · {(ms / 1000).toFixed(1)}
+        {t.second}
+      </summary>
       <div>{item.reasoning}</div>
     </details>
   )

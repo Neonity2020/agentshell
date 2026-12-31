@@ -1,8 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { memo, useState } from 'react'
 import { apiRequest, errorMessage } from '../../lib/api'
+import { useMessages } from '../../lib/i18n'
+import { noticeText } from '../../lib/messages'
 
 export const Diff = memo(function Diff({ id, path, file }: { id: string; path: string; file: string }) {
+  const t = useMessages()
   const [split, setSplit] = useState(false)
   const [wrap, setWrap] = useState(false)
   const { data, error, isLoading } = useQuery({
@@ -15,19 +18,19 @@ export const Diff = memo(function Diff({ id, path, file }: { id: string; path: s
   if (error)
     return (
       <p role="alert" className="danger">
-        {errorMessage(error)}
+        {noticeText(t, errorMessage(error))}
       </p>
     )
-  if (isLoading) return <p className="muted">Loading diff…</p>
+  if (isLoading) return <p className="muted">{t.loadingDiff}</p>
   return (
     <>
       <div className="changes-toolbar">
-        <span>{split ? 'Before / After' : 'Unified diff'}</span>
+        <span>{split ? t.beforeAfter : t.unifiedDiff}</span>
         <button type="button" aria-pressed={split} onClick={() => setSplit(!split)}>
-          Split
+          {t.split}
         </button>
         <button type="button" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
-          Wrap
+          {t.wrap}
         </button>
       </div>
       <pre className={`diff${split ? ' split' : ''}${wrap ? ' wrap' : ''}`}>

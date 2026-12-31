@@ -105,7 +105,7 @@ test('pending approval survives refresh, allow and tool_start share one card, de
   expect(applyEvent(allow, { ...tool, seq: 7 }).items).toMatchObject([{ items: [{ status: 'running' }] }])
   const denied = applyEvent(pending, { type: 'approval_result', decision: 'deny', callId: 'one', at: 3, seq: 2 })
   expect(denied.approval).toBeNull()
-  expect(denied.items).toMatchObject([{ items: [{ status: 'denied', output: 'Denied by user' }] }])
+  expect(denied.items).toMatchObject([{ items: [{ status: 'denied', output: '' }] }])
 })
 
 test('queued messages never interrupt streaming and move to delivery position once', () => {
@@ -190,7 +190,7 @@ test('compaction seals the tool group and separates the following answer in both
   expect(live.state?.context.usedTokens).toBe(19001)
   expect(live.items).toMatchObject([
     { kind: 'tools', live: false, items: [{ outputPath: 'outputs/one.txt' }] },
-    { kind: 'divider', text: 'Context compacted · 142K → 19K tokens' },
+    { kind: 'divider', beforeTokens: 142000, afterTokens: 19001 },
     { kind: 'assistant', text: 'next' },
     { kind: 'turn_end' },
   ])

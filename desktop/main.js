@@ -4,8 +4,9 @@ import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, nativeImage, screen, shell, Tray } from 'electron'
 import { z } from 'zod'
+import { localeNames, messages } from '../src/lib/messages.ts'
 import { parseReady } from '../src/server/ready.ts'
-import { MAX_BODY, pingSchema, sessionIdSchema, sessionListSchema } from '../src/shared/protocol.ts'
+import { localeSchema, MAX_BODY, pingSchema, sessionIdSchema, sessionListSchema } from '../src/shared/protocol.ts'
 
 const entry = join(import.meta.dirname, '../src/server/main.ts')
 const preload = join(import.meta.dirname, 'preload.js')
@@ -28,6 +29,7 @@ const boundsSchema = z.strictObject({
 })
 const desktopStateSchema = z.strictObject({
   bounds: boundsSchema.optional(),
+  locale: localeSchema.optional().catch(undefined),
   lastFolder: folderSchema.min(1).optional(),
 })
 
@@ -200,7 +202,22 @@ function trusted(event) {
   return frame && !frame.detached && frame === win.webContents.mainFrame && frame.origin === server?.origin
 }
 
+function currentLocale() {
+  return desktopState.locale ?? (/^zh(?:-|$)/i.test(app.getLocale()) ? 'zh-CN' : 'en')
+}
+
+function setLocale(locale) {
+  desktopState.locale = locale
+  saveState()
+  buildMenu()
+  if (win && !win.isDestroyed() && URL.parse(win.webContents.getURL())?.origin === server?.origin)
+    win.webContents.send('locale', locale)
+}
+
 function buildMenu() {
+  const locale = currentLocale()
+  const t = messages[locale].native
+  const action = (role) => ({ role, label: t[role] })
   const restart = () => void restartServer().catch(() => console.warn('Could not restart AgentShell.'))
   const quitAll = () => void quitCompletely()
   const template = [
@@ -209,105 +226,147 @@ function buildMenu() {
           {
             label: app.name,
             submenu: [
-              { role: 'about' },
+              action('about'),
               { type: 'separator' },
-              { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => sendCommand('settings') },
+              { label: t.settings, accelerator: 'CmdOrCtrl+,', click: () => sendCommand('settings') },
               { type: 'separator' },
-              { role: 'services' },
+              action('services'),
               { type: 'separator' },
-              { role: 'hide' },
-              { role: 'hideOthers' },
-              { role: 'unhide' },
+              action('hide'),
+              action('hideOthers'),
+              action('unhide'),
               { type: 'separator' },
-              { label: 'Quit AgentShell', accelerator: 'CmdOrCtrl+Q', click: () => app.quit() },
-              { label: 'Quit AgentShell Completely', accelerator: 'CmdOrCtrl+Shift+Q', click: quitAll },
+              { label: t.quit, accelerator: 'CmdOrCtrl+Q', click: () => app.quit() },
+              { label: t.quitAll, accelerator: 'CmdOrCtrl+Shift+Q', click: quitAll },
             ],
           },
         ]
       : []),
     {
-      label: 'File',
+      label: t.file,
       submenu: [
-        { label: 'New Session', accelerator: 'CmdOrCtrl+N', click: () => sendCommand('new-session') },
-        { label: 'Open Folder…', accelerator: 'CmdOrCtrl+O', click: () => sendCommand('open-folder') },
+        { label: t.newSession, accelerator: 'CmdOrCtrl+N', click: () => sendCommand('new-session') },
+        { label: t.openFolder, accelerator: 'CmdOrCtrl+O', click: () => sendCommand('open-folder') },
         { type: 'separator' },
-        { label: 'Restart Local Server', click: restart },
+        { label: t.restart, click: restart },
         ...(!isMac
           ? [
-              { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => sendCommand('settings') },
+              { label: t.settings, accelerator: 'CmdOrCtrl+,', click: () => sendCommand('settings') },
               { type: 'separator' },
             ]
           : []),
-        { label: 'Close Window', accelerator: 'CmdOrCtrl+W', click: () => win?.hide() },
+        { label: t.closeWindow, accelerator: 'CmdOrCtrl+W', click: () => win?.hide() },
         ...(!isMac
           ? [
-              { label: 'Quit AgentShell', accelerator: 'CmdOrCtrl+Q', click: () => app.quit() },
-              { label: 'Quit AgentShell Completely', accelerator: 'CmdOrCtrl+Shift+Q', click: quitAll },
+              { label: t.quit, accelerator: 'CmdOrCtrl+Q', click: () => app.quit() },
+              { label: t.quitAll, accelerator: 'CmdOrCtrl+Shift+Q', click: quitAll },
             ]
           : []),
       ],
     },
-    { role: 'editMenu' },
     {
-      label: 'View',
+      label: t.edit,
       submenu: [
-        { label: 'Search Sessions', accelerator: 'CmdOrCtrl+K', click: () => sendCommand('search') },
-        { label: 'Toggle Sidebar', accelerator: 'CmdOrCtrl+B', click: () => sendCommand('toggle-sidebar') },
-        { label: 'Toggle Workspace Panel', accelerator: 'CmdOrCtrl+Shift+E', click: () => sendCommand('toggle-panel') },
+        action('undo'),
+        action('redo'),
         { type: 'separator' },
-        { role: 'reload' },
-        { role: 'forceReload' },
-        { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
-        { type: 'separator' },
-        { role: 'togglefullscreen' },
+        action('cut'),
+        action('copy'),
+        action('paste'),
+        ...(isMac ? [action('pasteAndMatchStyle')] : []),
+        action('delete'),
+        ...(!isMac ? [{ type: 'separator' }] : []),
+        action('selectAll'),
+        ...(isMac
+          ? [
+              { type: 'separator' },
+              {
+                label: t.substitutions,
+                submenu: [
+                  action('showSubstitutions'),
+                  { type: 'separator' },
+                  action('toggleSmartQuotes'),
+                  action('toggleSmartDashes'),
+                  action('toggleTextReplacement'),
+                ],
+              },
+              { label: t.speech, submenu: [action('startSpeaking'), action('stopSpeaking')] },
+            ]
+          : []),
       ],
     },
     {
-      label: 'Window',
+      label: t.view,
       submenu: [
-        { role: 'minimize' },
-        { role: 'zoom' },
+        { label: t.search, accelerator: 'CmdOrCtrl+K', click: () => sendCommand('search') },
+        { label: t.sidebar, accelerator: 'CmdOrCtrl+B', click: () => sendCommand('toggle-sidebar') },
+        { label: t.panel, accelerator: 'CmdOrCtrl+Shift+E', click: () => sendCommand('toggle-panel') },
         { type: 'separator' },
-        { label: 'Show AgentShell', click: showWindow },
+        {
+          label: messages[locale].language,
+          submenu: localeSchema.options.map((value) => ({
+            type: 'radio',
+            label: localeNames[value],
+            checked: value === locale,
+            click: () => setLocale(value),
+          })),
+        },
+        { type: 'separator' },
+        action('reload'),
+        action('forceReload'),
+        { type: 'separator' },
+        action('resetZoom'),
+        action('zoomIn'),
+        action('zoomOut'),
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: t.fullscreen },
       ],
+    },
+    {
+      label: t.window,
+      submenu: [action('minimize'), action('zoom'), { type: 'separator' }, { label: t.show, click: showWindow }],
     },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
-}
-
-function createTray() {
   try {
-    const trayIcon = nativeImage.createFromPath(icon).resize({ width: 16, height: 16 })
-    tray = new Tray(trayIcon)
-    tray.setToolTip('AgentShell')
+    if (!tray) {
+      const trayIcon = nativeImage.createFromPath(icon).resize({ width: 16, height: 16 })
+      tray = new Tray(trayIcon)
+      tray.setToolTip('AgentShell')
+      if (!isMac) tray.on('click', showWindow)
+    }
     tray.setContextMenu(
       Menu.buildFromTemplate([
-        { label: 'Show AgentShell', click: showWindow },
+        { label: t.show, click: showWindow },
         { type: 'separator' },
-        { label: 'New Session', click: () => sendCommand('new-session') },
-        { label: 'Open Folder…', click: () => sendCommand('open-folder') },
+        { label: t.newSession, click: () => sendCommand('new-session') },
+        { label: t.openFolder, click: () => sendCommand('open-folder') },
         { type: 'separator' },
-        {
-          label: 'Restart Local Server',
-          click: () => void restartServer().catch(() => console.warn('Could not restart AgentShell.')),
-        },
-        { label: 'Quit AgentShell', click: () => app.quit() },
-        { label: 'Quit AgentShell Completely', click: () => void quitCompletely() },
+        { label: t.restart, click: restart },
+        { label: t.quit, click: () => app.quit() },
+        { label: t.quitAll, click: quitAll },
       ]),
     )
-    if (!isMac) tray.on('click', showWindow)
   } catch {
     // Headless Linux or environments without a system tray can still run normally.
   }
 }
 
 function registerIpc() {
+  ipcMain.on('get-locale', (event) => {
+    if (trusted(event)) event.sender.send('locale', currentLocale())
+  })
+  ipcMain.on('set-locale', (event, raw) => {
+    if (!trusted(event)) return
+    const locale = localeSchema.safeParse(raw).data
+    if (locale) setLocale(locale)
+  })
   ipcMain.handle('pick-folder', async (event) => {
     if (!trusted(event)) return
-    const result = await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
+    const result = await dialog.showOpenDialog(win, {
+      title: messages[currentLocale()].openFolder,
+      properties: ['openDirectory'],
+    })
     if (!result.canceled) return result.filePaths[0]
   })
   ipcMain.handle('last-folder', (event) => {
@@ -339,11 +398,7 @@ function registerIpc() {
     if (!trusted(event) || win.isFocused() || !Notification.isSupported()) return
     const kind = z.enum(['approval', 'done', 'error']).safeParse(value).data
     if (!kind) return
-    const body = {
-      approval: 'A tool needs your approval.',
-      done: 'Task completed.',
-      error: 'Task stopped with an error.',
-    }
+    const body = messages[currentLocale()].native.notification
     const notification = new Notification({ title: 'AgentShell', body: body[kind] })
     notification.on('click', showWindow)
     notification.show()
@@ -393,7 +448,6 @@ async function openWindow() {
   })
   win.on('focus', () => win.flashFrame(false))
   buildMenu()
-  if (!tray) createTray()
   await connect()
   win.show()
   clearInterval(healthTimer)
@@ -424,10 +478,7 @@ if (!app.requestSingleInstanceLock()) {
     .whenReady()
     .then(openWindow)
     .catch(() => {
-      dialog.showErrorBox(
-        'AgentShell',
-        'Could not open the local server. Check Bun, the build and your server settings.',
-      )
+      dialog.showErrorBox('AgentShell', messages[currentLocale()].native.startupError)
       app.exit(1)
     })
 }

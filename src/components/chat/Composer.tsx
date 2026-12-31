@@ -1,4 +1,6 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { useMessages } from '../../lib/i18n'
+import { type Notice, noticeText } from '../../lib/messages'
 import type { Draft, SendMode } from '../../lib/session'
 import { MAX_BODY, MAX_IMAGE, mediaType } from '../../shared/protocol'
 import { Icon } from '../layout/Icon'
@@ -21,8 +23,9 @@ export function sendMode(event: Shortcut): SendMode | undefined {
 }
 
 export function Composer({ draft, onChange, onSend, onStop, disabled, sending, children }: Props) {
+  const t = useMessages()
   const input = useRef<HTMLTextAreaElement>(null)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<Notice>('')
   const canSend = !disabled && !sending && !!(draft.text.trim() || draft.images.length)
 
   useLayoutEffect(() => {
@@ -49,11 +52,10 @@ export function Composer({ draft, onChange, onSend, onStop, disabled, sending, c
     for (const image of images) {
       if ('path' in image) continue
       const { type, size } = image.file
-      if (!mediaType.safeParse(type).success || !size || size > MAX_IMAGE)
-        return setError('Use PNG, JPEG, GIF or WebP images up to 4 MB each.')
+      if (!mediaType.safeParse(type).success || !size || size > MAX_IMAGE) return setError({ key: 'invalidImage' })
       encoded += 4 * Math.ceil(size / 3)
     }
-    if (encoded >= MAX_BODY) return setError('These images exceed the 10 MB message limit. Attach fewer images.')
+    if (encoded >= MAX_BODY) return setError({ key: 'imagesTooLarge' })
     setError('')
     onChange({ ...draft, images })
     input.current?.focus()
@@ -62,7 +64,7 @@ export function Composer({ draft, onChange, onSend, onStop, disabled, sending, c
   return (
     <fieldset
       className="composer"
-      aria-label="Message composer"
+      aria-label={t.messageComposer}
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes('Files')) event.preventDefault()
       }}
@@ -74,7 +76,7 @@ export function Composer({ draft, onChange, onSend, onStop, disabled, sending, c
     >
       {error && (
         <p className="danger" role="alert">
-          {error}
+          {noticeText(t, error)}
         </p>
       )}
       {!!draft.images.length && (
@@ -85,7 +87,7 @@ export function Composer({ draft, onChange, onSend, onStop, disabled, sending, c
               type="button"
               key={'path' in image ? image.path : image.id}
               disabled={disabled || sending}
-              aria-label={`Remove image ${index + 1}`}
+              aria-label={t.removeImage(index + 1)}
               onClick={() => {
                 setError('')
                 onChange({ ...draft, images: draft.images.filter((_, i) => i !== index) })
@@ -93,7 +95,7 @@ export function Composer({ draft, onChange, onSend, onStop, disabled, sending, c
               }}
             >
               {'path' in image ? (
-                <Attachment file={image.path} label={`Image ${index + 1}`} />
+                <Attachment file={image.path} label={`${t.image} ${index + 1}`} />
               ) : (
                 <PreviewImage blob={image.file} file={image.file.name} />
               )}
@@ -105,12 +107,10 @@ export function Composer({ draft, onChange, onSend, onStop, disabled, sending, c
       <textarea
         ref={input}
         rows={2}
-        aria-label="Message"
+        aria-label={t.message}
         disabled={disabled}
         readOnly={sending}
-        placeholder={
-          onStop ? 'Guide the agent, or queue a follow-up…' : 'Ask AgentShell to build, fix, or explain something…'
-        }
+        placeholder={onStop ? t.busyPlaceholder : t.placeholder}
         value={draft.text}
         onPaste={(event) => {
           if (!event.clipboardData.files.length) return
@@ -133,8 +133,8 @@ export function Composer({ draft, onChange, onSend, onStop, disabled, sending, c
             className="send stop"
             disabled={disabled}
             onClick={onStop}
-            aria-label="Stop"
-            title="Stop"
+            aria-label={t.stop}
+            title={t.stop}
           >
             <Icon name="stop" size={20} />
           </button>
@@ -144,8 +144,8 @@ export function Composer({ draft, onChange, onSend, onStop, disabled, sending, c
             className="send"
             disabled={!canSend}
             onClick={() => submit('steer')}
-            aria-label="Send"
-            title="Send (Enter)"
+            aria-label={t.send}
+            title={`${t.send} (Enter)`}
           >
             <Icon name="send" size={20} />
           </button>

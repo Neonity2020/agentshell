@@ -1,29 +1,34 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useId, useRef, useState } from 'react'
 import { errorMessage, post } from '../../lib/api'
+import { useMessages } from '../../lib/i18n'
+import { type Notice, noticeText } from '../../lib/messages'
 import { type CredentialSource, type Settings, settingsSchema } from '../../shared/protocol'
 import { Icon } from './Icon'
 import './settings.css'
 
 export const DEEPSEEK_CONSOLE_URL = 'https://platform.deepseek.com/api_keys'
-const steps = ['Get Key', 'Enter Key', 'Ready'] as const
 
 export function DeepSeekSetupCard({ onOpen, onDismiss }: { onOpen(): void; onDismiss(): void }) {
+  const t = useMessages()
   return (
-    <section className="setup-card" aria-label="DeepSeek API Key setup">
+    <section className="setup-card" aria-label={t.setupLabel}>
       <div>
-        <strong>Connect your DeepSeek API Key</strong>
+        <strong>{t.connectKey}</strong>
         <p className="muted">
-          The default model (<code>deepseek/deepseek-flash</code>) needs an API key. It is stored locally in{' '}
-          <code>~/.agentshell/auth.json</code> (0600) and never sent to browsers or logs.
+          {t.defaultPrefix}
+          <code>deepseek/deepseek-flash</code>
+          {t.defaultSuffix}
+          <code>~/.agentshell/auth.json</code>
+          {t.storageSuffix}
         </p>
       </div>
       <div className="setup-card-actions">
         <button type="button" className="save" onClick={onOpen}>
-          Set up API Key
+          {t.setupKey}
         </button>
         <button type="button" onClick={onDismiss}>
-          Dismiss
+          {t.dismiss}
         </button>
       </div>
     </section>
@@ -43,15 +48,17 @@ export function DeepSeekSetupDialog({
   onClose(): void
   onSaved?(settings: Settings): void
 }) {
+  const t = useMessages()
   const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const cache = useQueryClient()
   const keyId = useId()
+  const steps = [t.getKey, t.enterKey, t.ready]
   const [step, setStep] = useState<1 | 2 | 3>(initialStep)
   const [key, setKey] = useState('')
   const [show, setShow] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<Notice>('')
 
   useEffect(() => {
     const node = dialog.current
@@ -82,7 +89,7 @@ export function DeepSeekSetupDialog({
   async function submit() {
     const trimmed = key.trim()
     if (!trimmed) {
-      setError('Paste your DeepSeek API Key before saving.')
+      setError({ key: 'missingKey' })
       return
     }
     setError('')
@@ -108,21 +115,21 @@ export function DeepSeekSetupDialog({
     <dialog
       ref={dialog}
       className="setup-dialog"
-      aria-label="DeepSeek API Key setup"
+      aria-label={t.setupLabel}
       onClose={handleClose}
       onCancel={(event) => {
         if (saving) event.preventDefault()
       }}
     >
       <header className="setup-header">
-        <h2>DeepSeek API Key Setup</h2>
-        <button type="button" aria-label="Close dialog" disabled={saving} onClick={() => dialog.current?.close()}>
+        <h2>{t.setupTitle}</h2>
+        <button type="button" aria-label={t.closeDialog} disabled={saving} onClick={() => dialog.current?.close()}>
           <Icon name="close" />
         </button>
       </header>
-      <ol className="setup-steps" aria-label="Setup steps">
+      <ol className="setup-steps" aria-label={t.steps}>
         {steps.map((label, index) => {
-          const number = (index + 1) as 1 | 2 | 3
+          const number = index + 1
           return (
             <li key={label} aria-current={step === number ? 'step' : undefined} data-done={step > number}>
               <span>{step > number ? '✓' : number}</span>
@@ -133,18 +140,18 @@ export function DeepSeekSetupDialog({
       </ol>
       {step === 1 && (
         <div className="setup-body">
-          <p>Create or copy an API key from DeepSeek Platform to enable the default model.</p>
+          <p>{t.keyIntro}</p>
           <ol className="setup-instructions">
-            <li>Open the DeepSeek API Keys page in your browser and sign in.</li>
-            <li>Click Create API key, give it a name, and copy the key (starts with sk-).</li>
-            <li>Come back here and save it locally for AgentShell.</li>
+            <li>{t.signIn}</li>
+            <li>{t.createKey}</li>
+            <li>{t.returnToApp}</li>
           </ol>
           <div className="setup-actions">
             <a href={DEEPSEEK_CONSOLE_URL} target="_blank" rel="noreferrer" className="setup-link">
-              Open DeepSeek Console ↗
+              {t.openConsole} ↗
             </a>
             <button type="button" className="save" onClick={() => setStep(2)}>
-              I have my key →
+              {t.haveKey} →
             </button>
           </div>
         </div>
@@ -157,7 +164,7 @@ export function DeepSeekSetupDialog({
             void submit()
           }}
         >
-          <label htmlFor={keyId}>DeepSeek API Key</label>
+          <label htmlFor={keyId}>{t.deepseekKey}</label>
           <div className="setup-key-row">
             <input
               ref={input}
@@ -175,36 +182,39 @@ export function DeepSeekSetupDialog({
             <button
               type="button"
               aria-pressed={show}
-              aria-label={show ? 'Hide API key' : 'Show API key'}
+              aria-label={show ? t.hideKey : t.showKey}
               onClick={() => setShow((current) => !current)}
             >
-              {show ? 'Hide' : 'Show'}
+              {show ? t.hide : t.show}
             </button>
           </div>
-          {prefixWarning && (
-            <p className="setup-hint">DeepSeek API keys normally start with “sk-”. Double-check before saving.</p>
-          )}
+          {prefixWarning && <p className="setup-hint">{t.prefixWarning}</p>}
           <p className="muted">
-            Saved atomically to <code>~/.agentshell/auth.json</code> with mode <code>0600</code>. It is never echoed
-            back to the browser or written to logs.
+            {t.savePrefix}
+            <code>~/.agentshell/auth.json</code>
+            {t.mode}
+            <code>0600</code>
+            {t.saveSuffix}
           </p>
           {source === 'env' && (
             <p className="setup-hint">
-              <code>DEEPSEEK_API_KEY</code> is currently set in the server environment and takes precedence over{' '}
-              <code>auth.json</code>.
+              <code>DEEPSEEK_API_KEY</code>
+              {t.envPriority}
+              <code>auth.json</code>
+              {t.period}
             </p>
           )}
           {error && (
             <p role="alert" className="danger">
-              {error}
+              {noticeText(t, error)}
             </p>
           )}
           <div className="setup-actions">
             <button type="button" disabled={saving} onClick={() => setStep(1)}>
-              ← Back
+              ← {t.back}
             </button>
             <button type="submit" className="save" disabled={saving}>
-              {saving ? 'Saving…' : 'Save API Key'}
+              {saving ? t.saving : t.saveKey}
             </button>
           </div>
         </form>
@@ -212,14 +222,15 @@ export function DeepSeekSetupDialog({
       {step === 3 && (
         <div className="setup-body">
           <p className="setup-success" role="status">
-            ✓ DeepSeek API Key saved
+            ✓ {t.notices.keySaved}
           </p>
           <p className="muted">
-            <code>deepseek/deepseek-flash</code> (1M context window) is ready to use immediately — no restart required.
+            <code>deepseek/deepseek-flash</code>
+            {t.modelReady}
           </p>
           <div className="setup-actions">
             <button type="button" className="save" onClick={() => dialog.current?.close()}>
-              Start chatting
+              {t.startChat}
             </button>
           </div>
         </div>

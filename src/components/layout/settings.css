@@ -76,10 +76,131 @@
   color: var(--fg);
   font: inherit;
   font-weight: 400;
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--surface);
   border: 1px solid var(--edge);
   padding: 9px 10px;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+.settings-form select {
+  appearance: none;
+  cursor: pointer;
+  padding: 9px 36px 9px 12px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238b8f98' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 14px 14px;
+}
+.settings-form select:where(:disabled) {
+  cursor: default;
+  opacity: 0.55;
+}
+.settings-form select:where(:hover:not(:disabled)) {
+  background-color: color-mix(in srgb, var(--raised) 45%, var(--surface));
+}
+@supports (appearance: base-select) {
+  .settings-form select,
+  .settings-form select::picker(select) {
+    appearance: base-select;
+  }
+  .settings-form select {
+    align-items: center;
+    gap: var(--gap);
+    padding: 9px 12px;
+    background-image: none;
+  }
+  .settings-form select:open {
+    border-color: color-mix(in srgb, var(--fg) 26%, var(--edge));
+    background-color: color-mix(in srgb, var(--raised) 55%, var(--surface));
+  }
+  .settings-form select::picker-icon {
+    content: "";
+    width: 14px;
+    height: 14px;
+    margin-left: auto;
+    flex: none;
+    background-color: var(--muted);
+    mask:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+    transition:
+      transform 160ms ease,
+      background-color 140ms ease;
+  }
+  .settings-form select:where(:hover:not(:disabled))::picker-icon,
+  .settings-form select:open::picker-icon {
+    background-color: var(--fg);
+  }
+  .settings-form select:open::picker-icon {
+    transform: rotate(180deg);
+  }
+  .settings-form select::picker(select) {
+    margin-block: 6px;
+    padding: 5px;
+    min-width: anchor-size(width);
+    border: 1px solid var(--edge);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--fg);
+    outline: none;
+    box-shadow: 0 12px 32px color-mix(in srgb, var(--shadow) 28%, transparent);
+  }
+  .settings-form select option {
+    display: flex;
+    align-items: center;
+    gap: var(--gap);
+    padding: 8px 10px;
+    border-radius: 7px;
+    color: var(--fg);
+    cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+  .settings-form select option:hover,
+  .settings-form select option:focus {
+    background: var(--raised);
+  }
+  .settings-form select option:checked {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    font-weight: 500;
+  }
+  .settings-form select option:checked:hover,
+  .settings-form select option:checked:focus {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+  .settings-form select option::checkmark {
+    order: 1;
+    margin-left: auto;
+    content: "";
+    width: 14px;
+    height: 14px;
+    flex: none;
+    background-color: var(--accent);
+    mask:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+  }
+  .settings-form select option:not(:checked)::checkmark {
+    visibility: hidden;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .settings-form select::picker-icon {
+      transition: none;
+    }
+  }
+}
+.settings-form input:where(:not([type="checkbox"])):where(:hover:not(:disabled)),
+.settings-form select:where(:hover:not(:disabled)),
+.model-dialog input:where(:hover:not(:disabled)),
+.files-form input:where(:hover:not(:disabled)) {
+  border-color: color-mix(in srgb, var(--fg) 16%, var(--edge));
+}
+.settings-form input:where(:not([type="checkbox"])):where(:focus),
+.settings-form select:where(:focus),
+.model-dialog input:where(:focus),
+.files-form input:where(:focus) {
+  border-color: color-mix(in srgb, var(--fg) 26%, var(--edge));
 }
 .form-actions {
   display: flex;
@@ -96,8 +217,11 @@
   padding: 8px var(--pad);
 }
 .form-actions .save:hover:not(:disabled),
+.form-actions .save:focus-visible:not(:disabled),
 .setup-card-actions .save:hover:not(:disabled),
-.setup-actions .save:hover:not(:disabled) {
+.setup-card-actions .save:focus-visible:not(:disabled),
+.setup-actions .save:hover:not(:disabled),
+.setup-actions .save:focus-visible:not(:disabled) {
   color: var(--shadow);
   background: var(--cream);
 }
@@ -321,11 +445,18 @@ main {
   flex: 1;
   min-width: 0;
   padding: 9px 10px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid var(--edge);
   background: var(--surface);
   color: var(--fg);
   font-family: var(--mono);
+  transition: border-color 140ms ease;
+}
+.setup-key-row input:where(:hover:not(:disabled)) {
+  border-color: color-mix(in srgb, var(--fg) 16%, var(--edge));
+}
+.setup-key-row input:focus {
+  border-color: color-mix(in srgb, var(--fg) 26%, var(--edge));
 }
 .setup-hint {
   color: var(--accent);
@@ -349,6 +480,7 @@ main {
   color: var(--fg);
   font-weight: 500;
 }
-.setup-link:hover {
+.setup-link:hover,
+.setup-link:focus-visible {
   background: var(--raised);
 }

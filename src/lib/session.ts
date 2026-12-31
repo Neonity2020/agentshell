@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   createdSessionSchema,
+  type Locale,
   okSchema,
   type QueuedEntry,
   sessionListSchema,
@@ -9,6 +10,7 @@ import {
   type WireEvent,
 } from '../shared/protocol'
 import { ApiError, apiFetch, errorMessage, post } from './api'
+import type { Notice } from './messages'
 import { applyEvent, applySnapshot, initialState, revealText } from './reducer'
 import { watchSession } from './stream'
 
@@ -20,6 +22,8 @@ declare global {
   interface Window {
     agentShell?: {
       platform: string
+      onLocale(listener: (locale: Locale) => void): () => void
+      setLocale(locale: Locale): void
       pickFolder(): Promise<string | undefined>
       lastFolder(): Promise<string | undefined>
       rememberFolder(folder: string): void
@@ -94,7 +98,7 @@ async function encodeAttachment(image: Draft['images'][number]) {
     const bytes = new Uint8Array(await image.file.arrayBuffer())
     return { mediaType: image.file.type, dataBase64: bytes.toBase64() }
   } catch {
-    throw new ApiError(400, 'bad_request', 'Could not read the image. Try attaching it again.')
+    throw new ApiError(400, 'bad_request', { key: 'readImage' })
   }
 }
 
@@ -130,8 +134,8 @@ export function useSession(id: string) {
   const cache = useQueryClient()
   const [ui, setUi] = useState(initialState)
   const reveal = useCallback((count: number) => setUi((current) => revealText(current, count)), [])
-  const [failure, setFailure] = useState('')
-  const [toast, setToast] = useState('')
+  const [failure, setFailure] = useState<Notice>('')
+  const [toast, setToast] = useState<Notice>('')
   const { draft, setDraft } = useDraft(id)
   const [sending, setSending] = useState(false)
   const [returned, setReturned] = useState<QueuedEntry[]>([])
@@ -208,7 +212,7 @@ export function useSession(id: string) {
         if (event.type === 'changes') void cache.invalidateQueries({ queryKey: ['workspace', id] })
         if (event.type === 'title' || event.type === 'turn_end' || event.type === 'deleted' || event.type === 'state')
           void cache.invalidateQueries({ queryKey: ['sessions'] })
-        if (event.type === 'deleted') setFailure('This session has been deleted.')
+        if (event.type === 'deleted') setFailure({ key: 'deleted' })
         if (event.type === 'error') setToast(event.message)
         if (event.type === 'turn_end' && event.giveBack?.length) setReturned(event.giveBack)
       },

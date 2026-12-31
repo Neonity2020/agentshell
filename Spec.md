@@ -1,6 +1,8 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.8 · 状态：M0–M5 和 M6 选定的后台服务、桌面壳、离线评测均已完成
+> 版本：v1.9 · 状态：在 v1.8 基础上增加桌面端中英文切换
+>
+> **v1.9**：桌面端可即时切换简体中文和英文（§11.1）。浏览器版、CLI、HTTP 路径和 SSE 事件保持不变。
 >
 > **v1.8**：M6 实现后台服务、Electron 桌面壳与十项离线评测。前台启动、开发启动器、HTTP 路径和 SSE 事件名保持不变。
 >
@@ -57,7 +59,7 @@
 - 内置沙箱（v1 的 bash 以当前用户权限运行；文档必须明说）。
 - 子 agent、plan mode、todo 工具、自动审批策略学习。
 - 插件市场、MCP 客户端、LSP 集成、向量记忆。
-- 移动端、多语言 i18n、主题商店。
+- 移动端、桌面中英文以外的多语言支持、主题商店。
 - 多模型并发编排（一个会话同一时刻只跑一个 turn）。
 
 以上都可以在 v2 以「新增工具 / 新增路由 / 新增事件」的方式扩展，不能改动已有契约。
@@ -227,6 +229,8 @@ agentshell/
 │   │   └── layout/                # Sidebar, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField
 │   └── lib/
 │       ├── api.ts                 # fetch 封装（带 token、错误归一）
+│       ├── messages.ts            # 桌面原生界面和 SPA 共用的中英文文案
+│       ├── i18n.ts                # React 界面语言上下文
 │       ├── token.ts               # 启动链接与浏览器凭据
 │       ├── session.ts             # 打开会话、订阅与首条消息交接
 │       ├── stream.ts              # SSE 解析 + 自动重连 + after 续传
@@ -927,7 +931,7 @@ interface Checkpoint { turn: number; commit: string; at: number }
 |---|---|
 | `/` | 欢迎页：标题、项目选择器（`/api/sessions` 里出现过的 cwd 去重）、输入框；发送即在当前 cwd 创建会话并跳转 `/s/<id>` |
 | `/s/$sessionId` | 主界面：左侧会话侧栏，中间对话，右侧可折叠面板（Changes / Files，M4 起） |
-| `/settings` | 模型（provider / model / key env 提示）、审批模式、上下文阈值 |
+| `/settings` | 界面偏好（主题、桌面语言，即时生效）、模型（provider / model / key env 提示）、审批模式、上下文阈值 |
 
 TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`src/routes/__root.tsx`、`index.tsx`、`s.$sessionId.tsx`、`settings.tsx`；路由树由 `@tanstack/router-plugin` 生成到 `src/routeTree.gen.ts`。API 不在这里——见 `src/server/routes/`。
 
@@ -940,7 +944,7 @@ TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`sr
 macOS 上启用一体化标题栏（`titleBarStyle: 'hiddenInset'`），顶栏与侧栏品牌区可拖拽并避开交通灯区域。
 原生应用菜单提供新建会话（`Cmd/Ctrl+N`）、打开目录（`Cmd/Ctrl+O`）、搜索会话（`Cmd/Ctrl+K`）、
 切换侧栏（`Cmd/Ctrl+B`）、切换右侧面板（`Cmd/Ctrl+Shift+E`）和设置（`Cmd/Ctrl+,`），经 `onCommand` IPC 同步到界面。
-Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位置尺寸和最近打开的项目目录（`lastFolder`），
+Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位置尺寸、最近打开的项目目录（`lastFolder`）和语言偏好（`locale`），
 启动时校验窗口边界仍在可见屏幕内、目录仍存在。
 每 60 秒检查一次 ping 和原服务进程，连续两次失败或版本变化后，在空闲时重新启动或连接，不重发写请求。保留当前会话路径。
 按会话在桌面进程内存中暂存草稿文本，刷新和换端口重连后可恢复，发送成功后清除，退出应用后丢弃。
@@ -948,8 +952,15 @@ Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位�
 在发送结果返回前切回原会话时，等请求结束后再恢复草稿，迟到的结果不能清除新输入的内容。
 图片不跨刷新保留。不把正文、草稿、附件或凭据写入磁盘或日志。
 窗口使用隔离上下文、沙箱和禁用 Node 的渲染进程。仅向本地应用主页面开放选目录、最近目录读写、
-菜单命令订阅、通知、请求注意、平台信息和草稿读写。
+菜单命令订阅、语言订阅与选择、通知、请求注意、平台信息和草稿读写。
 欢迎页可使用系统目录选择器，窗口失焦时审批请求和任务完成可触发桌面提示。
+
+**桌面语言**：设置页「界面」区块和「视图 → 语言」提供 English（`en`）和简体中文（`zh-CN`）。
+未选择或偏好无效时按应用区域设置初始化，中文环境使用简体中文，其余使用英文。主进程校验并保存选择，
+通过受限 preload 接口 `onLocale`（订阅时返回当前语言）和 `setLocale` 同步，刷新、换端口和重启后保留。
+切换立即更新页面、`html.lang`、应用菜单、托盘菜单及后续通知，保留路由、会话流、草稿和未提交的表单。
+应用内的提示、计数、快捷键说明和无障碍标签按当前语言渲染。用户内容、模型回复、工具名和输出、
+路径、服务端原始诊断保持原文。系统控件由操作系统本地化。浏览器版沿用英文。
 
 ### 11.2 客户端流与重连（`src/lib/stream.ts`）
 
@@ -998,7 +1009,7 @@ export type TimelineItem =
   | { kind: 'user'; id: string; text: string; images?: number; attachments?: string[]; queued?: boolean; at: number }
   | { kind: 'assistant'; id: string; text: string; reasoning?: string; reasoningMs?: number; at: number; streaming?: boolean }
   | { kind: 'tools'; id: string; at: number; live: boolean; items: ToolItem[] }
-  | { kind: 'divider'; id: string; text: string; at: number }        // "Context compacted: 120K → 18K tokens"
+  | { kind: 'divider'; id: string; beforeTokens: number; afterTokens: number; at: number }
   | { kind: 'turn_end'; id: string; status: TurnEndStatus; durationMs: number; commands: number; failures: number; at: number }
   | { kind: 'error'; id: string; message: string; at: number }
 
@@ -1019,7 +1030,7 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 - 工具只与尚未结束的同 `callId` 调用配对。不同 step 复用 ID 时保留各自的输出。
 - `tool_end.status` 直接映射到 `ToolItem.status`：`invalid_input` 与 `step_limit` 显示为 `error`（output 里已有原因文字），`denied`、`interrupted` 各自显示；`isError → 'error'` 只是兜底。
 - `assistant` item 在第一个 `text` delta 时创建，`turn_end` 时 `streaming:false`；`reasoning` delta 存在该 item 的 `reasoning` 里（默认折叠一行）。
-- `approval_request` 同时设 `state.approval` 和在 `tools` 里把对应 item 标 `awaiting_approval`；`approval_result {decision:'allow'}` → `running`；`deny` → `denied` + output 写 `"Denied by user"`。
+- `approval_request` 同时设 `state.approval` 和在 `tools` 里把对应 item 标 `awaiting_approval`；`approval_result {decision:'allow'}` → `running`；`deny` → `denied`。收到工具输出前，界面按当前语言提示用户已拒绝。
 - 排队消息：`user{queued:true}` 以 `queued:true` 的 `user` item 进 timeline（在输入框上方的队列条里显示）；带同一 `queueId` 的 `user{queued:false}` 到达时把它改成已送达（**不是新增一条**）。`unqueued` 移除对应 item；`returned` 与 `turn_end.giveBack`（`QueuedEntry[]`，仅 `interrupted`）移除对应 item，并由调用方把消息按顺序放回输入框（reducer 之外的一个 `onGiveBack` 副作用，图片以 `attachments/` 引用回填，再发时走 §9.4 #6 的 `{path, mediaType}`）。
 - `hello.state` / `queue_changed.state` / `unqueued.state` / `state` 事件：直接替换 `state`。
 - `title` → 更新 `state.title`。
@@ -1066,14 +1077,14 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 | `ContextMeter` | `usedTokens / windowTokens` 进度条 + 百分比；`compaction` 事件触发时短暂高亮提示（`120K → 18K`） |
 | `ConnectionBanner` | `reconnecting` 时顶部一条「Connection interrupted — reconnecting…」；恢复后消失 |
 | `ChangesPanel`（M4 起） | 文件列表（A/M/D + +/- 行数）、逐文件 diff（split / wrap 可选）、Undo 按钮 |
-| `SettingsPage` | §9.6 字段表单；保存 `PUT /api/settings`；内置 DeepSeek API Key 配置状态与引导向导（`POST /api/settings/credentials`） |
+| `SettingsPage` | 界面偏好（主题与桌面语言，即时生效）；§9.6 字段表单；保存 `PUT /api/settings`；内置 DeepSeek API Key 配置状态与引导向导（`POST /api/settings/credentials`） |
 | `DeepSeekSetup` | 欢迎页 `/` 在默认模型为 `deepseek` 且未配置凭据时显示非阻塞引导卡片；3 步原生对话框向导（获取 Key → 隐藏输入并原子写入 `auth.json`（0600）→ 就绪） |
 | `Toasts` | 错误 / 成功提示（`role="status"`），3 秒自动消失，可手动关 |
 
 **键盘**：`Enter` / `Mod+Enter` / `Shift+Enter`（见上）；`Esc` 优先关闭弹层、右侧面板，再停止当前 turn。
 `Mod+K` 按标题或目录过滤最近 50 个会话，侧栏提供快捷键表。删除前确认，移入 trash 后若正在查看该会话则回首页。
 
-**主题**：`data-theme="dark"|"light"`（默认 dark，可切换浅色或跟随系统，选择保存在浏览器本地），所有颜色走 `--bg / --fg / --muted / --border / --accent / --danger / --ok` CSS 变量。
+**主题**：在设置页「界面」区块切换，`data-theme="dark"|"light"`（默认 dark，可切换浅色或跟随系统，即时生效并保存在浏览器本地），所有颜色走 `--bg / --fg / --muted / --border / --accent / --danger / --ok` CSS 变量。
 
 M5 直接粘贴或拖入 §9.4 支持的图片，发送前可移除。首条消息等待 hello 和请求发送期间，附件与正文一起锁定。
 草稿仅在内存中保存。缩略图进入可见区域时才通过接口 15 加载，
@@ -1163,6 +1174,7 @@ const fake = scriptedProvider([
 | UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner` |
 | 后台服务 | 临时 home 启动、并发复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁 |
 | 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
+| 桌面语言 | 中英文切换、原生菜单同步、保留草稿和表单、换端口和重启后恢复、非法语言值回退、历史摘要按当前语言渲染 |
 | 离线评测 | 十项任务及汇总报告，单项准备、执行或断言失败后继续执行其余任务并返回非零退出码 |
 | E2E（M5 起，可选 CI 任务） | Playwright：起服务 → 新会话 → 发消息 → 文本出现 → 工具组出现 → 审批 → 完成；刷新后历史一致；断网重连 |
 

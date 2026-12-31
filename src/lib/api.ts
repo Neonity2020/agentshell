@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 import { errorBodySchema } from '../shared/protocol'
+import { en, type Notice, noticeText } from './messages'
 import { bootstrapToken } from './token'
 
 let token: string | null = null
@@ -24,9 +25,9 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    message: string,
+    readonly notice: Notice,
   ) {
-    super(message)
+    super(noticeText(en, notice))
     this.name = 'ApiError'
   }
 }
@@ -42,13 +43,13 @@ export async function apiRequest(path: string, init: RequestInit = {}): Promise<
     const { code, message } = body.data.error
     throw new ApiError(res.status, code, message)
   }
-  throw new ApiError(res.status, 'internal', `Request failed (HTTP ${res.status}).`)
+  throw new ApiError(res.status, 'internal', { httpStatus: res.status })
 }
 
 export async function apiFetch<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {
   const res = await apiRequest(path, init)
   const result = schema.safeParse(await res.json().catch(() => null))
-  if (!result.success) throw new ApiError(res.status, 'internal', 'Invalid server response.')
+  if (!result.success) throw new ApiError(res.status, 'internal', { key: 'invalidResponse' })
   return result.data
 }
 
@@ -56,10 +57,10 @@ export function post<T>(path: string, schema: z.ZodType<T>, body: unknown = {}) 
   return apiFetch(path, schema, { method: 'POST', body: JSON.stringify(body) })
 }
 
-export function errorMessage(error: unknown) {
+export function errorMessage(error: unknown): Notice {
   if (error instanceof ApiError) {
-    if (error.status === 401) return 'Open the latest link printed by the AgentShell server to reconnect.'
-    return error.message
+    if (error.status === 401) return { key: 'unauthorized' }
+    return error.notice
   }
-  return 'Cannot reach the local server. Check that AgentShell is running.'
+  return { key: 'unreachable' }
 }

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { apiRequest } from '../../lib/api'
+import { useMessages } from '../../lib/i18n'
 
 export const SessionPath = createContext('')
 
@@ -32,6 +33,7 @@ export function Attachment({ file, label }: { file: string; label: string }) {
 }
 
 function SavedImage({ file, label }: { file: string; label: string }) {
+  const t = useMessages()
   const path = useContext(SessionPath)
   const { data, error } = useQuery({
     queryKey: ['attachment', path, file],
@@ -43,5 +45,5 @@ function SavedImage({ file, label }: { file: string; label: string }) {
     retry: false,
     gcTime: 0,
   })
-  return data ? <PreviewImage blob={data} file={label} /> : <small>{error ? 'Image unavailable' : label}</small>
+  return data ? <PreviewImage blob={data} file={label} /> : <small>{error ? t.imageUnavailable : label}</small>
 }

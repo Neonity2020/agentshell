@@ -2,27 +2,16 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch, errorMessage } from '../../lib/api'
 import { folder } from '../../lib/format'
+import { useMessages } from '../../lib/i18n'
+import type { Notice } from '../../lib/messages'
 import { useDesktopCommand, useSessions } from '../../lib/session'
 import { okSchema, type SessionSummary } from '../../shared/protocol'
 import { Icon } from './Icon'
 import { Toasts } from './Status'
 import './sidebar.css'
 
-const baseShortcuts = [
-  ['Enter', 'Send or steer the current turn'],
-  ['Ctrl / ⌘ + Enter', 'Queue a follow-up while busy'],
-  ['Shift + Enter', 'Insert a new line'],
-  ['Ctrl / ⌘ + K', 'Search recent sessions'],
-  ['Ctrl / ⌘ + B', 'Toggle sidebar'],
-  ['Esc', 'Close a dialog or panel, then stop the current turn'],
-]
-const desktopShortcuts = [
-  ['Ctrl / ⌘ + N', 'New session'],
-  ['Ctrl / ⌘ + O', 'Open folder'],
-  ['Ctrl / ⌘ + ,', 'Settings'],
-]
-
 function SessionSearch({ sessions, close }: { sessions: SessionSummary[]; close(): void }) {
+  const t = useMessages()
   const [query, setQuery] = useState('')
   const navigate = useNavigate()
   const term = query.toLowerCase().trim()
@@ -31,8 +20,8 @@ function SessionSearch({ sessions, close }: { sessions: SessionSummary[]; close(
     <>
       <input
         type="search"
-        placeholder="Filter by title or project path"
-        aria-label="Search recent sessions"
+        placeholder={t.filter}
+        aria-label={t.searchRecent}
         value={query}
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
@@ -42,37 +31,53 @@ function SessionSearch({ sessions, close }: { sessions: SessionSummary[]; close(
           void navigate({ to: '/s/$sessionId', params: { sessionId: matches[0].id } })
         }}
       />
-      <nav aria-label="Matching sessions">
+      <nav aria-label={t.matching}>
         {matches.map(({ id, title, cwd }) => (
           <Link key={id} to="/s/$sessionId" params={{ sessionId: id }} onClick={close}>
-            <span>{title || 'New session'}</span>
+            <span>{title || t.newSession}</span>
             <small>{cwd}</small>
           </Link>
         ))}
-        {!matches.length && <p className="muted">No matching sessions</p>}
+        {!matches.length && <p className="muted">{t.noMatches}</p>}
       </nav>
     </>
   )
 }
 
-export function Sidebar({ open, theme, setTheme }: { open: boolean; theme: string; setTheme(value: string): void }) {
+export function Sidebar({ open }: { open: boolean }) {
+  const t = useMessages()
   const { data, isLoading, error, refetch } = useSessions()
+  const shortcuts = [
+    ['Enter', t.shortcutSend],
+    ['Ctrl / ⌘ + Enter', t.shortcutQueue],
+    ['Shift + Enter', t.shortcutNewline],
+    ['Ctrl / ⌘ + K', t.searchRecent],
+    ['Ctrl / ⌘ + B', t.toggleSidebar],
+    ['Esc', t.shortcutEsc],
+    ...(window.agentShell
+      ? [
+          ['Ctrl / ⌘ + N', t.newSession],
+          ['Ctrl / ⌘ + O', t.openFolder],
+          ['Ctrl / ⌘ + ,', t.settings],
+        ]
+      : []),
+  ]
   const projects = Map.groupBy(data ?? [], (session) => session.cwd)
   const navigate = useNavigate()
   const [deleting, setDeleting] = useState('')
-  const [toast, setToast] = useState('')
-  const [modal, setModal] = useState<'Search sessions' | 'Keyboard shortcuts'>()
+  const [toast, setToast] = useState<Notice>('')
+  const [modal, setModal] = useState<'search' | 'shortcuts'>()
   const dialog = useRef<HTMLDialogElement>(null)
 
   useDesktopCommand('search', () => {
-    if (!document.querySelector('dialog[open]')) setModal('Search sessions')
+    if (!document.querySelector('dialog[open]')) setModal('search')
   })
 
   useEffect(() => {
     function search(event: KeyboardEvent) {
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k' || event.isComposing) return
       event.preventDefault()
-      if (!document.querySelector('dialog[open]')) setModal('Search sessions')
+      if (!document.querySelector('dialog[open]')) setModal('search')
     }
     document.addEventListener('keydown', search)
     return () => document.removeEventListener('keydown', search)
@@ -85,8 +90,7 @@ export function Sidebar({ open, theme, setTheme }: { open: boolean; theme: strin
   }, [modal])
 
   async function remove({ id, title }: SessionSummary) {
-    if (!window.confirm(`Move “${title || 'New session'}” to trash? This stops any running turn in that session.`))
-      return
+    if (!window.confirm(t.confirmTrash(title || t.newSession))) return
     setDeleting(id)
     try {
       await apiFetch(`/api/sessions/${encodeURIComponent(id)}`, okSchema, { method: 'DELETE' })
@@ -110,22 +114,22 @@ export function Sidebar({ open, theme, setTheme }: { open: boolean; theme: strin
             AgentShell
           </Link>
           <Link to="/" className="new-session">
-            <Icon name="plus" size={18} /> New session
+            <Icon name="plus" size={18} /> {t.newSession}
           </Link>
           <button
             className="search"
             type="button"
-            onClick={() => setModal('Search sessions')}
+            onClick={() => setModal('search')}
             aria-keyshortcuts="Control+k Meta+k"
-            title="Search sessions (Ctrl / ⌘ + K)"
+            title={`${t.search} (Ctrl / ⌘ + K)`}
           >
-            <Icon name="search" size={18} /> Search sessions
+            <Icon name="search" size={18} /> {t.search}
           </button>
-          <h2>Recent sessions</h2>
-          <nav aria-label="Recent sessions">
-            {isLoading && <p>Loading…</p>}
-            {error && <p>Sessions unavailable</p>}
-            {data?.length === 0 && <p>No sessions yet</p>}
+          <h2>{t.recent}</h2>
+          <nav aria-label={t.recent}>
+            {isLoading && <p>{t.loading}</p>}
+            {error && <p>{t.sessionsUnavailable}</p>}
+            {data?.length === 0 && <p>{t.noSessions}</p>}
             {Array.from(projects, ([cwd, sessions]) => (
               <div className="project" key={cwd}>
                 <div title={cwd}>
@@ -136,14 +140,14 @@ export function Sidebar({ open, theme, setTheme }: { open: boolean; theme: strin
                   <div className="session" key={session.id}>
                     <Link to="/s/$sessionId" params={{ sessionId: session.id }} title={session.title}>
                       <Icon name="chat" size={14} />
-                      <span>{session.title || 'New session'}</span>
-                      {session.busy && <span className="dot" title="Working" />}
+                      <span>{session.title || t.newSession}</span>
+                      {session.busy && <span className="dot" title={t.working} />}
                     </Link>
                     <button
                       type="button"
                       disabled={!!deleting}
-                      aria-label={`Delete ${session.title || 'New session'}`}
-                      title="Move to trash"
+                      aria-label={t.deleteSession(session.title || t.newSession)}
+                      title={t.trash}
                       onClick={() => remove(session)}
                     >
                       <Icon name="trash" size={14} />
@@ -156,38 +160,30 @@ export function Sidebar({ open, theme, setTheme }: { open: boolean; theme: strin
           <div className="sidebar-footer">
             <Link to="/settings" className="settings-link">
               <Icon name="settings" size={18} />
-              Settings
+              {t.settings}
             </Link>
-            <button
-              type="button"
-              title="Keyboard shortcuts"
-              aria-label="Keyboard shortcuts"
-              onClick={() => setModal('Keyboard shortcuts')}
-            >
+            <button type="button" title={t.shortcuts} aria-label={t.shortcuts} onClick={() => setModal('shortcuts')}>
               <Icon name="keyboard" size={18} />
             </button>
           </div>
-          <label className="theme">
-            Theme
-            <select aria-label="Theme" value={theme} onChange={(event) => setTheme(event.target.value)}>
-              <option value="dark">Dark</option>
-              <option value="light">Light</option>
-              <option value="system">System</option>
-            </select>
-          </label>
         </aside>
       )}
-      <dialog ref={dialog} className="sidebar-dialog" aria-label={modal} onClose={() => setModal(undefined)}>
+      <dialog
+        ref={dialog}
+        className="sidebar-dialog"
+        aria-label={modal && t[modal]}
+        onClose={() => setModal(undefined)}
+      >
         <header>
-          <h2>{modal}</h2>
-          <button type="button" aria-label="Close dialog" onClick={() => dialog.current?.close()}>
+          <h2>{modal && t[modal]}</h2>
+          <button type="button" aria-label={t.closeDialog} onClick={() => dialog.current?.close()}>
             <Icon name="close" />
           </button>
         </header>
-        {modal === 'Search sessions' && <SessionSearch sessions={data ?? []} close={() => dialog.current?.close()} />}
-        {modal === 'Keyboard shortcuts' && (
+        {modal === 'search' && <SessionSearch sessions={data ?? []} close={() => dialog.current?.close()} />}
+        {modal === 'shortcuts' && (
           <dl>
-            {(window.agentShell ? [...baseShortcuts, ...desktopShortcuts] : baseShortcuts).map(([key, action]) => (
+            {shortcuts.map(([key, action]) => (
               <div key={key}>
                 <dt>
                   <kbd>{key}</kbd>

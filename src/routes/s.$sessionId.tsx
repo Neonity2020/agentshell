@@ -1,3 +1,5 @@
+import { useMessages } from '../lib/i18n'
+import { noticeText } from '../lib/messages'
 import '../components/chat/chat.css'
 import { createFileRoute } from '@tanstack/react-router'
 import { useCallback, useEffect, useState } from 'react'
@@ -15,6 +17,7 @@ import { useDesktopCommand, useSession } from '../lib/session'
 import { okSchema, stateResponseSchema } from '../shared/protocol'
 
 function Chat({ id }: { id: string }) {
+  const t = useMessages()
   const { ui, reveal, compaction, path, failure, reconnect, draft, setDraft, send, sending, toast, setToast } =
     useSession(id)
   const { state, approval, connection } = ui
@@ -49,7 +52,7 @@ function Chat({ id }: { id: string }) {
 
   return (
     <>
-      <Header title={state?.title || 'New session'} connection={connection}>
+      <Header title={state?.title || t.newSession} connection={connection}>
         {state && (
           <>
             <SessionModel model={state.model} path={path} disabled={disabled || state.busy || sending} />
@@ -57,13 +60,13 @@ function Chat({ id }: { id: string }) {
             <button
               type="button"
               className="panel-toggle"
-              aria-label="Toggle changes"
+              aria-label={t.toggleChanges}
               aria-expanded={!!panel}
               aria-controls="workspace-panel"
               onClick={() => setPanel(panel ? undefined : { tab: 'changes' })}
             >
               <Icon name="branch" />
-              <span>Changes</span>
+              <span>{t.changes}</span>
             </button>
           </>
         )}
@@ -71,9 +74,9 @@ function Chat({ id }: { id: string }) {
       <ConnectionBanner connection={connection} />
       {failure && (
         <div className="banner" role="alert">
-          {failure}
+          {noticeText(t, failure)}
           <button type="button" onClick={reconnect}>
-            Reconnect
+            {t.reconnect}
           </button>
         </div>
       )}
@@ -105,15 +108,14 @@ function Chat({ id }: { id: string }) {
                   {[...state.queued, ...state.followups].map((entry) => (
                     <div key={entry.queueId}>
                       <Icon name="clock" size={14} />
-                      <small>{state.queued.includes(entry) ? 'Steer' : 'Follow-up'}</small>
+                      <small>{state.queued.includes(entry) ? t.steer : t.followUp}</small>
                       <span>
                         {entry.text}
-                        {!!entry.images &&
-                          `${entry.text ? ' · ' : ''}${entry.images} image${entry.images === 1 ? '' : 's'}`}
+                        {!!entry.images && `${entry.text ? ' · ' : ''}${t.images(entry.images)}`}
                       </span>
                       <button
                         type="button"
-                        aria-label={`Remove ${entry.text || 'queued images'}`}
+                        aria-label={t.remove(entry.text || t.queuedImages)}
                         disabled={disabled || acting}
                         onClick={() =>
                           action(post(`${path}/queue/${encodeURIComponent(entry.queueId)}/remove`, stateResponseSchema))
@@ -132,7 +134,7 @@ function Chat({ id }: { id: string }) {
                   disabled={disabled || sending}
                   onClick={() => send({ text: retry.text, images: [] }, 'steer')}
                 >
-                  Retry last message
+                  {t.retryLast}
                 </button>
               )}
               <Composer
@@ -149,16 +151,12 @@ function Chat({ id }: { id: string }) {
                       <Icon name="folder" />
                       {folder(state.cwd)}
                     </span>
-                    <span>{state.approvalMode === 'auto' ? 'Auto approval' : 'Ask before changes'}</span>
+                    <span>{state.approvalMode === 'auto' ? t.autoApproval : t.askApproval}</span>
                   </>
                 )}
               </Composer>
               <small className="hint">
-                {state?.busy
-                  ? 'Enter to steer · Ctrl / ⌘ + Enter to queue · Esc to stop'
-                  : state?.approvalMode === 'auto'
-                    ? 'Auto approval · Commands run with your user permissions'
-                    : 'Enter to send · Shift + Enter for a new line'}
+                {state?.busy ? t.busyHint : state?.approvalMode === 'auto' ? t.autoHint : t.idleHint}
               </small>
             </div>
           </div>

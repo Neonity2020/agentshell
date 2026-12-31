@@ -7,9 +7,12 @@ import { Header, Toasts } from '../components/layout/Status'
 import { Terminal } from '../components/layout/Terminal'
 import { errorMessage } from '../lib/api'
 import { folder } from '../lib/format'
+import { useMessages } from '../lib/i18n'
+import { type Notice, noticeText } from '../lib/messages'
 import { createSession, type Draft, subscribeFolderSelected, useDraft, useSessions, useSettings } from '../lib/session'
 
 function ProjectPicker({ cwd, select, projects }: { cwd: string; select(path: string): void; projects: string[] }) {
+  const t = useMessages()
   const picker = useRef<HTMLDetailsElement>(null)
   const [failure, setFailure] = useState(false)
   function choose(path: string) {
@@ -39,9 +42,9 @@ function ProjectPicker({ cwd, select, projects }: { cwd: string; select(path: st
         if (event.key === 'Escape') choose(cwd)
       }}
     >
-      <summary aria-label="Choose project" title={cwd || 'Use the server working directory'}>
+      <summary aria-label={t.chooseProject} title={cwd || t.useServerDir}>
         <Icon name="folder" />
-        <span>{cwd ? folder(cwd) : 'Server directory'}</span>
+        <span>{cwd ? folder(cwd) : t.serverDir}</span>
         <Icon name="down" size={14} />
       </summary>
       <div className="picker-menu">
@@ -52,19 +55,19 @@ function ProjectPicker({ cwd, select, projects }: { cwd: string; select(path: st
             if (typeof path === 'string') choose(path)
           }}
         >
-          <input key={cwd} name="path" aria-label="Project path" placeholder="/path/to/project" defaultValue={cwd} />
-          <button type="submit">Use path</button>
+          <input key={cwd} name="path" aria-label={t.projectPath} placeholder="/path/to/project" defaultValue={cwd} />
+          <button type="submit">{t.usePath}</button>
         </form>
         {window.agentShell && (
           <button type="button" onClick={browse}>
-            <Icon name="folder" /> Browse folders…
+            <Icon name="folder" /> {t.browse}
           </button>
         )}
-        {failure && <p role="alert">Could not open the folder picker. Enter a path above.</p>}
+        {failure && <p role="alert">{t.pickerError}</p>}
         {['', ...projects].map((path) => (
           <button type="button" key={path} onClick={() => choose(path)} title={path}>
             <Icon name="folder" />
-            <span>{path || 'Server directory'}</span>
+            <span>{path || t.serverDir}</span>
             {path === cwd && <Icon name="check" />}
           </button>
         ))}
@@ -73,23 +76,19 @@ function ProjectPicker({ cwd, select, projects }: { cwd: string; select(path: st
   )
 }
 
-const prompts = [
-  {
-    icon: 'code',
-    title: 'Explore codebase',
-    text: 'Explain how this project is organized and where to start reading.',
-  },
-  { icon: 'branch', title: 'Review changes', text: 'Review the current changes and flag any bugs or missing tests.' },
-  { icon: 'bug', title: 'Fix a bug', text: 'Help me track down and fix this bug: ' },
-] satisfies { icon: 'code' | 'branch' | 'bug'; title: string; text: string }[]
-
 function Index() {
+  const t = useMessages()
+  const prompts = [
+    { icon: 'code', title: t.explore, text: t.explorePrompt },
+    { icon: 'branch', title: t.review, text: t.reviewPrompt },
+    { icon: 'bug', title: t.fix, text: t.fixPrompt },
+  ] satisfies { icon: 'code' | 'branch' | 'bug'; title: string; text: string }[]
   const navigate = useNavigate()
   const [cwd, setCwd] = useState('')
   const chosen = useRef(false)
   const { draft, setDraft } = useDraft('new')
   const [sending, setSending] = useState(false)
-  const [toast, setToast] = useState('')
+  const [toast, setToast] = useState<Notice>('')
   const [setupOpen, setSetupOpen] = useState(false)
   const [dismissed, setDismissed] = useState(false)
   const { data, error, isLoading, refetch } = useSessions()
@@ -136,22 +135,22 @@ function Index() {
 
   return (
     <>
-      <Header title="New session" connection={error ? 'closed' : isLoading ? 'connecting' : 'live'} />
+      <Header title={t.newSession} connection={error ? 'closed' : isLoading ? 'connecting' : 'live'} />
       <div className="welcome">
         <section className="column">
           <div className="art">
             <Terminal />
           </div>
-          <h1>What are we building?</h1>
+          <h1>{t.welcome}</h1>
           {showSetup && <DeepSeekSetupCard onOpen={() => setSetupOpen(true)} onDismiss={() => setDismissed(true)} />}
           <Composer draft={draft} onChange={setDraft} onSend={start} disabled={!!error} sending={sending}>
             <ProjectPicker cwd={cwd} select={selectCwd} projects={projects} />
           </Composer>
           {error ? (
             <p className="notice" role="alert">
-              {errorMessage(error)}{' '}
+              {noticeText(t, errorMessage(error))}{' '}
               <button type="button" onClick={() => refetch()}>
-                Retry
+                {t.retry}
               </button>
             </p>
           ) : (

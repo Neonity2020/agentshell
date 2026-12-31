@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { _electron } from 'playwright'
 import { readPrivateJson } from '../../src/server/fs'
@@ -12,25 +12,42 @@ const record = join(f.home, 'server.json')
 const userData = join(f.root, 'electron')
 const desktopStateFile = join(userData, 'desktop-state.json')
 const server = () => serverIdentity.parse(readPrivateJson(record))
-const desktop = await _electron.launch({
-  args: ['desktop/main.js', `--user-data-dir=${userData}`],
-  env: {
-    PATH: process.env.PATH ?? '',
-    HOME: f.root,
-    AGENTSHELL_HOME: f.home,
-    AGENTSHELL_STATIC_DIR: resolve('dist'),
-    AGENTSHELL_PORT: '0',
-  },
-})
+mkdirSync(userData)
+writeFileSync(desktopStateFile, JSON.stringify({ locale: 'unsupported', lastFolder: f.root }), { mode: 0o600 })
+const launch = () =>
+  _electron.launch({
+    args: ['desktop/main.js', `--user-data-dir=${userData}`],
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: f.root,
+      AGENTSHELL_HOME: f.home,
+      AGENTSHELL_STATIC_DIR: resolve('dist'),
+      AGENTSHELL_PORT: '0',
+    },
+  })
+const desktop = await launch()
 let stopped: number | undefined
 let closed = false
 try {
   const page = await desktop.firstWindow({ timeout: 15000 })
   page.setDefaultTimeout(8000)
-  const connected = () => page.getByText('Connected', { exact: true }).waitFor()
+  const connected = (label = 'Connected') => page.getByText(label, { exact: true }).waitFor()
   const message = page.getByRole('textbox', { name: 'Message' })
   const hasDraft = (text: string) =>
     page.waitForFunction((value) => document.querySelector('textarea')?.value === value, text)
+  const systemLocale = await desktop.evaluate(({ app }) => app.getLocale())
+  const initial = /^zh(?:-|$)/i.test(systemLocale) ? 'zh-CN' : 'en'
+  await page.getByTitle(f.root, { exact: true }).waitFor()
+  assert.equal(await page.locator('html').getAttribute('lang'), initial)
+  if (initial === 'zh-CN') {
+    await page.getByRole('link', { name: '设置' }).click()
+    await page.waitForURL('**/settings')
+    await page.getByLabel('语言', { exact: true }).selectOption('en')
+    await page.getByLabel('Language', { exact: true }).waitFor()
+    await page.getByRole('link', { name: 'New session' }).click()
+    await page.waitForURL((url) => url.pathname === '/')
+    await page.getByTitle(f.root, { exact: true }).waitFor()
+  }
   await connected()
   assert(!page.url().includes('token'))
   assert.equal(await page.evaluate(() => window.agentShell?.platform), process.platform)
@@ -74,6 +91,33 @@ try {
   await page.keyboard.press('Escape')
   await sendCommand('settings')
   await page.waitForURL('**/settings')
+  assert.equal(await page.locator('.sidebar select').count(), 0)
+  await page.getByLabel('Default model').fill('unsaved')
+  await page.getByLabel('Theme', { exact: true }).selectOption('light')
+  await page.locator('html[data-theme="light"]').waitFor()
+  assert.equal(await page.getByLabel('Default model').inputValue(), 'unsaved')
+  await page.getByLabel('Theme', { exact: true }).selectOption('dark')
+  await page.locator('html[data-theme="dark"]').waitFor()
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await page.getByText('Use provider/model for each model ID.').waitFor()
+  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN')
+  await page.getByText('每个模型 ID 都须使用 provider/model 格式。').waitFor()
+  assert.equal(await page.getByLabel('默认模型').inputValue(), 'unsaved')
+  assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN')
+  const menuState = await desktop.evaluate(({ Menu }) => {
+    const menu = Menu.getApplicationMenu()
+    const edit = menu?.items.find((item) => item.label === '编辑')?.submenu
+    const copy = edit?.items.find((item) => item.role === 'copy')?.label
+    const view = menu?.items.find((item) => item.label === '视图')?.submenu
+    const languages = view?.items.find((item) => item.label === '语言')?.submenu
+    const checked = languages?.items.find((item) => item.checked)?.label
+    languages?.items.find((item) => item.label === 'English')?.click()
+    return { checked, copy }
+  })
+  assert.deepEqual(menuState, { checked: '简体中文', copy: '复制' })
+  await page.getByText('Use provider/model for each model ID.').waitFor()
+  assert.equal(await page.getByLabel('Language', { exact: true }).inputValue(), 'en')
+  assert.equal(await page.getByLabel('Default model').inputValue(), 'unsaved')
   await sendCommand('new-session')
   await page.waitForURL((url) => url.pathname === '/')
   await page.getByTitle(f.cwd, { exact: true }).waitFor()
@@ -144,8 +188,26 @@ try {
     if (scenario === 'early return') await message.fill('Send before switching')
   }
   await message.fill('Unsent text')
+  const origin = await page.evaluate(() => performance.timeOrigin)
+  let newStreams = 0
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.endsWith('/events')) newStreams++
+  })
+  await desktop.evaluate(({ Menu }) => {
+    const view = Menu.getApplicationMenu()?.items.find((item) => item.label === 'View')?.submenu
+    const languages = view?.items.find((item) => item.label === 'Language')?.submenu
+    languages?.items.find((item) => item.label === '简体中文')?.click()
+  })
+  await page.getByLabel('上下文用量').waitFor()
+  assert.equal(await page.getByRole('textbox', { name: '消息' }).inputValue(), 'Unsent text')
+  assert.equal(await page.evaluate(() => performance.timeOrigin), origin)
+  assert.equal(newStreams, 0)
+  await page.reload()
+  await connected('已连接')
+  await hasDraft('Unsent text')
   const rawState = readFileSync(desktopStateFile, 'utf8')
   const parsedState = JSON.parse(rawState)
+  assert.equal(parsedState.locale, 'zh-CN')
   assert.equal(parsedState.lastFolder, f.cwd)
   assert(parsedState.bounds?.width >= 760 && parsedState.bounds?.height >= 520)
   assert(!rawState.includes('Unsent text'))
@@ -183,17 +245,17 @@ try {
   await page.waitForFunction((time) => performance.timeOrigin !== time && !location.search, loaded, { timeout: 155000 })
   assert.equal(await probes.evaluate((state) => state.checks), 2)
   await probes.dispose()
-  await connected()
+  await connected('已连接')
   await checkSession('after version change')
   assert.equal(server().pid, first.pid)
   console.log('Version change deferred until idle. Waiting for two failed health checks…')
   process.kill(first.pid, 'SIGTERM')
   stopped = first.pid
-  await page.getByText('Reconnecting', { exact: true }).waitFor()
+  await page.getByText('正在重连', { exact: true }).waitFor()
   await page.waitForFunction((port) => location.port !== port && !location.search, String(first.port), {
     timeout: 155000,
   })
-  await connected()
+  await connected('已连接')
   await checkSession('after server recovery')
   assert.equal(posts, 5)
   assert(!page.url().includes('token'))
@@ -203,6 +265,21 @@ try {
   closed = true
   const ping = await fetch(`http://127.0.0.1:${next.port}/api/ping`, { redirect: 'error' })
   assert.equal(pingSchema.parse(await ping.json()).version, next.version)
+  const restarted = await launch()
+  try {
+    const home = await restarted.firstWindow({ timeout: 15000 })
+    await home.getByText('已连接', { exact: true }).waitFor({ timeout: 8000 })
+    assert.equal(await home.locator('html').getAttribute('lang'), 'zh-CN')
+    await home.waitForFunction(
+      (path) => document.querySelector('.picker summary')?.getAttribute('title') === path,
+      f.cwd,
+    )
+    await home.getByRole('link', { name: '设置' }).click()
+    await home.waitForURL('**/settings')
+    assert.equal(await home.getByLabel('语言', { exact: true }).inputValue(), 'zh-CN')
+  } finally {
+    await restarted.close()
+  }
   console.log('Desktop recovery on a new port and server survival after window close passed.')
 } finally {
   if (!closed) await desktop.close()

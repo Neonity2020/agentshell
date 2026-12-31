@@ -1,18 +1,68 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { DeepSeekSetupDialog } from '../components/layout/DeepSeekSetup'
 import { ModelField, parseModel } from '../components/layout/ModelField'
-import { Header, Toasts } from '../components/layout/Status'
+import { Header, parseTheme, ThemePreference, Toasts } from '../components/layout/Status'
 import { apiFetch, errorMessage, post } from '../lib/api'
+import { Language, useMessages } from '../lib/i18n'
+import { localeNames, type Notice, noticeText } from '../lib/messages'
 import { useSettings } from '../lib/session'
-import { type Settings, settingsSchema, updateSettingsSchema } from '../shared/protocol'
+import { localeSchema, type Settings, settingsSchema, updateSettingsSchema } from '../shared/protocol'
+
+export function InterfaceSettings({
+  desktop = typeof window !== 'undefined' && !!window.agentShell,
+}: {
+  desktop?: boolean
+}) {
+  const t = useMessages()
+  const { theme, setTheme } = useContext(ThemePreference)
+  const locale = useContext(Language)
+  return (
+    <div className="settings-form column">
+      <fieldset>
+        <legend>{t.interface}</legend>
+        <div className="field-pair">
+          <label>
+            {t.theme}
+            <select aria-label={t.theme} value={theme} onChange={(event) => setTheme(parseTheme(event.target.value))}>
+              <option value="dark">{t.dark}</option>
+              <option value="light">{t.light}</option>
+              <option value="system">{t.system}</option>
+            </select>
+          </label>
+          {desktop && (
+            <label>
+              {t.language}
+              <select
+                aria-label={t.language}
+                value={locale}
+                onChange={(event) => {
+                  const next = localeSchema.safeParse(event.target.value).data
+                  if (next) window.agentShell?.setLocale(next)
+                }}
+              >
+                {localeSchema.options.map((value) => (
+                  <option key={value} value={value} lang={value}>
+                    {localeNames[value]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        <p>{t.interfaceHelp}</p>
+      </fieldset>
+    </div>
+  )
+}
 
 function SettingsForm({ initial }: { initial: Settings }) {
+  const t = useMessages()
   const cache = useQueryClient()
   const [saving, setSaving] = useState(false)
-  const [toast, setToast] = useState('')
-  const [error, setError] = useState('')
+  const [toast, setToast] = useState<Notice>('')
+  const [error, setError] = useState<Notice>('')
   const [provider, setProvider] = useState(initial.defaultModel.provider)
   const [setupOpen, setSetupOpen] = useState(false)
   const names = new Set([provider, ...Object.keys(initial.providers), 'deepseek', 'anthropic', 'openai'])
@@ -24,7 +74,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
     try {
       const saved = await post('/api/settings/credentials', settingsSchema, { provider: 'deepseek', apiKey: null })
       cache.setQueryData(['settings'], saved)
-      setToast('Saved DeepSeek API Key removed')
+      setToast({ key: 'keyRemoved' })
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -37,7 +87,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
     const defaultModel = parseModel(data.get('defaultModel'))
     const summary = data.get('compactionModel')
     const compactionModel = summary ? parseModel(summary) : null
-    if (!defaultModel || compactionModel === undefined) return setError('Use provider/model for each model ID.')
+    if (!defaultModel || compactionModel === undefined) return setError({ key: 'invalidModels' })
     const providers: Settings['providers'] = {}
     for (const name of names) {
       const original = initial.providers[name]
@@ -59,10 +109,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
       compactionThreshold: Number(data.get('compactionThreshold')),
       ...(Object.keys(providers).length > 0 ? { providers } : {}),
     })
-    if (!result.success)
-      return setError(
-        'Check the window and threshold. Use environment variable names and plain HTTP(S) URLs without credentials, queries or fragments.',
-      )
+    if (!result.success) return setError({ key: 'invalidSettings' })
     setError('')
     setSaving(true)
     try {
@@ -71,7 +118,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
         body: JSON.stringify(result.data),
       })
       cache.setQueryData(['settings'], saved)
-      setToast('Settings saved')
+      setToast({ key: 'settingsSaved' })
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -88,11 +135,11 @@ function SettingsForm({ initial }: { initial: Settings }) {
         }}
       >
         <fieldset disabled={saving}>
-          <legend>New sessions</legend>
+          <legend>{t.newSessions}</legend>
           <div className="field-pair">
             <ModelField
               name="defaultModel"
-              label="Default model"
+              label={t.defaultModel}
               model={initial.defaultModel}
               models={initial.models}
               onChange={(value) => {
@@ -101,27 +148,24 @@ function SettingsForm({ initial }: { initial: Settings }) {
               }}
             />
             <label>
-              Tool approval
+              {t.toolApproval}
               <select name="approvalMode" defaultValue={initial.approvalMode}>
-                <option value="ask">Ask before writes and commands</option>
-                <option value="auto">Allow automatically</option>
+                <option value="ask">{t.ask}</option>
+                <option value="auto">{t.automatic}</option>
               </select>
             </label>
           </div>
-          <p>
-            Enter a provider/model ID or choose a saved model. Shell commands run with your user permissions, without a
-            sandbox.
-          </p>
+          <p>{t.modelHelp}</p>
         </fieldset>
         <fieldset disabled={saving}>
-          <legend>Context</legend>
+          <legend>{t.context}</legend>
           <div className="field-pair">
             <label>
-              Default window (tokens)
+              {t.defaultWindow}
               <input name="contextWindow" type="number" min="1" required defaultValue={initial.contextWindow} />
             </label>
             <label>
-              Compaction threshold
+              {t.threshold}
               <input
                 name="compactionThreshold"
                 type="number"
@@ -133,42 +177,33 @@ function SettingsForm({ initial }: { initial: Settings }) {
               />
             </label>
           </div>
-          <p>
-            Use a value above 0 and up to 1. At 0.7, earlier messages are summarized when usage exceeds 70% of the
-            window.
-          </p>
+          <p>{t.thresholdHelp}</p>
           <ModelField
             name="compactionModel"
-            label="Summary model (optional)"
+            label={t.summaryModel}
             model={initial.compactionModel}
             models={initial.models}
             optional
           />
-          <p>The summary model must use the session’s provider. Otherwise the session model handles summaries.</p>
+          <p>{t.summaryHelp}</p>
         </fieldset>
         <fieldset disabled={saving}>
-          <legend>Providers</legend>
-          <p>
-            Enter the environment variable name only. Keep keys in the server environment or private auth.json file.
-          </p>
+          <legend>{t.providers}</legend>
+          <p>{t.providerHelp}</p>
           <div className="credential-status" data-source={deepseekSource ?? 'missing'}>
             <div>
-              <strong>DeepSeek API Key</strong>
+              <strong>{t.deepseekKey}</strong>
               <span className="credential-source">
-                {deepseekSource === 'env'
-                  ? 'Configured via environment variable'
-                  : deepseekSource === 'file'
-                    ? 'Saved in auth.json (0600)'
-                    : 'Not configured'}
+                {deepseekSource === 'env' ? t.keyEnv : deepseekSource === 'file' ? t.keyFile : t.noKey}
               </span>
             </div>
             <div className="setup-card-actions">
               <button type="button" className={deepseekSource ? '' : 'save'} onClick={() => setSetupOpen(true)}>
-                {deepseekSource ? 'Update API Key' : 'Set up API Key'}
+                {deepseekSource ? t.updateKey : t.setupKey}
               </button>
               {deepseekSource === 'file' && (
                 <button type="button" onClick={() => void removeDeepSeekKey()}>
-                  Remove key
+                  {t.removeKey}
                 </button>
               )}
             </div>
@@ -180,7 +215,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
                 <summary>{name}</summary>
                 <div className="field-pair">
                   <label>
-                    Key environment variable
+                    {t.envName}
                     <input
                       name={`env:${name}`}
                       defaultValue={config?.apiKeyEnv}
@@ -196,12 +231,12 @@ function SettingsForm({ initial }: { initial: Settings }) {
                     />
                   </label>
                   <label>
-                    Base URL
+                    {t.baseUrl}
                     <input
                       type="url"
                       name={`url:${name}`}
                       defaultValue={config?.baseURL ?? ''}
-                      placeholder={name === 'deepseek' ? 'https://api.deepseek.com/anthropic/v1' : 'Provider default'}
+                      placeholder={name === 'deepseek' ? 'https://api.deepseek.com/anthropic/v1' : t.providerDefault}
                       autoComplete="off"
                     />
                   </label>
@@ -213,7 +248,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
                       name={`compatible:${name}`}
                       defaultChecked={config?.compatible === 'openai'}
                     />
-                    OpenAI-compatible chat endpoint
+                    {t.compatible}
                   </label>
                 )}
               </details>
@@ -222,12 +257,12 @@ function SettingsForm({ initial }: { initial: Settings }) {
         </fieldset>
         {error && (
           <p role="alert" className="danger">
-            {error}
+            {noticeText(t, error)}
           </p>
         )}
         <div className="form-actions">
           <button type="submit" className="save" disabled={saving}>
-            {saving ? 'Saving…' : 'Save settings'}
+            {saving ? t.saving : t.saveSettings}
           </button>
         </div>
         <Toasts message={toast} dismiss={setToast} />
@@ -237,24 +272,26 @@ function SettingsForm({ initial }: { initial: Settings }) {
         initialStep={deepseekSource ? 2 : 1}
         source={deepseekSource}
         onClose={() => setSetupOpen(false)}
-        onSaved={() => setToast('DeepSeek API Key saved')}
+        onSaved={() => setToast({ key: 'keySaved' })}
       />
     </>
   )
 }
 
 function SettingsPage() {
+  const t = useMessages()
   const { data, error, isLoading, refetch } = useSettings()
   return (
     <>
-      <Header title="Settings" connection={error ? 'closed' : isLoading ? 'connecting' : 'live'} />
+      <Header title={t.settings} connection={error ? 'closed' : isLoading ? 'connecting' : 'live'} />
       <section className="settings-page">
-        {isLoading && <p className="column muted">Loading settings…</p>}
+        <InterfaceSettings />
+        {isLoading && <p className="column muted">{t.loadingSettings}</p>}
         {error && (
           <div className="column notice" role="alert">
-            {errorMessage(error)}
+            {noticeText(t, errorMessage(error))}
             <button type="button" onClick={() => refetch()}>
-              Retry
+              {t.retry}
             </button>
           </div>
         )}

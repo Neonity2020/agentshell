@@ -2,6 +2,13 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('agentShell', {
   platform: process.platform,
+  onLocale: (listener) => {
+    const wrapped = (_event, locale) => listener(locale)
+    ipcRenderer.on('locale', wrapped)
+    ipcRenderer.send('get-locale')
+    return () => ipcRenderer.off('locale', wrapped)
+  },
+  setLocale: (locale) => ipcRenderer.send('set-locale', locale),
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
   lastFolder: () => ipcRenderer.invoke('last-folder'),
   rememberFolder: (folder) => ipcRenderer.send('remember-folder', folder),

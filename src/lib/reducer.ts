@@ -1,5 +1,5 @@
 import type { ApprovalRequest, SessionOpen, SessionState, TurnEndStatus, WireEvent } from '../shared/protocol'
-import { tokens, toolTitle } from './format'
+import { toolTitle } from './format'
 
 export interface UiState {
   sessionId: string | null
@@ -18,7 +18,7 @@ export type TimelineItem = { id: string; at: number } & (
   | { kind: 'user'; text: string; images?: number; attachments?: string[]; queued?: boolean }
   | { kind: 'assistant'; text: string; reasoning?: string; reasoningMs?: number; streaming?: boolean }
   | { kind: 'tools'; live: boolean; items: ToolItem[] }
-  | { kind: 'divider'; text: string }
+  | { kind: 'divider'; beforeTokens: number; afterTokens: number }
   | { kind: 'turn_end'; status: TurnEndStatus; durationMs: number; commands: number; failures: number }
   | { kind: 'error'; message: string }
 )
@@ -126,7 +126,7 @@ function updateTool(ui: UiState, event: ToolEvent): UiState {
   } else if (!tool) return ui
   else if (event.type === 'tool_output') tool = { ...tool, output: tool.output + event.delta }
   else if (event.decision === 'allow') tool = { ...tool, status: 'running' }
-  else tool = { ...tool, status: 'denied', output: 'Denied by user' }
+  else tool = { ...tool, status: 'denied' }
 
   const items = index < 0 ? [...tools, tool] : tools.with(index, tool)
   if (group) return { ...ui, items: ui.items.with(i, { ...group, items }) }
@@ -200,9 +200,9 @@ export function applyEvent(previous: UiState, event: WireEvent): UiState {
       return ui.state ? { ...ui, state: { ...ui.state, context: { usedTokens, windowTokens } } } : ui
     }
     case 'compaction': {
-      const text = `Context compacted · ${tokens(event.beforeTokens)} → ${tokens(event.afterTokens)} tokens`
+      const { beforeTokens, afterTokens } = event
       ui = seal(ui, at)
-      return { ...ui, items: [...ui.items, { kind: 'divider', id, at, text }] }
+      return { ...ui, items: [...ui.items, { kind: 'divider', id, at, beforeTokens, afterTokens }] }
     }
     case 'error':
       ui = seal(ui, at)

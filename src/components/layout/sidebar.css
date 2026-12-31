@@ -22,7 +22,6 @@
   }
 }
 .sidebar-footer,
-.theme,
 .sidebar-dialog header,
 .sidebar-dialog dl div {
   display: flex;
@@ -33,19 +32,6 @@
 .sidebar-footer {
   border-top: 1px solid var(--border);
   padding-top: var(--gap);
-}
-.theme {
-  padding: 6px 8px 0 10px;
-  color: var(--muted);
-  font-size: 13px;
-}
-.theme select {
-  border-radius: 6px;
-  padding: 4px;
-  background: var(--surface);
-  border: 1px solid var(--edge);
-  color: var(--fg);
-  font: inherit;
 }
 .sidebar-dialog {
   width: min(460px, 92%);
@@ -70,6 +56,10 @@
   border-radius: 7px;
   background: var(--bg);
   border: 1px solid var(--edge);
+  transition: border-color 140ms ease;
+}
+.sidebar-dialog input:focus {
+  border-color: color-mix(in srgb, var(--fg) 24%, var(--edge));
 }
 .sidebar-dialog nav {
   max-height: 45vh;
@@ -84,7 +74,6 @@
 .sidebar-dialog a:hover,
 .sidebar-dialog a:focus-visible {
   background: var(--raised);
-  outline-offset: -2px;
 }
 .sidebar-dialog :is(span, small) {
   overflow: hidden;

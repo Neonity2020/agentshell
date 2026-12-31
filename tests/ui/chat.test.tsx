@@ -4,9 +4,18 @@ import { renderToStaticMarkup as render } from 'react-dom/server'
 import { AssistantMessage } from '../../src/components/chat/AssistantMessage'
 import { Composer, sendMode } from '../../src/components/chat/Composer'
 import { ApprovalBar, ToolGroup } from '../../src/components/chat/Tools'
+import { Transcript } from '../../src/components/chat/Transcript'
 import { DEEPSEEK_CONSOLE_URL, DeepSeekSetupCard, DeepSeekSetupDialog } from '../../src/components/layout/DeepSeekSetup'
-import { ActivityLine, ConnectionBanner, ContextMeter } from '../../src/components/layout/Status'
+import {
+  ActivityLine,
+  ConnectionBanner,
+  ContextMeter,
+  parseTheme,
+  ThemePreference,
+} from '../../src/components/layout/Status'
+import { Language } from '../../src/lib/i18n'
 import { initialState, type ToolItem } from '../../src/lib/reducer'
+import { InterfaceSettings } from '../../src/routes/settings'
 import { state } from '../lib/fixture'
 
 test('Composer shortcuts leave newlines and IME confirmation alone', () => {
@@ -64,6 +73,16 @@ test('ToolGroup expands live commands and gives a collapsed failure count with e
   expect(done).toContain('1 failed')
   expect(done).toContain('exit 2')
   expect(done).not.toContain('class="tools" open')
+  const denied = { ...tool, status: 'denied', output: '' } satisfies ToolItem
+  const zh = render(
+    <Language.Provider value="zh-CN">
+      <ToolGroup group={{ ...group, kind: 'tools', live: false, items: [denied, tool] }} />
+    </Language.Provider>,
+  )
+  expect(zh).toContain('已执行 2 条命令')
+  expect(zh).toContain('用户已拒绝')
+  expect(zh).toContain('退出码 2')
+  expect(zh).toContain('<pre>failed</pre>')
 })
 
 test('ApprovalBar shows full arguments and an opt-in session permission', () => {
@@ -76,6 +95,42 @@ test('ApprovalBar shows full arguments and an opt-in session permission', () => 
   expect(html).not.toContain('checked')
   expect(html).toContain('>Deny<')
   expect(html).toContain('>Allow<')
+  const chinese = render(
+    <Language.Provider value="zh-CN">
+      <ApprovalBar request={request} disabled={false} decide={() => {}} />
+    </Language.Provider>,
+  )
+  expect(chinese).toContain('允许执行 bash 吗？')
+  expect(chinese).toContain('没有沙箱隔离')
+  expect(chinese).toContain('Print markup')
+  expect(chinese).toContain('&lt;html&gt;')
+  expect(chinese).toContain('>拒绝<')
+  expect(chinese).toContain('>允许<')
+})
+
+test('the same history renders localized summaries without translating the conversation', () => {
+  const history = (
+    <Transcript
+      sessionId="example"
+      pendingText=""
+      reveal={() => {}}
+      items={[
+        { kind: 'user', id: 'u', at: 1, text: 'New session', images: 2 },
+        { kind: 'divider', id: 'd', at: 2, beforeTokens: 142000, afterTokens: 19001 },
+        { kind: 'assistant', id: 'a', at: 3, text: 'Settings saved' },
+        { kind: 'turn_end', id: 'e', at: 4, status: 'done', durationMs: 62000, commands: 2, failures: 1 },
+      ]}
+    />
+  )
+  const en = render(history)
+  const zh = render(<Language.Provider value="zh-CN">{history}</Language.Provider>)
+  expect(en).toContain('Context compacted · 142K → 19K tokens')
+  expect(en).toContain('Completed in 1m 2s · 2 commands · 1 failed')
+  expect(zh).toContain('上下文已压缩 · 142K → 19K tokens')
+  expect(zh).toContain('已完成，用时 1 分 2 秒 · 2 条命令 · 1 条失败')
+  expect(zh).toContain('New session')
+  expect(zh).toContain('2 张图片')
+  expect(zh).toContain('Settings saved')
 })
 
 test('connection and activity indicators disappear when live and idle', () => {
@@ -156,4 +211,44 @@ test('DeepSeek setup card and wizard steps guide users securely without echoing 
   expect(step2).toContain('~/.agentshell/auth.json')
   expect(step2).toContain('DEEPSEEK_API_KEY')
   expect(step2).toContain('Save API Key')
+})
+
+test('parseTheme falls back to dark and InterfaceSettings renders localized immediate controls', () => {
+  expect(parseTheme('light')).toBe('light')
+  expect(parseTheme('system')).toBe('system')
+  expect(parseTheme('dark')).toBe('dark')
+  expect(parseTheme('other')).toBe('dark')
+  expect(parseTheme(null)).toBe('dark')
+
+  const browser = render(<InterfaceSettings />)
+  expect(browser).toContain('Interface')
+  expect(browser).toContain('Theme')
+  expect(browser).toContain('Dark')
+  expect(browser).toContain('Light')
+  expect(browser).toContain('System')
+  expect(browser).not.toContain('Language')
+
+  const desktopEn = render(
+    <ThemePreference.Provider value={{ theme: 'light', setTheme: () => {} }}>
+      <InterfaceSettings desktop />
+    </ThemePreference.Provider>,
+  )
+  expect(desktopEn).toMatch(/<option value="light" selected="">Light<\/option>/)
+  expect(desktopEn).toContain('Language')
+  expect(desktopEn).toContain('English')
+  expect(desktopEn).toContain('简体中文')
+
+  const desktopZh = render(
+    <Language.Provider value="zh-CN">
+      <InterfaceSettings desktop />
+    </Language.Provider>,
+  )
+  expect(desktopZh).toContain('界面')
+  expect(desktopZh).toContain('主题')
+  expect(desktopZh).toContain('深色')
+  expect(desktopZh).toContain('浅色')
+  expect(desktopZh).toContain('跟随系统')
+  expect(desktopZh).toContain('语言')
+  expect(desktopZh).toContain('English')
+  expect(desktopZh).toContain('简体中文')
 })

@@ -1,19 +1,33 @@
 import { createRootRoute, Outlet, useNavigate } from '@tanstack/react-router'
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { Icon } from '../components/layout/Icon'
 import { Sidebar } from '../components/layout/Sidebar'
-import { Theme } from '../components/layout/Status'
+import { parseTheme, Theme, type ThemeMode, ThemePreference } from '../components/layout/Status'
+import { Language, useMessages } from '../lib/i18n'
 import { notifyFolderSelected, useDesktopCommand } from '../lib/session'
+import { type Locale, localeSchema } from '../shared/protocol'
 
 const themeKey = 'agentshell.theme'
 
 function RootComponent() {
+  const [locale, setLocale] = useState<Locale | undefined>(window.agentShell?.onLocale ? undefined : 'en')
+  useEffect(() => window.agentShell?.onLocale?.((value) => setLocale(localeSchema.safeParse(value).data ?? 'en')), [])
+  useLayoutEffect(() => {
+    if (locale) document.documentElement.lang = locale
+  }, [locale])
+  return locale ? (
+    <Language.Provider value={locale}>
+      <AppShell />
+    </Language.Provider>
+  ) : null
+}
+
+function AppShell() {
+  const t = useMessages()
   const navigate = useNavigate()
   const [open, setOpen] = useState(() => !window.matchMedia('(max-width: 760px)').matches)
-  const [theme, setTheme] = useState(() => {
-    const saved = localStorage.getItem(themeKey)
-    return saved === 'system' || saved === 'light' ? saved : 'dark'
-  })
+  const [theme, setTheme] = useState<ThemeMode>(() => parseTheme(localStorage.getItem(themeKey)))
+  const themePreference = useMemo(() => ({ theme, setTheme }), [theme])
   const [light, setLight] = useState(false)
 
   useLayoutEffect(() => {
@@ -73,21 +87,23 @@ function RootComponent() {
 
   return (
     <div className="shell" data-sidebar={open ? 'open' : 'closed'}>
-      <Sidebar open={open} theme={theme} setTheme={setTheme} />
+      <Sidebar open={open} />
       <main>
         <button
           type="button"
           className="toggle"
-          aria-label="Toggle sidebar"
+          aria-label={t.toggleSidebar}
           aria-expanded={open}
           aria-controls="sidebar"
           onClick={() => setOpen(!open)}
         >
           <Icon name="sidebar" size={19} />
         </button>
-        <Theme.Provider value={light ? 'light' : 'dark'}>
-          <Outlet />
-        </Theme.Provider>
+        <ThemePreference.Provider value={themePreference}>
+          <Theme.Provider value={light ? 'light' : 'dark'}>
+            <Outlet />
+          </Theme.Provider>
+        </ThemePreference.Provider>
       </main>
     </div>
   )

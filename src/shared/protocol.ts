@@ -3,6 +3,9 @@ import { z } from 'zod'
 // Wire types shared by the agent engine, the server and the web UI (Spec §4.1). Everything that crosses a layer
 // boundary is declared here and nowhere else.
 
+export const localeSchema = z.enum(['en', 'zh-CN'])
+export type Locale = z.infer<typeof localeSchema>
+
 /** Every API error body carries one of these codes (Spec §9.4). */
 const errorCode = z.enum([
   'bad_request',

@@ -1,6 +1,7 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { z } from 'zod'
-import { duration } from '../../lib/format'
+import { duration, tokens } from '../../lib/format'
+import { useMessages } from '../../lib/i18n'
 import { usePacer } from '../../lib/pacer'
 import type { TimelineItem } from '../../lib/reducer'
 import { Attachment } from '../layout/PreviewImage'
@@ -12,6 +13,7 @@ function nearBottom(el: HTMLElement) {
 }
 
 function UserMessage({ item }: { item: Extract<TimelineItem, { kind: 'user' }> }) {
+  const t = useMessages()
   return (
     <div className="user-message">
       {item.text}
@@ -19,29 +21,18 @@ function UserMessage({ item }: { item: Extract<TimelineItem, { kind: 'user' }> }
         <div className="attachments">
           {item.attachments.map((file, i) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: a delivered attachment list is immutable and may repeat a path.
-            <Attachment key={`${file}-${i}`} file={file} label={`Image ${i + 1}`} />
+            <Attachment key={`${file}-${i}`} file={file} label={`${t.image} ${i + 1}`} />
           ))}
         </div>
       ) : (
-        !!item.images && (
-          <small>
-            {' '}
-            · {item.images} image{item.images > 1 ? 's' : ''}
-          </small>
-        )
+        !!item.images && <small> · {t.images(item.images)}</small>
       )}
     </div>
   )
 }
 
-const result = {
-  done: 'Completed',
-  interrupted: 'Interrupted',
-  error: 'Stopped with an error',
-  max_steps: 'Step limit reached',
-}
-
 const Entry = memo(function Entry({ item }: { item: TimelineItem }) {
+  const t = useMessages()
   switch (item.kind) {
     case 'user':
       return item.queued ? null : <UserMessage item={item} />
@@ -50,15 +41,19 @@ const Entry = memo(function Entry({ item }: { item: TimelineItem }) {
     case 'tools':
       return <ToolGroup group={item} />
     case 'divider':
-      return <div className="divider">{item.text}</div>
+      return (
+        <div className="divider">
+          {t.compacted} · {tokens(item.beforeTokens)} → {tokens(item.afterTokens)} tokens
+        </div>
+      )
     case 'error':
       return <div className="notice danger">{item.message}</div>
     case 'turn_end':
       return (
         <div className="divider">
-          {result[item.status]} in {duration(item.durationMs)}
-          {item.commands > 0 && ` · ${item.commands} command${item.commands === 1 ? '' : 's'}`}
-          {item.status !== 'interrupted' && item.failures > 0 && ` · ${item.failures} failed`}
+          {t.elapsed(t.turn[item.status], duration(item.durationMs, t))}
+          {item.commands > 0 && ` · ${t.commands(item.commands)}`}
+          {item.status !== 'interrupted' && item.failures > 0 && ` · ${t.failed(item.failures)}`}
         </div>
       )
   }
@@ -75,6 +70,7 @@ export function Transcript({
   pendingText: string
   reveal(count: number): void
 }) {
+  const t = useMessages()
   const log = useRef<HTMLDivElement>(null)
   const top = useRef(0)
   const touchY = useRef<number>(undefined)
@@ -132,7 +128,7 @@ export function Transcript({
         // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need to scroll the log without leaving the page.
         tabIndex={0}
         aria-live="polite"
-        aria-label="Conversation"
+        aria-label={t.conversation}
         onPointerDown={(event) => {
           const el = event.currentTarget
           if (event.clientX >= el.getBoundingClientRect().left + el.clientWidth) detach()
@@ -177,7 +173,7 @@ export function Transcript({
             log.current?.focus({ preventScroll: true })
           }}
         >
-          ↓ New content
+          ↓ {t.newContent}
         </button>
       )}
     </div>

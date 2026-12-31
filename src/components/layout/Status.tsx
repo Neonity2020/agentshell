@@ -1,10 +1,23 @@
 import { createContext, type ReactNode, useEffect, useState } from 'react'
 import { duration, tokens } from '../../lib/format'
+import { useMessages } from '../../lib/i18n'
+import { type Notice, noticeText } from '../../lib/messages'
 import type { ToolItem, UiState } from '../../lib/reducer'
 import type { SessionState, WireEvent } from '../../shared/protocol'
 import { Icon } from './Icon'
 
 export const Theme = createContext<'dark' | 'light'>('dark')
+
+export type ThemeMode = 'dark' | 'light' | 'system'
+
+export function parseTheme(value: string | null): ThemeMode {
+  return value === 'system' || value === 'light' ? value : 'dark'
+}
+
+export const ThemePreference = createContext<{ theme: ThemeMode; setTheme: (value: ThemeMode) => void }>({
+  theme: 'dark',
+  setTheme: () => {},
+})
 
 export function ContextMeter({
   state,
@@ -13,12 +26,13 @@ export function ContextMeter({
   state: SessionState
   compaction?: Extract<WireEvent, { type: 'compaction' }>
 }) {
+  const t = useMessages()
   const { usedTokens, windowTokens } = state.context
   const percent = Math.round((100 * usedTokens) / Math.max(1, windowTokens))
   const label = `${usedTokens.toLocaleString()} / ${windowTokens.toLocaleString()} tokens`
   return (
     <div className="context-meter" title={label} data-high={percent >= 90} data-compacted={!!compaction}>
-      <progress aria-label="Context usage" max={windowTokens} value={usedTokens} aria-valuetext={label} />
+      <progress aria-label={t.contextUsage} max={windowTokens} value={usedTokens} aria-valuetext={label} />
       <span>{percent}%</span>
       <span className="context-count">
         {tokens(usedTokens)} / {tokens(windowTokens)}
@@ -29,7 +43,7 @@ export function ContextMeter({
         </span>
       )}
       {state.compactionFailed && (
-        <span className="danger" title="Compaction failed. Full context retained.">
+        <span className="danger" title={t.compactionFailed}>
           !
         </span>
       )}
@@ -46,26 +60,24 @@ export function Header({
   connection: UiState['connection']
   children?: ReactNode
 }) {
+  const t = useMessages()
   return (
     <header className="topbar">
       <strong title={title}>{title}</strong>
       {children}
       <span className="connection" data-status={connection}>
         <span className="dot" />
-        {
-          { connecting: 'Connecting', live: 'Connected', reconnecting: 'Reconnecting', closed: 'Disconnected' }[
-            connection
-          ]
-        }
+        {t.connection[connection]}
       </span>
     </header>
   )
 }
 
 export function ConnectionBanner({ connection }: Pick<UiState, 'connection'>) {
+  const t = useMessages()
   return connection === 'reconnecting' ? (
     <div role="status" className="banner">
-      Connection interrupted — reconnecting…
+      {t.disconnected}
     </div>
   ) : null
 }
@@ -82,6 +94,7 @@ export function useNow(active: boolean) {
 }
 
 export function ActivityLine({ ui }: { ui: UiState }) {
+  const t = useMessages()
   const { state, phaseAt } = ui
   const now = useNow(!!state?.busy)
   if (!state?.busy) return null
@@ -91,24 +104,25 @@ export function ActivityLine({ ui }: { ui: UiState }) {
     group?.kind === 'tools' ? group.items.findLast((item) => item.status === 'running') : undefined
   const remaining = Math.ceil(Math.max(0, (state.retry?.delayMs ?? 0) - elapsed) / 1000)
   const label = state.stopping
-    ? 'Stopping…'
+    ? t.stopping
     : {
-        idle: 'Starting…',
-        thinking: 'Thinking',
-        running_tool: tool?.title ?? 'Running a command',
-        awaiting_approval: 'Waiting for approval',
-        retrying: `Retrying in ${remaining}s`,
+        idle: t.starting,
+        thinking: t.thinking,
+        running_tool: tool?.title ?? t.runningCommand,
+        awaiting_approval: t.waiting,
+        retrying: t.retrying(remaining),
       }[state.phase]
   return (
     <div className="activity" role="status">
       <span className="dot" />
       <span>{label}</span>
-      {duration(elapsed)}
+      {duration(elapsed, t)}
     </div>
   )
 }
 
-export function Toasts({ message, dismiss }: { message: string; dismiss: (text: string) => void }) {
+export function Toasts({ message, dismiss }: { message: Notice; dismiss: (text: string) => void }) {
+  const t = useMessages()
   useEffect(() => {
     if (!message) return
     const timer = setTimeout(() => dismiss(''), 3000)
@@ -116,8 +130,8 @@ export function Toasts({ message, dismiss }: { message: string; dismiss: (text: 
   }, [message, dismiss])
   return message ? (
     <div role="status" className="toast">
-      {message}
-      <button type="button" aria-label="Dismiss" onClick={() => dismiss('')}>
+      {noticeText(t, message)}
+      <button type="button" aria-label={t.dismiss} onClick={() => dismiss('')}>
         <Icon name="close" />
       </button>
     </div>

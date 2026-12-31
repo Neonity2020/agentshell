@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createContext, useState } from 'react'
 import { apiFetch, apiRequest, errorMessage, post } from '../../lib/api'
+import { useMessages } from '../../lib/i18n'
+import { type Notice, noticeText } from '../../lib/messages'
 import { changesSchema, type SessionState, ticketResponseSchema, undoSchema } from '../../shared/protocol'
 import { Diff } from './Diff'
 import { Icon } from './Icon'
@@ -26,8 +28,9 @@ function Changes({
   state: SessionState
   disabled: boolean
   onView: (view: PanelView) => void
-  notify: (message: string) => void
+  notify: (message: Notice) => void
 }) {
+  const t = useMessages()
   const cache = useQueryClient()
   const [selected, setSelected] = useState('')
   const [undoing, setUndoing] = useState(false)
@@ -42,17 +45,12 @@ function Changes({
     void cache.invalidateQueries({ queryKey })
   }
   async function undo() {
-    if (
-      !window.confirm(
-        'Restore the entire workspace to the last checkpoint? This also discards manual edits and removes new, non-ignored files.',
-      )
-    )
-      return
+    if (!window.confirm(t.confirmUndo)) return
     setUndoing(true)
     try {
       const result = await post(`${path}/undo`, undoSchema)
       setSelected('')
-      notify(`Restored ${result.restored.length} · Removed ${result.removed.length}`)
+      notify({ restored: result.restored.length, removed: result.removed.length })
       refresh()
     } catch (cause) {
       notify(errorMessage(cause))
@@ -63,9 +61,9 @@ function Changes({
   return (
     <>
       <div className="changes-toolbar">
-        <span>{data ? `${data.files.length} changed ${data.files.length === 1 ? 'file' : 'files'}` : 'Changes'}</span>
+        <span>{data ? t.changedFiles(data.files.length) : t.changes}</span>
         <button type="button" disabled={isFetching || undoing} onClick={refresh}>
-          Refresh
+          {t.refresh}
         </button>
         {state.undoAvailable && data?.commit && data.files.length > 0 && (
           <button
@@ -74,20 +72,20 @@ function Changes({
             disabled={disabled || state.busy || isFetching || undoing}
             onClick={undo}
           >
-            {undoing ? 'Restoring…' : 'Undo'}
+            {undoing ? t.restoring : t.undo}
           </button>
         )}
       </div>
       {error ? (
         <p role="alert" className="danger">
-          {errorMessage(error)}
+          {noticeText(t, errorMessage(error))}
         </p>
       ) : !data ? (
-        <p className="muted">Comparing files…</p>
+        <p className="muted">{t.comparing}</p>
       ) : !data.commit ? (
-        <p className="muted">No checkpoint available for this turn.</p>
+        <p className="muted">{t.noCheckpoint}</p>
       ) : data.files.length === 0 ? (
-        <p className="muted">No changes since the last checkpoint.</p>
+        <p className="muted">{t.noChanges}</p>
       ) : (
         data.files.map(({ path: file, status, additions, deletions }) => (
           <div className="changed-file" key={file}>
@@ -96,7 +94,7 @@ function Changes({
               aria-expanded={selected === file}
               onClick={() => setSelected(selected === file ? '' : file)}
             >
-              <span data-kind={status} title={status}>
+              <span data-kind={status} title={t.fileStatus[status]}>
                 {status[0]?.toUpperCase()}
               </span>
               <span title={file}>{file}</span>
@@ -113,7 +111,7 @@ function Changes({
                     className="file-link"
                     onClick={() => onView({ tab: 'files', file: `./${file}` })}
                   >
-                    Preview file
+                    {t.previewFile}
                   </button>
                 )}
               </>
@@ -126,7 +124,8 @@ function Changes({
 }
 
 function FilePreview({ id, path, file }: Workspace & { file: string }) {
-  const [failure, setFailure] = useState('')
+  const t = useMessages()
+  const [failure, setFailure] = useState<Notice>('')
   const { data, error, isFetching, refetch } = useQuery({
     queryKey: ['workspace', id, 'file', file],
     queryFn: async ({ signal }) => {
@@ -150,17 +149,17 @@ function FilePreview({ id, path, file }: Workspace & { file: string }) {
       <div className="changes-toolbar">
         <span title={file}>{file}</span>
         <button type="button" onClick={() => refetch()} disabled={isFetching}>
-          Refresh
+          {t.refresh}
         </button>
         {data !== undefined && (
           <button type="button" onClick={openOriginal}>
-            Open original
+            {t.openOriginal}
           </button>
         )}
       </div>
       {(failure || error) && (
         <p className="danger" role="alert">
-          {failure || errorMessage(error)}
+          {noticeText(t, failure || errorMessage(error))}
         </p>
       )}
       {typeof data === 'string' ? (
@@ -168,7 +167,7 @@ function FilePreview({ id, path, file }: Workspace & { file: string }) {
       ) : data ? (
         <PreviewImage file={file} blob={data} />
       ) : (
-        isFetching && <p className="muted">Loading file…</p>
+        isFetching && <p className="muted">{t.loadingFile}</p>
       )}
     </>
   )
@@ -187,19 +186,20 @@ export function ChangesPanel({
   view: PanelView
   onView: (view?: PanelView) => void
   disabled: boolean
-  notify: (message: string) => void
+  notify: (message: Notice) => void
 }) {
+  const t = useMessages()
   const { id } = state
   return (
-    <aside className="changes-panel" id="workspace-panel" aria-label="Workspace">
+    <aside className="changes-panel" id="workspace-panel" aria-label={t.workspace}>
       <div className="panel-tabs">
         <button type="button" aria-pressed={view.tab === 'changes'} onClick={() => onView({ tab: 'changes' })}>
-          Changes
+          {t.changes}
         </button>
         <button type="button" aria-pressed={view.tab === 'files'} onClick={() => onView({ tab: 'files', file: '' })}>
-          Files
+          {t.files}
         </button>
-        <button type="button" aria-label="Close workspace" onClick={() => onView()}>
+        <button type="button" aria-label={t.closeWorkspace} onClick={() => onView()}>
           <Icon name="close" />
         </button>
       </div>
@@ -220,12 +220,12 @@ export function ChangesPanel({
                 name="file"
                 key={view.file}
                 defaultValue={view.file}
-                aria-label="File path"
+                aria-label={t.filePath}
                 required
-                placeholder="Path in workspace"
+                placeholder={t.pathPlaceholder}
                 spellCheck={false}
               />
-              <button type="submit">Preview</button>
+              <button type="submit">{t.preview}</button>
             </form>
             {view.file && <FilePreview key={view.file} id={id} path={path} file={view.file} />}
           </>
