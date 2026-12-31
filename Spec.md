@@ -1017,7 +1017,8 @@ Windows 下 `bun run package:win` 生成 `release/AgentShell-win32-x64/` 与同�
 `taskkill /PID <pid> /T /F` 停止服务进程树。打包脚本仅用 devDependencies 中的 `rcedit` 与 `png-to-ico`
 写入 exe 图标和版本资源；打包产物未签名，首次运行可能触发 SmartScreen 提示。`bun run smoke:desktop:win`
 用临时 home 与 Electron 用户目录启动打包产物，验证内嵌运行时、界面、一次离线回合、托盘隐藏、服务复用和彻底退出。
-macOS 下 `bun run package:mac` 按当前 Bun 架构（arm64 或 x64）构建，校验 Electron 与 Bun 的架构一致。
+macOS 下 `bun run package:mac` 按当前 Bun 架构（arm64 或 x64）构建。
+用 `lipo <文件> -verify_arch <架构>` 确认 Electron 与 Bun 均包含目标架构，兼容 Intel 构建机的 Xcode 26。
 产物为 `release/AgentShell-<version>-mac-<arch>/AgentShell.app` 及同名目录旁的 ZIP、DMG。
 主应用 ID 为 `com.agentshell.desktop`，版本取自 package.json，保留 Electron 的最低系统版本。
 主程序、图标和 Helper 使用 AgentShell 品牌；`Contents/Resources/{app,server,web,runtime}` 复用 Windows 布局，

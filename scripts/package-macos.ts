@@ -107,8 +107,8 @@ function notarize(archive: string, target: string, profile: string) {
 }
 
 console.log('[package:mac] preparing', name, identity ? '(Developer ID + notarization)' : '(local ad-hoc signature)')
-run('lipo', '-verify_arch', arch, join(electron, 'Contents', 'MacOS', 'Electron'))
-run('lipo', '-verify_arch', arch, process.execPath)
+run('lipo', join(electron, 'Contents', 'MacOS', 'Electron'), '-verify_arch', arch)
+run('lipo', process.execPath, '-verify_arch', arch)
 mkdirSync(releaseRoot, { recursive: true })
 const work = mkdtempSync(join(releaseRoot, '.mac-'))
 const stage = join(work, 'stage')
