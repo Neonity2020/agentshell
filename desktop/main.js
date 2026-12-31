@@ -175,7 +175,8 @@ async function connect() {
   const { stdout } = await promisify(execFile)(bunExecutable, [entry, '--background'], {
     cwd: packaged ? process.resourcesPath : root,
     env: { ...process.env, AGENTSHELL_STATIC_DIR: staticDir },
-    timeout: 40_000,
+    // Rosetta can spend most of the normal startup budget translating a newly installed Bun.
+    timeout: packaged && isMac && app.runningUnderARM64Translation ? 90_000 : 40_000,
     windowsHide: true,
     maxBuffer: 1024 * 1024,
   })

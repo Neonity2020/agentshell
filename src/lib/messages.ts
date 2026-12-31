@@ -231,7 +231,7 @@ export const en = {
     'Use a value above 0 and up to 1. At 0.7, earlier messages are summarized when usage exceeds 70% of the window.',
   summaryModel: 'Summary model (optional)',
   summaryHelp: 'The summary model must use the session’s provider. Otherwise the session model handles summaries.',
-  providers: 'Providers',
+  providers: 'Built-in providers',
   providerHelp:
     'Enter the environment variable name only. Keep keys in the server environment or private auth.json file.',
   keyEnv: 'Configured via environment variable',
@@ -278,7 +278,7 @@ export const en = {
   startChat: 'Start chatting',
   notices: {
     keySaved: 'DeepSeek API Key saved',
-    keyRemoved: 'Saved DeepSeek API Key removed',
+    keyRemoved: 'Saved API key removed',
     missingKey: 'Paste your DeepSeek API Key before saving.',
     invalidModel: 'Enter a provider and model ID, such as provider/model.',
     invalidModels: 'Use provider/model for each model ID.',
@@ -524,7 +524,7 @@ const zhCN: Messages = {
   thresholdHelp: '阈值应大于 0 且不超过 1。设为 0.7 时，用量超过窗口的 70% 就会对早期消息生成摘要。',
   summaryModel: '摘要模型（可选）',
   summaryHelp: '摘要模型须与会话模型使用同一服务商，否则将使用会话模型生成摘要。',
-  providers: '模型服务商',
+  providers: '内置模型服务商',
   providerHelp: '只填写环境变量名。请将密钥保存在服务端环境变量或私有的 auth.json 文件中。',
   keyEnv: '已通过环境变量配置',
   keyFile: '已保存到 auth.json（权限 0600）',
@@ -570,7 +570,7 @@ const zhCN: Messages = {
   startChat: '开始对话',
   notices: {
     keySaved: '已保存 DeepSeek API 密钥',
-    keyRemoved: '已移除保存的 DeepSeek API 密钥',
+    keyRemoved: '已移除保存的 API 密钥',
     missingKey: '请先粘贴 DeepSeek API 密钥再保存。',
     invalidModel: '请按 provider/model 格式输入服务商和模型 ID。',
     invalidModels: '每个模型 ID 都须使用 provider/model 格式。',

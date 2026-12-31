@@ -26,6 +26,9 @@ export type ErrorBody = z.infer<typeof errorBodySchema>
 export const pingSchema = z.object({ ok: z.literal(true), version: z.string().min(1) })
 export type PingResponse = z.infer<typeof pingSchema>
 
+export const builtinProviders: readonly string[] = ['deepseek', 'anthropic', 'openai']
+export const providerProtocol = z.enum(['openai', 'openai-responses', 'anthropic'])
+export const providerPaths = { openai: '/chat/completions', 'openai-responses': '/responses', anthropic: '/messages' }
 const providerName = z
   .string()
   .trim()
@@ -42,14 +45,31 @@ export const providerUrlSchema = z.url({ protocol: /^https?$/ }).refine((value) 
   const url = URL.parse(value)
   return url !== null && !url.username && !url.password && !/[?#]/.test(value)
 })
+export const customBaseUrlSchema = providerUrlSchema.refine((value) => {
+  if (/[\s\\]/.test(value) || /^https?:\/\/@/i.test(value)) return false
+  const path = URL.parse(value)?.pathname.replace(/\/+$/, '')
+  return path !== undefined && !Object.values(providerPaths).some((suffix) => path.endsWith(suffix))
+})
 const providerConfig = z.strictObject({
   apiKeyEnv: z
     .string()
     .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
     .optional(),
   baseURL: providerUrlSchema.nullish(),
-  compatible: z.literal('openai').optional(),
+  compatible: providerProtocol.optional(),
+  modelId: modelRefSchema.shape.id.optional(),
 })
+// Record parsing skips __proto__ before the key schema can reject it.
+const providers = z
+  .unknown()
+  .refine((value) => !value || !Object.hasOwn(value, '__proto__'))
+  .pipe(z.record(providerName, providerConfig))
+  .refine((items) =>
+    builtinProviders.every((name) => {
+      const config = items[name]
+      return !config?.modelId && (!config?.compatible || config.compatible === 'openai')
+    }),
+  )
 export const credentialSourceSchema = z.enum(['env', 'file'])
 export type CredentialSource = z.infer<typeof credentialSourceSchema>
 export const settingsSchema = z.strictObject({
@@ -59,18 +79,31 @@ export const settingsSchema = z.strictObject({
   contextWindow: z.int().positive(),
   compactionThreshold: z.number().positive().max(1),
   compactionModel: modelRefSchema.optional(),
-  providers: z.record(providerName, providerConfig),
+  providers,
   credentials: z.record(providerName, credentialSourceSchema).optional(),
 })
 export type Settings = z.infer<typeof settingsSchema>
 export const updateSettingsSchema = settingsSchema
   .omit({ credentials: true })
   .partial()
-  .extend({ compactionModel: modelRefSchema.nullish() })
+  .extend({
+    compactionModel: modelRefSchema.nullish(),
+    // Incomplete legacy providers must still load so the user can repair them.
+    providers: providers
+      .refine((items) =>
+        Object.entries(items).every(
+          ([name, config]) =>
+            builtinProviders.includes(name) ||
+            (config.compatible && customBaseUrlSchema.safeParse(config.baseURL).success),
+        ),
+      )
+      .optional(),
+  })
 export type SettingsUpdate = z.infer<typeof updateSettingsSchema>
 export const setCredentialSchema = z.strictObject({
   provider: providerName,
   apiKey: z.string().trim().min(1).max(512).nullable(),
+  baseURL: customBaseUrlSchema.optional(),
 })
 export type SetCredentialInput = z.infer<typeof setCredentialSchema>
 export const switchModelSchema = z.strictObject({ model: modelRefSchema })

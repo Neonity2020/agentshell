@@ -58,8 +58,37 @@
   font-size: 13px;
   font-weight: 500;
 }
+.provider-intro {
+  display: flex;
+  gap: var(--pad);
+  flex-wrap: wrap;
+  align-items: center;
+}
+.provider-intro p {
+  flex: 1 1 320px;
+  margin: 0;
+}
+.credential-status {
+  overflow-wrap: anywhere;
+}
+.setup-dialog.provider-dialog {
+  width: min(620px, 94%);
+}
+.provider-dialog fieldset {
+  margin: 0;
+  padding-bottom: var(--gap);
+}
+.provider-dialog .field-pair {
+  margin-block: var(--pad);
+}
 .settings-form details .field-pair {
   margin-block: var(--pad) var(--gap);
+}
+.provider-dialog legend {
+  margin-bottom: 0;
+}
+.provider-dialog .danger {
+  color: var(--danger);
 }
 .settings-form .compatible {
   display: flex;
@@ -208,6 +237,7 @@
   justify-content: flex-end;
   margin-top: var(--pad);
 }
+.provider-intro .save,
 .form-actions .save,
 .setup-card-actions .save,
 .setup-actions .save {
@@ -216,6 +246,8 @@
   color: var(--shadow);
   padding: 8px var(--pad);
 }
+.provider-intro .save:hover:not(:disabled),
+.provider-intro .save:focus-visible:not(:disabled),
 .form-actions .save:hover:not(:disabled),
 .form-actions .save:focus-visible:not(:disabled),
 .setup-card-actions .save:hover:not(:disabled),

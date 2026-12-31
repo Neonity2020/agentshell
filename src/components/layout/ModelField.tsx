@@ -21,14 +21,12 @@ export function ModelField({
   model,
   models,
   optional = false,
-  onChange,
 }: {
   name: string
   label: string
   model?: ModelRef
   models: ModelRef[]
   optional?: boolean
-  onChange?: (text: string) => void
 }) {
   const t = useMessages()
   return (
@@ -42,7 +40,6 @@ export function ModelField({
         placeholder={optional ? t.useSessionModel : 'provider/model'}
         autoComplete="off"
         spellCheck={false}
-        onChange={(event) => onChange?.(event.target.value)}
       />
       <datalist id={`${name}-models`}>
         {models.map((m) => (

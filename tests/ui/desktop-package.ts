@@ -1,33 +1,42 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron } from 'playwright'
 import pkg from '../../package.json'
-import { serverIdentity } from '../../src/server/ready'
-import { pingSchema, sessionListSchema } from '../../src/shared/protocol'
+import { readPrivateJson } from '../../src/server/fs'
+import { serverIdentity, serverToken } from '../../src/server/ready'
+import { pingSchema, sessionListSchema, sessionOpenSchema } from '../../src/shared/protocol'
 
-/**
- * Smoke test for the self-contained Windows build produced by `bun run package:win`:
- *   bun run smoke:desktop:win
- * It boots AgentShell.exe with an isolated home and user-data directory, never the real ~/.agentshell.
- */
-if (process.platform !== 'win32') throw new Error('smoke:desktop:win runs only on Windows.')
+const isMac = process.platform === 'darwin'
+const target = process.argv[2] ?? process.platform
+if (target !== process.platform || (!isMac && process.platform !== 'win32'))
+  throw new Error('Run smoke:desktop:mac on macOS or smoke:desktop:win on Windows.')
 
-const root = resolve(import.meta.dir, '../..')
-const appDir = process.env.AGENTSHELL_PACKAGE_DIR
-  ? resolve(process.env.AGENTSHELL_PACKAGE_DIR)
-  : join(root, 'release', 'AgentShell-win32-x64')
-const exe = join(appDir, 'AgentShell.exe')
+const name = isMac ? `AgentShell-${pkg.version}-mac-${process.arch}` : 'AgentShell-win32-x64'
+const appDir = realpathSync.native(
+  process.env.AGENTSHELL_PACKAGE_DIR ?? resolve(import.meta.dir, '../../release', name),
+)
+const contents = isMac ? join(appDir, 'AgentShell.app', 'Contents') : appDir
+const resources = join(contents, isMac ? 'Resources' : 'resources')
+const exe = join(contents, isMac ? 'MacOS/AgentShell' : 'AgentShell.exe')
+const runtime = isMac ? 'runtime/bun' : 'runtime/bun.exe'
 for (const resource of [
-  'resources/app/main.js',
-  'resources/app/preload.cjs',
-  'resources/app/icon.ico',
-  'resources/server/main.js',
-  'resources/runtime/bun.exe',
-  'resources/web/index.html',
+  'app/main.js',
+  'app/preload.cjs',
+  'app/icon.png',
+  isMac ? 'icon.icns' : 'app/icon.ico',
+  'server/main.js',
+  runtime,
+  'web/index.html',
 ]) {
-  assert(existsSync(join(appDir, resource)), `Missing packaged resource: ${resource}`)
+  assert(existsSync(join(resources, resource)), `Missing packaged resource: ${resource}`)
+}
+assert(!existsSync(join(resources, 'default_app.asar')))
+if (isMac) {
+  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', join(appDir, 'AgentShell.app')])
+  execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, runtime)])
 }
 
 const temp = realpathSync(mkdtempSync(join(tmpdir(), 'agentshell-package-')))
@@ -37,7 +46,8 @@ mkdirSync(home)
 mkdirSync(userData)
 writeFileSync(join(userData, 'desktop-state.json'), JSON.stringify({ locale: 'en' }), { mode: 0o600 })
 const record = join(home, 'server.json')
-const server = () => serverIdentity.parse(JSON.parse(readFileSync(record, 'utf8')))
+const serverFile = serverIdentity.extend({ token: serverToken })
+const server = () => serverFile.parse(readPrivateJson(record))
 
 // A loopback Anthropic-compatible stream proves the bundled server, provider SDK, tools and shell work together.
 const messageStart = {
@@ -105,21 +115,22 @@ const launch = () =>
     args: [`--user-data-dir=${userData}`],
     env: {
       ...process.env,
+      HOME: temp,
+      USERPROFILE: temp,
+      ...(isMac ? { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' } : {}),
       AGENTSHELL_HOME: home,
+      AGENTSHELL_PORT: '0',
+      AGENTSHELL_HOST: '127.0.0.1',
+      AGENTSHELL_BUN: join(temp, 'missing-bun'),
       AGENTSHELL_STATIC_DIR: '-',
-      DEEPSEEK_API_KEY: 'packaged-smoke-key',
+      DEEPSEEK_API_KEY: crypto.randomUUID(),
     },
-    timeout: 30_000,
+    // A cold Rosetta launch may translate both Electron and the bundled Bun before Playwright attaches.
+    timeout: isMac ? 120_000 : 30_000,
   })
 
-const exited = (desktop: Awaited<ReturnType<typeof launch>>) =>
-  new Promise<void>((done) => {
-    const child = desktop.process()
-    if (child.exitCode !== null) done()
-    else child.once('exit', () => done())
-  })
-
-async function clickMenu(desktop: Awaited<ReturnType<typeof launch>>, label: string) {
+async function quit(desktop: Awaited<ReturnType<typeof launch>>, label: string) {
+  const child = desktop.process()
   await desktop.evaluate(({ Menu }, wanted) => {
     for (const top of Menu.getApplicationMenu()?.items ?? []) {
       const item = top.submenu?.items.find((entry) => entry.label === wanted)
@@ -130,6 +141,8 @@ async function clickMenu(desktop: Awaited<ReturnType<typeof launch>>, label: str
     }
     throw new Error(`Menu item not found: ${wanted}`)
   }, label)
+  await waitFor(() => child.exitCode !== null, 10_000)
+  assert.equal(child.exitCode, 0)
 }
 
 function alive(pid: number) {
@@ -151,17 +164,18 @@ async function waitFor(check: () => boolean, timeoutMs: number) {
 }
 
 let desktop: Awaited<ReturnType<typeof launch>> | undefined
-let serverPid = 0
+let serverPid: number | undefined
 try {
   desktop = await launch()
   const page = await desktop.firstWindow({ timeout: 30_000 })
   page.setDefaultTimeout(15_000)
   await page.getByText('Connected', { exact: true }).waitFor()
-  assert.equal(await page.evaluate(() => window.agentShell?.platform), 'win32')
+  assert.equal(await page.evaluate(() => window.agentShell?.platform), process.platform)
   assert.equal(await page.locator('html').getAttribute('lang'), 'en')
   assert(!page.url().includes('token'))
   assert.equal(await desktop.evaluate(({ app }) => app.isPackaged), true)
 
+  assert.equal(await desktop.evaluate(({ app }) => app.getVersion()), pkg.version)
   const first = server()
   serverPid = first.pid
   assert.equal(first.version, pkg.version)
@@ -175,8 +189,7 @@ try {
   assert.equal(fallback.headers.get('cache-control'), 'no-store')
   const ping = pingSchema.parse(await (await fetch(`${origin}/api/ping`)).json())
   assert.equal(ping.version, pkg.version)
-  const { token } = JSON.parse(readFileSync(record, 'utf8'))
-  const headers = { authorization: `Bearer ${token}` }
+  const headers = { authorization: `Bearer ${first.token}` }
   const listed = await fetch(`${origin}/api/sessions?limit=50`, { headers })
   assert.equal(listed.status, 200)
   sessionListSchema.parse(await listed.json())
@@ -187,31 +200,32 @@ try {
   await message.press('Enter')
   await page.waitForURL('**/s/*')
   await page.getByText('Packaged check complete.').waitFor({ timeout: 30_000 })
+  await page.getByRole('button', { name: 'Send', exact: true }).waitFor()
   assert.equal(modelCalls, 2)
   assert.equal(sawToolResult, true)
   const sessions = sessionListSchema.parse(await (await fetch(`${origin}/api/sessions?limit=50`, { headers })).json())
   const sessionId = sessions.sessions[0]?.id
   assert(sessionId)
-  const open = await (await fetch(`${origin}/api/sessions/${sessionId}`, { headers })).json()
-  assert.equal(open.history.find((event: { type: string }) => event.type === 'turn_end')?.status, 'done')
-  assert(
-    open.history.find((event: { type: string }) => event.type === 'tool_end')?.output?.includes('packaged-shell-ok'),
-  )
+  const open = sessionOpenSchema.parse(await (await fetch(`${origin}/api/sessions/${sessionId}`, { headers })).json())
+  assert.equal(open.history.find((event) => event.type === 'turn_end')?.status, 'done')
+  assert(open.history.find((event) => event.type === 'tool_end')?.output.includes('packaged-shell-ok'))
 
-  // The daemon must be the bundled Bun running the bundled server, not a globally installed runtime or repo file.
-  const ps = Bun.spawn(
-    [
-      join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      '-NoProfile',
-      '-Command',
-      `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); (Get-CimInstance Win32_Process -Filter "ProcessId=${first.pid}").CommandLine`,
-    ],
-    { stdout: 'pipe', stderr: 'pipe', windowsHide: true },
-  )
-  const command = (await new Response(ps.stdout).text()).trim()
-  assert.equal(await ps.exited, 0)
-  assert(command.toLowerCase().includes(join(appDir, 'resources', 'runtime', 'bun.exe').toLowerCase()), command)
-  assert(command.toLowerCase().includes(join(appDir, 'resources', 'server', 'main.js').toLowerCase()), command)
+  // Check the actual daemon, since a local development runtime could otherwise mask a broken package.
+  const command = isMac
+    ? execFileSync('/bin/ps', ['-ww', '-p', String(first.pid), '-o', 'command='], { encoding: 'utf8' })
+    : execFileSync(
+        join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        [
+          '-NoProfile',
+          '-Command',
+          '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); ' +
+            `(Get-CimInstance Win32_Process -Filter "ProcessId=${first.pid}").CommandLine`,
+        ],
+        { encoding: 'utf8', windowsHide: true },
+      )
+  for (const file of [runtime, 'server/main.js']) {
+    assert(command.toLowerCase().includes(join(resources, file).toLowerCase()), `Daemon did not use packaged ${file}`)
+  }
 
   // Closing the window hides it; the background server keeps running.
   const hidden = await desktop.evaluate(({ BrowserWindow }) => {
@@ -227,8 +241,7 @@ try {
   assert(!rawState.includes('token'))
 
   // A normal quit closes the app but leaves the daemon for running work.
-  await clickMenu(desktop, 'Quit AgentShell')
-  await exited(desktop)
+  await quit(desktop, 'Quit AgentShell')
   desktop = undefined
   await new Promise((done) => setTimeout(done, 300))
   assert.equal(alive(first.pid), true)
@@ -240,8 +253,15 @@ try {
   await second.getByText('Connected', { exact: true }).waitFor()
   assert.equal(server().pid, first.pid)
   assert.equal(server().port, first.port)
-  await clickMenu(desktop, 'Quit AgentShell Completely')
-  await exited(desktop)
+  await second.locator(`a[href="/s/${sessionId}"]`).click()
+  await second.getByText('Packaged check complete.').waitFor()
+  const followUp = second.getByRole('textbox', { name: 'Message' })
+  await followUp.fill('Continue after reopening')
+  await followUp.press('Enter')
+  await second.getByText('Packaged check complete.').nth(1).waitFor()
+  await second.getByRole('button', { name: 'Send', exact: true }).waitFor()
+  assert.equal(modelCalls, 3)
+  await quit(desktop, 'Quit AgentShell Completely')
   desktop = undefined
   await waitFor(() => !alive(first.pid), 10_000)
   serverPid = 0
@@ -256,6 +276,7 @@ try {
 } finally {
   model.stop(true)
   if (desktop) await desktop.close().catch(() => {})
+  if (serverPid === undefined && existsSync(record)) serverPid = server().pid
   if (serverPid && alive(serverPid)) {
     try {
       process.kill(serverPid, 'SIGKILL')
