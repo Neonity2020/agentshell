@@ -4,11 +4,13 @@ import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 import { createApp } from '../../src/server/app'
 import { fixture } from '../agent/fixture'
+import { checkCollections } from './collections'
 
 const write = (path: string) => ({ name: 'write', input: { path, content: 'Hello from AgentShell!\n' } })
 const finishStep = Promise.withResolvers<void>()
 const finishScroll = Promise.withResolvers<void>()
 const finishReduced = Promise.withResolvers<void>()
+const finishFollowUp = Promise.withResolvers<void>()
 const paragraphs = Array.from({ length: 75 }, (_, i) => `Paragraph ${i} · 文字 🌈`).join('\n\n')
 const gif = 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
 using f = fixture([
@@ -44,6 +46,7 @@ using f = fixture([
   { text: 'Saved in Atlas.' },
   { toolCalls: [{ name: 'read', input: { path: 'shared.txt' } }] },
   { text: 'Found in Atlas.' },
+  { text: 'Checked again.', wait: finishFollowUp.promise },
 ])
 writeFileSync(join(f.home, 'config.json'), JSON.stringify({ approvalMode: 'ask', defaultModel: f.input.model }))
 const longLine = 'abcdef'.repeat(5500)
@@ -199,6 +202,7 @@ try {
   assert.equal(sent, 0)
   subscribe.resolve()
   await page.getByText('Please try again.').waitFor()
+  await page.locator('.session a[aria-current="page"]').waitFor()
   assert.equal(sent, 1)
   assert.equal(await message.inputValue(), 'Create a greeting file.\nUse hello.txt.')
   await button('Dismiss').click()
@@ -562,39 +566,11 @@ try {
   const id = new URL(current).pathname.split('/').at(-1)
   assert(id && existsSync(join(f.home, 'trash', id)))
   assert(!existsSync(join(f.home, 'sessions', id)))
-  await picker.click()
-  const name = page.getByLabel('New bot name')
-  await name.fill('../invalid')
-  await button('Use bot').click()
-  await page.getByText(/Start with a letter/).waitFor()
-  await name.fill('Atlas')
-  await button('Use bot').click()
-  await page.locator('a.new-session').click()
-  assert.equal(await picker.innerText(), 'Bots · Atlas')
-  await message.fill('Save a file')
-  await message.press('Enter')
-  await log.getByText('Saved in Atlas.').waitFor()
-  const workspace = join(f.home, 'bots', 'Atlas')
-  assert(existsSync(join(workspace, 'shared.txt')) && !existsSync(join(f.cwd, 'shared.txt')))
-  await page.reload()
-  await connected()
-  await page.locator('a.new-session').click()
-  assert.equal(await picker.innerText(), 'Bots · Atlas')
-  await picker.click()
-  assert.equal(await button(workspace).count(), 0)
-  await button('Default').click()
-  await picker.click()
-  await button('Atlas').click()
-  await message.fill('Read the saved file')
-  await message.press('Enter')
-  await log.getByText('Found in Atlas.').waitFor()
-  assert.equal(await log.locator('.user-message').count(), 1)
-  assert.equal(await page.locator('.project').filter({ hasText: 'Bots · Atlas' }).locator('.session').count(), 2)
-  const result = f.provider.requests.at(-1)?.messages.at(-1)?.parts[0]
-  assert(result?.type === 'tool_result' && result.output.includes('Hello from AgentShell!'))
+  await checkCollections(page, f, finishFollowUp.resolve)
   assert.equal(errors, 0)
-  console.log('Browser smoke passed for chat, reconnect, settings, diffs, images, sessions and shared bot files.')
+  console.log('Browser smoke passed for chat, reconnect, settings, diffs, images, sessions and bot collections.')
 } finally {
+  finishFollowUp.resolve()
   await browser.close()
   await api.close()
 }

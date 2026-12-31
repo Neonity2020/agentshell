@@ -178,6 +178,7 @@ function Index() {
     setSending(true)
     try {
       const sessionId = await createSession(target, message)
+      void refetch()
       await navigate({ to: '/s/$sessionId', params: { sessionId } })
       window.agentShell?.saveDraft('new', '', message.text)
     } catch (error) {

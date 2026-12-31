@@ -174,6 +174,8 @@ try {
   await page.waitForURL('**/s/*')
   await connected()
   await hasDraft('')
+  await page.getByRole('heading', { name: 'Bot collections' }).waitFor()
+  await page.getByRole('button', { name: '小助手, 1 session', expanded: true }).waitFor()
   assert.equal(posts, 1)
   const path = new URL(page.url()).pathname
   await message.fill('Unsent text')
@@ -228,6 +230,8 @@ try {
     languages?.items.find((item) => item.label === '简体中文')?.click()
   })
   await page.getByLabel('上下文用量').waitFor()
+  await page.getByRole('heading', { name: 'Bot 合集' }).waitFor()
+  await page.getByRole('button', { name: '小助手，1 个会话', expanded: true }).waitFor()
   assert.equal(await page.getByRole('textbox', { name: '消息' }).inputValue(), 'Unsent text')
   assert.equal(await page.evaluate(() => performance.timeOrigin), origin)
   assert.equal(newStreams, 0)

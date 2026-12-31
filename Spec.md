@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.11 · 状态：新会话默认使用独立的 Bots 工作空间
+> 版本：v1.12 · 状态：侧边栏按 Bot 展示可折叠的会话合集
+>
+> **v1.12**：同一 Bot 的未归档会话组成一个合集，显示名称和会话数，支持展开、收起和搜索。
+> 项目和旧会话仍按目录展示。沿用原有会话列表接口和存储格式。
 >
 > **v1.11**：未指定项目时，Web、桌面端和 CLI 使用所选 Bot 的工作空间。同一 Bot 的会话共享文件，聊天记录彼此独立。
 > 显式选择项目或指定 `cwd` 时继续使用项目目录。旧会话保持原目录，HTTP 路径、工具名和 SSE 事件名不变。
@@ -971,7 +974,7 @@ Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位�
 首次发送前经设置页返回或再次点击新建会话也保留该选择。选择只在当前页面内存中保存。`lastFolder` 仅作为项目候选项。
 选择器可通过名称使用新 Bot 或切换已有 Bot，首次发送创建其工作目录。打开目录命令只为本次新会话选中该项目。
 桌面端保存和恢复最近项目时，按实际路径排除 Bots 根目录、子目录及指向它们的链接。无效选择保留原有最近项目。
-侧栏按 Bot 或项目分组。会话输入框显示 Bot 名或项目名，悬停可查看真实路径。
+侧栏分为「Bot 合集」和「项目」（§11.6）。会话输入框显示 Bot 名或项目名，悬停可查看真实路径。
 每 60 秒检查一次 ping 和原服务进程，连续两次失败或版本变化后，在空闲时重新启动或连接，不重发写请求。保留当前会话路径。
 按会话在桌面进程内存中暂存草稿文本，刷新和换端口重连后可恢复，发送成功后清除，退出应用后丢弃。
 等待发送结果时切走会话，成功后仍清除已发送的草稿，失败时保留。
@@ -1090,7 +1093,7 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 
 | 组件 | 行为 |
 |---|---|
-| `AppShell` | 左：`Sidebar`（New / 会话列表，按 cwd 分组）；中：`<Transcript>` + `<Composer>`；顶部 `Header`（标题、模型、`ContextMeter`、连接状态） |
+| `AppShell` | 左：`Sidebar`（新建、搜索、Bot 合集和项目）；中：`<Transcript>` + `<Composer>`；顶部 `Header`（标题、模型、`ContextMeter`、连接状态） |
 | `Transcript` | 渲染 `items`；`role="log"` `aria-live="polite"`；自动滚动逻辑（§11.5） |
 | `UserMessage` | 气泡，右对齐；显示 `queued` 标记；图片缩略图 |
 | `AssistantMessage` | Markdown（GFM）；代码块带复制 + 换行切换；流式中显示光标 |
@@ -1107,8 +1110,17 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 | `DeepSeekSetup` | 欢迎页 `/` 在默认模型为 `deepseek` 且未配置凭据时显示非阻塞引导卡片；3 步原生对话框向导（获取 Key → 隐藏输入并原子写入 `auth.json`（0600）→ 就绪） |
 | `Toasts` | 错误 / 成功提示（`role="status"`），3 秒自动消失，可手动关 |
 
+**侧栏**：通过 §9.4 的 `limit` 读取全部未归档会话摘要，不受默认 50 条限制。按 `bot` 名称各显示一个合集，
+标明会话数；没有 `bot` 的项目和旧会话单独按 `cwd` 分组。各区内分组和组内会话均按最近活动排序。
+合集可用鼠标或键盘独立展开和收起。任一会话运行时，折叠的合集显示运行指示，展开后标在相应会话上。
+当前会话每轮通过事件流更新运行指示。页面可见且列表中有其他运行中的会话时，每 3 秒刷新列表，
+后台任务全部结束后停止轮询。打开会话时展开所属合集并高亮当前会话。
+折叠不影响正在进行的任务和搜索。新会话创建成功后立即刷新列表，不依赖首条消息发送成功。
+删除单条会话后更新数量，空合集隐藏，保留 Bot 文件和选择器入口。
+
 **键盘**：`Enter` / `Mod+Enter` / `Shift+Enter`（见上）；`Esc` 优先关闭弹层、右侧面板，再停止当前 turn。
-`Mod+K` 按标题或目录过滤最近 50 个会话，侧栏提供快捷键表。删除前确认，移入 trash 后若正在查看该会话则回首页。
+`Mod+K` 按标题、Bot 名或目录过滤未归档会话。选中结果时，已打开的侧栏滚动到对应会话，重复选中当前会话也一样。
+侧栏提供快捷键表。删除前确认，移入 trash 后若正在查看该会话则回首页。
 
 **主题**：在设置页「界面」区块切换，`data-theme="dark"|"light"`（默认 dark，可切换浅色或跟随系统，即时生效并保存在浏览器本地），所有颜色走 `--bg / --fg / --muted / --border / --accent / --danger / --ok` CSS 变量。
 
@@ -1190,6 +1202,7 @@ const fake = scriptedProvider([
 | 范围 | 用例 |
 |---|---|
 | Bots 工作空间 | 同名共享文件、异名隔离、默认名称大小写冲突、工作目录列表、写入和快照撤销、重新打开和删除保留文件、显式项目和旧会话兼容、CLI 选择 Bot、桌面最近项目排除 Bot 目录和浏览器选择器 |
+| Bot 合集 | 按 Bot 计数与排序、超过 50 条、排除归档、同名项目分离、独立折叠、搜索定位当前会话、追问和切换会话时的运行指示、首条消息失败仍可见、删除后更新、桌面中英文切换 |
 | `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；`maxSteps`：最后一步的 tool_call 不执行、补 `step_limit` 结果。**队列去向**：turn 以 `done`/`max_steps` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
 | `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |
 | `pricing` | 未配置模型返回 `0`；标准 `inputPerM` + `outputPerM` 计算；`cachedPerM` / `cacheWritePerM` 从 `inputTokens` 扣除并在缺省时回退 `inputPerM`；缓存读/写超过 `inputTokens` 时夹取不为负；部分字段配置与 schema 拒绝负数/非有限数/未知键/原型键；`resolveModelPrice` 忽略原型属性 |

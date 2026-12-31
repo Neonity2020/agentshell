@@ -24,6 +24,11 @@ or enter a name and click **Use bot**. On case-insensitive filesystems, use the 
 The picker remembers your choice while you navigate the app. Sending the first message creates
 `$AGENTSHELL_HOME/bots/<name>/`. Use **New session** to start another conversation with the same bot.
 
+Under **Bot collections** in the sidebar, select a bot to expand or collapse its chats. Each collection shows
+the number of unarchived chats, with the most recently active chats first. A dot on a collapsed collection means
+a chat is running. Press **Ctrl/⌘ + K** to search by title, bot name or project path, even in collapsed collections.
+Project chats appear separately under **Projects**.
+
 Chats with the same bot share working files, including changes made by other chats. They have separate conversations,
 attachments, approvals and tool outputs. Undo restores the entire shared folder to the selected checkpoint, including
 later edits from other chats. Deleting a chat leaves the bot and its files in place.

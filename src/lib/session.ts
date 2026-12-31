@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { z } from 'zod'
 import {
   createdSessionSchema,
   DEFAULT_BOT,
@@ -88,10 +89,13 @@ export function useSettings() {
   })
 }
 
-export function useSessions() {
+export function useSessions(streamingId?: string) {
   return useQuery({
     queryKey: ['sessions'],
-    queryFn: ({ signal }) => apiFetch(sessions, sessionListSchema, { signal }),
+    queryFn: ({ signal }) => apiFetch(`${sessions}?limit=${Number.MAX_SAFE_INTEGER}`, sessionListSchema, { signal }),
+    // Only the open chat receives turn_end over SSE.
+    refetchInterval: ({ state }) =>
+      !state.error && state.data?.sessions.some((s) => s.busy && s.id !== streamingId) ? 3000 : false,
     retry: false,
   })
 }
@@ -199,6 +203,10 @@ export function useSession(id: string) {
       signal,
       onReset(snapshot) {
         if (snapshot.state.bot) activeBot = snapshot.state.bot
+        const list = cache.getQueryData<z.infer<typeof sessionListSchema>>(['sessions'])
+        const previous = list?.sessions.find((s) => s.id === id)
+        if (previous && (previous.busy !== snapshot.state.busy || previous.updatedAt !== snapshot.state.updatedAt))
+          void cache.invalidateQueries({ queryKey: ['sessions'] })
         setUi(applySnapshot(snapshot))
         setCompaction(undefined)
         void cache.invalidateQueries({ queryKey: ['workspace', id] })
@@ -222,7 +230,12 @@ export function useSession(id: string) {
           window.agentShell?.notify(event.status === 'done' ? 'done' : 'error')
         if (event.type === 'compaction') setCompaction(event)
         if (event.type === 'changes') void cache.invalidateQueries({ queryKey: ['workspace', id] })
-        if (event.type === 'title' || event.type === 'turn_end' || event.type === 'deleted' || event.type === 'state')
+        if (
+          (event.type === 'user' && !event.queued) ||
+          event.type === 'turn_end' ||
+          event.type === 'deleted' ||
+          event.type === 'state'
+        )
           void cache.invalidateQueries({ queryKey: ['sessions'] })
         if (event.type === 'deleted') setFailure({ key: 'deleted' })
         if (event.type === 'error') setToast(event.message)
