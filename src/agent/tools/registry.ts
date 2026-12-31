@@ -10,10 +10,10 @@ import { write } from './write'
 export const TOOLS: ToolDef[] = [read, write, edit, bash, glob, grep]
 
 export function toolJsonSchemas(tools: ToolDef[]): ToolJsonSchema[] {
-  return tools.map(({ schema, name, description }) => ({
+  return tools.map(({ schema, name, description, parameters }) => ({
     type: 'function',
     name,
     description,
-    parameters: z.toJSONSchema(schema, { io: 'input' }),
+    parameters: parameters ?? z.toJSONSchema(schema, { io: 'input' }),
   }))
 }

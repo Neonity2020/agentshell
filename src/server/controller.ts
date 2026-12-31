@@ -17,6 +17,7 @@ import type {
   TurnEndStatus,
   WireEvent,
 } from '../shared/protocol'
+import { readExtensions } from './extensions'
 import { ApiError } from './http'
 import { journalToEvents } from './replay'
 import { type SessionStore, type StoredState, sessionSummary } from './store'
@@ -245,7 +246,7 @@ export class SessionController {
   approve(callId: string, decision: 'allow' | 'deny', remember = false) {
     if (this.approval?.callId !== callId || !this.decision || this.stopping)
       throw new ApiError('not_found', 'No pending approval for this tool call.')
-    this.remember = decision === 'allow' && remember
+    this.remember = decision === 'allow' && remember && !this.approval.name.startsWith('mcp__')
     this.decision.resolve(decision === 'allow')
     this.decision = undefined
   }
@@ -389,6 +390,7 @@ export class SessionController {
       takeSteers: () => this.takeSteers(),
       deps: {
         home: store.home,
+        extensions: () => readExtensions(store.home),
         turn,
         contextWindow: options.contextWindow,
         compactionProvider: options.compactionProvider,

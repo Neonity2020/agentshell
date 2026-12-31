@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { TurnEndStatus } from '../shared/protocol'
 import { applyCompaction, compact, compactionCut, estimateTokens, OUTPUT_LIMIT, truncateToolOutput } from './context'
+import { openExtensions } from './extensions'
 import { buildContextBlock, buildSystemPrompt } from './prompt'
 import { toolJsonSchemas } from './tools/registry'
 import {
@@ -281,7 +282,7 @@ async function* runBatch(
         ? value.description
         : undefined
     const req = { name, callId, input: value, description }
-    if (approvalMode === 'ask' && !tool.readOnly && !input.deps.allowedTools?.has(name)) {
+    if (approvalMode === 'ask' && !tool.readOnly && (name.startsWith('mcp__') || !input.deps.allowedTools?.has(name))) {
       yield { type: 'approval_request', ...req, at: now() }
       signal.throwIfAborted()
       const allowed = await abortable(requestApproval(req), signal)
@@ -323,7 +324,7 @@ async function* runBatch(
 }
 
 export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
-  const { deps, transcript, signal, cwd, tools } = input
+  const { deps, transcript, signal, cwd } = input
   const { now } = deps
   const start = now()
   const usage: Usage = { inputTokens: 0, outputTokens: 0 }
@@ -346,7 +347,9 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
     let compactionFailed = false
     const home = deps.home ?? process.env.AGENTSHELL_HOME ?? dirname(dirname(input.sessionDir))
     const context = await buildContextBlock(cwd, home, start)
-    const system = buildSystemPrompt(cwd)
+    await using extensions = await openExtensions(deps.extensions, cwd, input.userText, signal)
+    const tools = [...input.tools, ...extensions.tools]
+    const system = buildSystemPrompt(cwd) + extensions.prompt
     const schemas = toolJsonSchemas(tools)
     function request(): ModelRequest {
       const messages = transcript.slice()
@@ -422,7 +425,7 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
         const readOnly = (index: number) => tools.some((tool) => tool.name === calls[index]?.name && tool.readOnly)
         i++
         if (readOnly(begin)) while (i < calls.length && i < begin + 4 && readOnly(i)) i++
-        for await (const event of runBatch(calls.slice(begin, i), input, readRegistry)) {
+        for await (const event of runBatch(calls.slice(begin, i), { ...input, tools }, readRegistry)) {
           if (event.type === 'tool_end') {
             const { name, callId, output, status, isError } = event
             results.parts.push({ type: 'tool_result', name, callId, output, status, isError })

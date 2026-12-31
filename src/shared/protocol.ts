@@ -74,6 +74,82 @@ export const setCredentialSchema = z.strictObject({
 })
 export type SetCredentialInput = z.infer<typeof setCredentialSchema>
 export const switchModelSchema = z.strictObject({ model: modelRefSchema })
+
+const envName = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)
+  .refine((name) => !/^AGENTSHELL_/i.test(name))
+const serverFields = {
+  name: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z][a-zA-Z0-9-]{0,23}$/),
+  enabled: z.boolean(),
+}
+const endpoint = z
+  .string()
+  .trim()
+  .max(2048)
+  .url()
+  .refine((raw) => {
+    const url = URL.parse(raw)
+    if (!url || url.username || url.password || url.search || url.hash) return false
+    return (
+      url.protocol === 'https:' ||
+      (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+    )
+  })
+export const mcpServerSchema = z.discriminatedUnion('transport', [
+  z.strictObject({
+    ...serverFields,
+    transport: z.literal('stdio'),
+    command: z
+      .string()
+      .trim()
+      .min(1)
+      .max(1024)
+      .regex(/^[^\r\n\0]+$/),
+    args: z
+      .array(
+        z
+          .string()
+          .max(4096)
+          .regex(/^[^\0]*$/),
+      )
+      .max(64),
+    env: z.array(envName).max(32),
+  }),
+  z.strictObject({
+    ...serverFields,
+    transport: z.literal('http'),
+    url: endpoint,
+    bearerEnv: envName.optional(),
+  }),
+])
+export type McpServer = z.infer<typeof mcpServerSchema>
+export const mcpTestSchema = z.strictObject({ tools: z.array(z.string()) })
+export const skillMetadataSchema = z.object({
+  name: z
+    .string()
+    .max(64)
+    .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/),
+  description: z.string().trim().min(1).max(1024),
+})
+export const MAX_SKILL = 65536
+const skillFile = z.strictObject({ source: z.string().min(1).max(MAX_SKILL), enabled: z.boolean() })
+export const extensionConfigSchema = z.strictObject({
+  servers: z.array(mcpServerSchema).max(12),
+  skills: z.array(skillFile).max(64),
+})
+export const extensionUpdateSchema = extensionConfigSchema.extend({ revision: z.string().length(64) })
+export const extensionsSchema = extensionUpdateSchema.extend({
+  skills: z.array(skillFile.extend(skillMetadataSchema.shape)).max(64),
+})
+export type Extensions = z.infer<typeof extensionsSchema>
+export type ExtensionUpdate = z.infer<typeof extensionUpdateSchema>
+export type Skill = Extensions['skills'][number]
+
 const usageSchema = z.object({
   inputTokens: z.number(),
   outputTokens: z.number(),
