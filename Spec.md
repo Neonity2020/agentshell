@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.24 · 状态：取消单文件行数上限
+> 版本：v1.25 · 状态：CI 运行浏览器与桌面冒烟测试
+>
+> **v1.25**：CI 在 Linux、macOS 和 Windows 上运行浏览器冒烟测试，并在 macOS、Windows 上运行开发态与打包客户端的
+> 桌面冒烟测试。仅改 CI 与文档，不改变接口、事件、工具名与路径。
 >
 > **v1.24**：取消 §17「文件 ≤ 600 行」的编码约定。该上限从未由 lint 或 CI 强制，仓库内已有多个文件超过；
 > 仅改文档，不改变接口、事件、工具名与路径。v1.15 以来的交付与验证记录见 CHANGELOG.md。
@@ -166,7 +169,7 @@
     "cli": "bun run src/cli.ts",             // headless / REPL（M1）
     "test": "bun test",
     "coverage": "bun run scripts/coverage.ts", // `bun test --coverage` + 分层阈值门禁（§14.4），CI 跑这一条
-    "smoke": "bun run build && bun run tests/ui/smoke.ts", // M3：本地 Playwright Chromium + FakeProvider
+    "smoke": "bun run build && bun run tests/ui/smoke.ts", // Playwright Chromium + FakeProvider；CI 各平台运行
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",
@@ -248,7 +251,7 @@ agentshell/
 ├── scripts/package-windows.ts    # bun run package:win：独立 Windows 客户端目录与 zip（§11.1）
 ├── scripts/package-macos.ts      # bun run package:mac：独立 macOS 应用、DMG 与 ZIP（§11.1）
 ├── scripts/coverage.ts           # bun run coverage：跑测试并检查分层覆盖率阈值（§14.4）
-├── .github/workflows/ci.yml      # lint → build → typecheck → coverage，macOS、Windows 另检查打包
+├── .github/workflows/ci.yml      # lint → build → typecheck → coverage → 浏览器冒烟；macOS、Windows 另冒烟桌面与打包产物
 ├── src/
 │   ├── shared/
 │   │   └── protocol.ts            # 全部 wire 类型 + zod schema（§6.3、§9.2、§9.3）
@@ -1544,13 +1547,13 @@ const fake = scriptedProvider([
 | UI hooks（`src/lib/session.ts`） | 在注册了 DOM 的测试里挂载 hooks，`fetch` 全部由离线替身接管：新建对话把首条消息发出并在 `live` 时清空草稿；`hello` 后的 `text`/`approval_request`/`compaction`/`turn_end` 进入界面；发送失败进 toast、`interrupted` 的 `giveBack` 回到草稿、桌面桥收到 `notify`/`attention`；`deleted` 设置提示且 `reconnect()` 重开连接；工作空间选择与焦点、桌面命令回调、桌面草稿读写、`POST /api/projects`、PATCH 线程、设置与列表查询 |
 | 双语文案 | 五份文案目录（`messages`、`extensionMessages`、`personaMessages`、`projectMessages`、`providerMessages`）逐键比较 en 与 zh-CN：键、类型与函数参数个数一致，没有空串，只有白名单里的词允许两种语言同形 |
 | 后台服务 | 临时 home 启动、并发复用、首页不可用时跳过复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁。另在进程内直接验证 `daemon.ts`：有效记录复用（不启动子进程）、版本/死 PID/短 token/损坏记录/ping 不一致/非 HTML 首页各自回落到启动新服务、子进程不报 READY 或报别家 PID 时失败、启动锁被占时等待持有者、空闲计时在活动时重置并可由 `resume()` 重新开始 |
-| 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
+| 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用；CI 在 macOS 与 Windows 上运行 |
 | 桌面客户端升级 | 离线验证版本和平台选择、异常响应与下载校验、稍后与确认、忙碌保护、替换和失败恢复；打包冒烟禁止请求在线更新源 |
-| 独立客户端 | `smoke:desktop:mac` / `smoke:desktop:win` 用临时 home 和用户目录启动实际产物，检查内嵌运行时和静态资源、回环模型工具回合、关闭隐藏、普通退出后复用服务、展开 Default 合集恢复会话和彻底退出。支持指定 `AGENTSHELL_PACKAGE_DIR` 验证解压目录。另测试资源目录移动后的首页、路由回退与延迟加载。 |
+| 独立客户端 | `smoke:desktop:mac` / `smoke:desktop:win` 用临时 home 和用户目录启动实际产物，检查内嵌运行时和静态资源、回环模型工具回合、关闭隐藏、普通退出后复用服务、展开 Default 合集恢复会话和彻底退出。支持指定 `AGENTSHELL_PACKAGE_DIR` 验证解压目录。另测试资源目录移动后的首页、路由回退与延迟加载。CI 在对应平台打包后运行相应冒烟脚本。 |
 | 桌面升级包 | 按宿主文件系统验证解包、版本、暂存目录清理。Windows 验证 Windows 包，POSIX 主机另验 macOS 包及其可执行权限。 |
 | 桌面语言 | 中英文切换、原生菜单同步、保留草稿和表单、换端口和重启后恢复、非法语言值回退、历史摘要按当前语言渲染 |
 | 离线评测 | 十项任务及汇总报告，单项准备、执行或断言失败后继续执行其余任务并返回非零退出码 |
-| E2E（M5 起，可选 CI 任务） | Playwright：起服务 → 新会话 → 发消息 → 文本出现 → 工具组出现 → 审批 → 完成；刷新后历史一致；断网重连 |
+| E2E（M5 起，CI 各平台运行） | Playwright：起服务 → 新会话 → 发消息 → 文本出现 → 工具组出现 → 审批 → 完成；刷新后历史一致；断网重连 |
 
 ### 14.3 Eval（M6，可选但推荐）
 

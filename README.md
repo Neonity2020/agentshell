@@ -291,3 +291,6 @@ bun run smoke:desktop:mac # Packaged macOS client smoke test (run after `bun run
 ```
 
 All tests use temporary `AGENTSHELL_HOME` directories and offline scripted providers; they never access the network, real models, or `~/.agentshell`.
+
+CI runs lint, build, typecheck and coverage on Linux, macOS and Windows, then the browser smoke test on all three;
+macOS and Windows also run the development desktop shell smoke test and the packaged-client smoke test.

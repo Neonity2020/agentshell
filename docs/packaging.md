@@ -143,10 +143,12 @@ signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f cert.pf
 
 签名会改变 exe 内容，所以顺序必须是：`rcedit` → `signtool` → zip。若需要开始菜单/卸载器，可在同一脚本后用 NSIS/electron-builder 生成安装器，但当前便携目录 + zip 是主方案。
 
-### 1.7 CI 建议
+### 1.7 CI
 
-- 现有 `windows-latest` 在 lint → build → typecheck → test 后复用本次 SPA 构建，运行 `scripts/package-windows.ts`。
-- 发布流水线（tag 触发）增加 Windows job：`bun run package:win` → 可选 `signtool` → 上传 zip。桌面 GUI 冒烟依赖交互式桌面会话，建议在自托管 Windows runner 或本地发布前执行；无 GUI 的 CI 只做打包与产物存在性检查。
+- 现有 `windows-latest` 在 lint → build → typecheck → coverage → 浏览器冒烟后运行 `bun run smoke:desktop`，
+  再复用本次 SPA 构建运行 `scripts/package-windows.ts`，并用产物运行 `bun run smoke:desktop:win`。
+- GitHub 托管的 Windows runner 提供交互式桌面会话，桌面 GUI 冒烟可以直接运行；本地发布前仍按 §5 清单复验。
+- 发布流水线（tag 触发）增加 Windows job：`bun run package:win` → 可选 `signtool` → 上传 zip。
 
 ---
 
@@ -229,8 +231,8 @@ AGENTSHELL_PACKAGE_DIR="/path/to/extracted folder" bun run smoke:desktop:mac
 ```
 
 Apple Silicon 上已通过直接启动、ZIP 解压和从 DMG 复制到临时目录后的测试，覆盖含空格及中文的路径。
-CI 复用现有的 `macos-26-intel`，在测试后运行 `scripts/package-macos.ts`，只做本地签名和打包检查。
-GUI 冒烟、Developer ID 签名与公证留给有相应环境的发行构建机。
+CI 复用现有的 `macos-26-intel`，在测试后运行 `scripts/package-macos.ts` 并用本地签名产物运行
+`smoke:desktop:mac`；开发态桌面冒烟也在同一 runner 上运行。Developer ID 签名与公证留给发行构建机。
 
 ---
 

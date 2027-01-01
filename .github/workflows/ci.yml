@@ -25,9 +25,27 @@ jobs:
       - run: bun run build
       - run: bun run typecheck
       - run: bun run coverage
+      - name: Install Playwright Chromium
+        if: runner.os == 'Linux'
+        run: bunx playwright install --with-deps chromium
+      - name: Install Playwright Chromium
+        if: runner.os != 'Linux'
+        run: bunx playwright install chromium
+      - name: Browser smoke test
+        run: bun run smoke
+      # The desktop shell targets macOS and Windows; Linux has no packaged client to smoke test.
+      - name: Desktop shell smoke test
+        if: runner.os != 'Linux'
+        run: bun run smoke:desktop
       - name: Check local macOS package
         if: runner.os == 'macOS'
         run: bun run scripts/package-macos.ts
+      - name: macOS package smoke test
+        if: runner.os == 'macOS'
+        run: bun run smoke:desktop:mac
       - name: Check portable Windows package
         if: runner.os == 'Windows'
         run: bun run scripts/package-windows.ts
+      - name: Windows package smoke test
+        if: runner.os == 'Windows'
+        run: bun run smoke:desktop:win
