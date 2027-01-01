@@ -302,6 +302,8 @@ agentshell/
 │   ├── fake-provider.ts           # 脚本化 Provider（§14）
 │   ├── ui/collections.ts         # 浏览器冒烟测试中的 Bot 合集和项目切换流程
 │   ├── ui/projects.ts            # 项目和线程浏览器验收
+│   ├── ui/desktop-archive.test.ts # 桌面升级包布局、解包与失败清理
+│   ├── ui/update-fixture.ts       # 桌面升级离线测试的临时目录和版本数据
 │   ├── server/projects.test.ts   # 项目持久化、迁移和线程管理
 │   ├── ui/providers.ts           # 浏览器冒烟测试中的第三方模型设置流程
 │   ├── agent/  server/  lib/  ui/
@@ -1436,6 +1438,7 @@ const fake = scriptedProvider([
 | 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
 | 桌面客户端升级 | 离线验证版本和平台选择、异常响应与下载校验、稍后与确认、忙碌保护、替换和失败恢复；打包冒烟禁止请求在线更新源 |
 | 独立客户端 | `smoke:desktop:mac` / `smoke:desktop:win` 用临时 home 和用户目录启动实际产物，检查内嵌运行时和静态资源、回环模型工具回合、关闭隐藏、普通退出后复用服务、展开 Default 合集恢复会话和彻底退出。支持指定 `AGENTSHELL_PACKAGE_DIR` 验证解压目录。另测试资源目录移动后的首页、路由回退与延迟加载。 |
+| 桌面升级包 | 按宿主文件系统验证解包、版本、暂存目录清理。Windows 验证 Windows 包，POSIX 主机另验 macOS 包及其可执行权限。 |
 | 桌面语言 | 中英文切换、原生菜单同步、保留草稿和表单、换端口和重启后恢复、非法语言值回退、历史摘要按当前语言渲染 |
 | 离线评测 | 十项任务及汇总报告，单项准备、执行或断言失败后继续执行其余任务并返回非零退出码 |
 | E2E（M5 起，可选 CI 任务） | Playwright：起服务 → 新会话 → 发消息 → 文本出现 → 工具组出现 → 审批 → 完成；刷新后历史一致；断网重连 |
