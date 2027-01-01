@@ -6,6 +6,7 @@ import { createApp } from '../../src/server/app'
 import { fixture } from '../agent/fixture'
 import { checkCollections } from './collections'
 import { checkExtensions } from './extensions'
+import { checkMagpie, checkMagpieRoute } from './magpie'
 import { checkProjects } from './projects'
 import { checkProviderSetup } from './providers'
 import { checkWebSearch } from './web-search'
@@ -145,6 +146,7 @@ try {
   )
   await checkProviderSetup(page, f.home)
   await checkWebSearch(page)
+  await checkMagpie(page, f.home)
   await checkExtensions(page, f.home)
   await theme.selectOption('light')
   await page.reload()
@@ -320,6 +322,7 @@ try {
   await connected()
   assert.equal(await log.locator('.user-message').count(), 1)
   assert.equal(await button('Switch model').getAttribute('title'), 'fake/alternate')
+  await checkMagpieRoute(page)
   await message.fill('Try another file')
   await button('Send').click()
   await page.getByLabel('Always allow this tool in this session').check()

@@ -7,6 +7,7 @@ import { providerMessages } from '../../lib/provider-messages'
 import {
   builtinProviders,
   customBaseUrlSchema,
+  magpieProvider,
   modelRefSchema,
   providerPaths,
   providerProtocol,
@@ -47,7 +48,7 @@ export function ProviderSetup({
           </button>
         </div>
         {Object.entries(settings.providers).map(([name, config]) => {
-          if (builtinProviders.includes(name)) return null
+          if (builtinProviders.includes(name) || name === magpieProvider) return null
           const source = settings.credentials?.[name]
           return (
             <section key={name} aria-label={name} className="credential-status" data-source={source ?? 'missing'}>
@@ -118,6 +119,7 @@ function ProviderDialog({
     if (
       !modelRefSchema.shape.provider.safeParse(provider).success ||
       builtinProviders.includes(provider) ||
+      provider === magpieProvider ||
       (!savedName && (settings.providers[provider] || settings.credentials?.[provider]))
     )
       return setError('invalidName')

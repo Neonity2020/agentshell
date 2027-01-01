@@ -17,6 +17,7 @@ export function createRedactorWithValues(values: string[]) {
     'ANTHROPIC_AUTH_TOKEN',
     'TAVILY_API_KEY',
     'EXA_API_KEY',
+    'MAGPIE_API_KEY',
   ]
   // A shorter credential may be a prefix of a longer one.
   const secrets = keys

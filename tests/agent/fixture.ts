@@ -16,8 +16,14 @@ export function fixture(steps: Parameters<typeof scriptedProvider>[0] = []) {
   const sessionDir = join(home, 'sessions', 'example')
   mkdirSync(cwd)
   mkdirSync(sessionDir, { recursive: true })
-  const oldHome = process.env.AGENTSHELL_HOME
+  mkdirSync(join(root, 'config', 'magpie'), { recursive: true })
+  // Tests must never discover or authenticate against a real local Magpie instance.
+  const isolated = ['AGENTSHELL_HOME', 'XDG_CONFIG_HOME', 'MAGPIE_BASE_URL', 'MAGPIE_API_KEY'] as const
+  const previousEnv = isolated.map((key) => [key, process.env[key]] as const)
   process.env.AGENTSHELL_HOME = home
+  process.env.XDG_CONFIG_HOME = join(root, 'config')
+  delete process.env.MAGPIE_BASE_URL
+  delete process.env.MAGPIE_API_KEY
   const provider = scriptedProvider(steps)
   const abort = new AbortController()
   const events: LoopEvent[] = []
@@ -65,8 +71,10 @@ export function fixture(steps: Parameters<typeof scriptedProvider>[0] = []) {
       return events.at(-1)
     },
     [Symbol.dispose]() {
-      if (oldHome === undefined) delete process.env.AGENTSHELL_HOME
-      else process.env.AGENTSHELL_HOME = oldHome
+      for (const [key, value] of previousEnv) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
       // Windows releases a killed process's working-directory handle shortly after exit; retry the removal ourselves
       // because Bun's rmSync does not always honor maxRetries.
       for (let attempt = 0; ; attempt++) {

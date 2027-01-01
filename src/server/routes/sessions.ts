@@ -6,6 +6,7 @@ import {
   eventsSchema,
   historySchema,
   listSessionsSchema,
+  magpieRouteQuerySchema,
   sendMessageSchema,
   updateThreadSchema,
 } from '../../shared/protocol'
@@ -43,6 +44,11 @@ export function registerSessionRoutes(router: Router, { hub }: RouteDeps) {
   router.add('GET', `${path}/events`, (req, { id = '' }) => {
     const { after } = query(req, eventsSchema)
     return eventStream(req, hub.get(id), after)
+  })
+  router.add('GET', `${path}/magpie/route`, async (req, { id = '' }) => {
+    const { after, wait } = query(req, magpieRouteQuerySchema)
+    hub.get(id)
+    return json(await hub.settings.magpieRoute(id, { after, wait, signal: req.signal }))
   })
   router.add('POST', `${path}/messages`, async (req, { id = '' }) => {
     const { text, images, mode } = await body(req, sendMessageSchema)

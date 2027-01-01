@@ -10,6 +10,14 @@ import {
   DEFAULT_DEEPSEEK_OPENAI_BASE_URL,
   DEFAULT_OPENAI_BASE_URL,
 } from '../agent/provider'
+import {
+  magpieStatus as buildMagpieStatus,
+  fetchMagpieRoute,
+  type MagpieCatalog,
+  magpieBaseUrl,
+  magpieCredential,
+  refreshMagpieCatalog,
+} from '../agent/provider/magpie'
 import { webSearchTool } from '../agent/tools/web-search'
 import type { Provider } from '../agent/types'
 import {
@@ -19,8 +27,11 @@ import {
   builtinProviders,
   type CredentialSource,
   emptyPersona,
+  type MagpieRouteResponse,
+  type MagpieStatus,
   type ModelInfo,
   type ModelRef,
+  magpieProvider,
   type Settings,
   type SettingsUpdate,
   settingsSchema,
@@ -36,6 +47,13 @@ import { readWebSearch, saveWebSearch, searchKey, searchView } from './web-searc
 type ProviderConfig = NonNullable<AgentConfig['providers']>[string]
 
 function providerOrigin(name: string, config: ProviderConfig | undefined): string | undefined {
+  if (name === magpieProvider) {
+    try {
+      return new URL(magpieBaseUrl(config ? { [name]: config } : undefined)).origin
+    } catch {
+      return undefined
+    }
+  }
   let raw = config?.baseURL
   if (!raw && builtinProviders.includes(name)) {
     if (name === 'anthropic') raw = process.env.ANTHROPIC_BASE_URL || DEFAULT_ANTHROPIC_BASE_URL
@@ -73,6 +91,7 @@ export class SettingsStore {
   private readonly secrets = new Set<string>()
   private filter
   private writing = Promise.resolve()
+  private magpieCatalog: MagpieCatalog = { models: [] }
 
   constructor(
     private readonly home: string,
@@ -112,6 +131,22 @@ export class SettingsStore {
     return this.serialize(async () => searchView(this.rememberSearchKeys(await saveWebSearch(this.home, update))))
   }
 
+  magpieStatus(): MagpieStatus {
+    return buildMagpieStatus(this.config.providers, this.keys, this.magpieCatalog)
+  }
+
+  async refreshMagpie(): Promise<MagpieStatus> {
+    this.magpieCatalog = await refreshMagpieCatalog(this.config.providers, this.keys, this.redact)
+    return this.magpieStatus()
+  }
+
+  magpieRoute(
+    session: string,
+    options: { after?: number; wait?: number; signal?: AbortSignal },
+  ): Promise<MagpieRouteResponse> {
+    return fetchMagpieRoute(this.config.providers, this.keys, { session, ...options })
+  }
+
   private redactor() {
     // An in-flight turn can still use the previous provider credentials after a settings change.
     for (const { apiKeyEnv } of Object.values(this.config.providers)) {
@@ -127,6 +162,17 @@ export class SettingsStore {
     const { defaultModel, providers, approvalMode, compactionThreshold, compactionModel } = this.config
     const models = new Map<string, ModelInfo>()
     for (const model of this.provider?.listModels() ?? []) models.set(`${model.provider}/${model.id}`, model)
+    if (magpieCredential(providers, this.keys).auth !== 'missing') {
+      for (const model of this.magpieCatalog.models) {
+        const id = `${magpieProvider}/${model.id}`
+        if (!models.has(id))
+          models.set(id, {
+            provider: magpieProvider,
+            id: model.id,
+            ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+          })
+      }
+    }
     const configured = Object.entries(providers).flatMap(([provider, { modelId }]) =>
       modelId ? [{ provider, id: modelId }] : [],
     )
@@ -139,6 +185,7 @@ export class SettingsStore {
     }
     const credentialStatus: Record<string, CredentialSource> = {}
     const candidates = new Set([
+      magpieProvider,
       defaultModel.provider,
       compactionModel?.provider,
       ...builtinProviders,
@@ -147,6 +194,11 @@ export class SettingsStore {
     ])
     for (const name of candidates) {
       if (!name) continue
+      if (name === magpieProvider) {
+        const { auth } = magpieCredential(providers, this.keys)
+        if (auth === 'env' || auth === 'file') credentialStatus[name] = auth
+        continue
+      }
       const env = credentials(name, providers, {})
       if (env.apiKey || env.authToken) credentialStatus[name] = 'env'
       else if (this.keys[name]) credentialStatus[name] = 'file'
@@ -260,6 +312,7 @@ export class SettingsStore {
             sessionDir: store.dir,
             providers: this.config.providers,
             keys: this.keys,
+            sessionId: store.meta.id,
           }).stream(req),
       }
     const summary = compactionModel?.provider === model.provider ? compactionModel : undefined

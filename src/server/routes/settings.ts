@@ -1,5 +1,6 @@
 import {
   botPersonaSchema,
+  emptyBodySchema,
   setCredentialSchema,
   settingsQuerySchema,
   switchModelSchema,
@@ -16,6 +17,11 @@ export function registerSettingsRoutes(router: Router, { hub }: RouteDeps) {
   router.add('PUT', '/api/settings/web-search', async (req) =>
     json(await hub.settings.updateWebSearch(await body(req, webSearchUpdateSchema))),
   )
+  router.add('GET', '/api/settings/magpie', () => json(hub.settings.magpieStatus()))
+  router.add('POST', '/api/settings/magpie/refresh', async (req) => {
+    await body(req, emptyBodySchema)
+    return json(await hub.settings.refreshMagpie())
+  })
   router.add('GET', '/api/settings', (req) => {
     const { bot } = query(req, settingsQuerySchema)
     return json(bot ? hub.settings.persona(bot) : hub.settings.view())

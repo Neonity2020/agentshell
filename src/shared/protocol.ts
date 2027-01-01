@@ -27,6 +27,7 @@ export const pingSchema = z.object({ ok: z.literal(true), version: z.string().mi
 export type PingResponse = z.infer<typeof pingSchema>
 
 export const builtinProviders: readonly string[] = ['deepseek', 'anthropic', 'openai']
+export const magpieProvider = 'magpie'
 export const providerProtocol = z.enum(['openai', 'openai-responses', 'anthropic'])
 export const providerPaths = { openai: '/chat/completions', 'openai-responses': '/responses', anthropic: '/messages' }
 const providerName = z
@@ -70,6 +71,10 @@ const providers = z
       return !config?.modelId && (!config?.compatible || config.compatible === 'openai')
     }),
   )
+  .refine((items) => {
+    const config = items[magpieProvider]
+    return !config?.modelId && (config?.baseURL == null || customBaseUrlSchema.safeParse(config.baseURL).success)
+  })
 export const credentialSourceSchema = z.enum(['env', 'file'])
 export type CredentialSource = z.infer<typeof credentialSourceSchema>
 export const searchProviderSchema = z.enum(['tavily', 'exa'])
@@ -91,6 +96,71 @@ export const webSearchUpdateSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('remove'), provider: searchProviderSchema }),
 ])
 export type WebSearchUpdate = z.infer<typeof webSearchUpdateSchema>
+
+export const magpieModelSchema = z.strictObject({
+  id: z.string().min(1),
+  displayName: z.string().optional(),
+  ownedBy: z.string().optional(),
+  contextWindow: z.int().positive().optional(),
+  maxOutputTokens: z.int().positive().optional(),
+  reasoning: z.boolean().optional(),
+  reasoningLevels: z.array(z.string()).optional(),
+  inputModalities: z.array(z.string()).optional(),
+  outputModalities: z.array(z.string()).optional(),
+  label: z.string().optional(),
+  nativeEndpoints: z.array(z.string()).optional(),
+  routeGroup: z.boolean(),
+})
+export type MagpieModel = z.infer<typeof magpieModelSchema>
+export const magpieAuthSchema = z.enum(['env', 'file', 'local', 'missing'])
+export type MagpieAuth = z.infer<typeof magpieAuthSchema>
+export const magpieStatusSchema = z.strictObject({
+  baseURL: z.string().min(1),
+  compatible: providerProtocol,
+  auth: magpieAuthSchema,
+  reachable: z.boolean().optional(),
+  version: z.string().optional(),
+  checkedAt: z.int().nonnegative().optional(),
+  error: z.string().optional(),
+  models: z.array(magpieModelSchema),
+})
+export type MagpieStatus = z.infer<typeof magpieStatusSchema>
+const magpieTrySchema = z.strictObject({
+  model: z.string().optional(),
+  account: z.string().optional(),
+  status: z.string().optional(),
+  fail: z.string().optional(),
+  error: z.string().optional(),
+})
+export const magpieRouteSchema = z.strictObject({
+  asked: z.string().optional(),
+  group: z.string().optional(),
+  rule: z.string().optional(),
+  pick: z.string().optional(),
+  model: z.string().optional(),
+  effort: z.string().optional(),
+  tries: z.array(magpieTrySchema).optional(),
+  done: z.boolean().optional(),
+  status: z.string().optional(),
+  served: z.string().optional(),
+})
+export type MagpieRoute = z.infer<typeof magpieRouteSchema>
+export const magpieRouteResponseSchema = z.strictObject({
+  route: magpieRouteSchema.nullable(),
+  seq: z.int().nonnegative(),
+  session: z.string(),
+})
+export type MagpieRouteResponse = z.infer<typeof magpieRouteResponseSchema>
+const queryCount = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().nonnegative())
+export const magpieRouteQuerySchema = z.strictObject({
+  after: queryCount.optional(),
+  wait: z
+    .string()
+    .regex(/^\d+(?:\.\d+)?$/)
+    .transform(Number)
+    .pipe(z.number().min(0).max(60))
+    .optional(),
+})
 
 export function requiresFreshApproval(name: string) {
   return name === 'web_search' || name.startsWith('mcp__')
@@ -118,6 +188,7 @@ export const updateSettingsSchema = settingsSchema
         Object.entries(items).every(
           ([name, config]) =>
             builtinProviders.includes(name) ||
+            name === magpieProvider ||
             (config.compatible && customBaseUrlSchema.safeParse(config.baseURL).success),
         ),
       )

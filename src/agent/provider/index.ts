@@ -1,10 +1,11 @@
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
 import { z } from 'zod'
-import { builtinProviders, providerUrlSchema, settingsSchema } from '../../shared/protocol'
+import { builtinProviders, magpieProvider, providerUrlSchema, settingsSchema } from '../../shared/protocol'
 import { pricingTableSchema } from '../pricing'
 import type { ModelRef, Provider } from '../types'
 import { aiSdkProvider } from './ai-sdk'
+import { magpieBaseUrl, magpieCredential, magpieProtocol } from './magpie'
 
 export const DEFAULT_MODEL: ModelRef = { provider: 'deepseek', id: 'deepseek-flash' }
 export const DEFAULT_DEEPSEEK_BASE_URL = 'https://api.deepseek.com/anthropic/v1'
@@ -23,6 +24,10 @@ export type AgentConfig = z.infer<typeof configSchema>
 
 const key = z.string().min(1).optional()
 export function credentials(provider: string, providers: AgentConfig['providers'], keys: Record<string, string>) {
+  if (provider === magpieProvider) {
+    const { apiKey } = magpieCredential(providers, keys)
+    return apiKey ? { apiKey } : {}
+  }
   const config = providers?.[provider]
   const anthropic = provider === 'anthropic'
   const builtin = builtinProviders.includes(provider)
@@ -42,14 +47,38 @@ export function createProvider({
   sessionDir,
   providers,
   keys = {},
+  sessionId,
 }: {
   model: ModelRef
   sessionDir: string
   providers?: AgentConfig['providers']
   keys?: Record<string, string>
+  sessionId?: string
 }): Provider {
   const config = providers?.[model.provider]
   const { apiKey, authToken } = credentials(model.provider, providers, keys)
+  if (model.provider === magpieProvider) {
+    if (!apiKey) throw new Error('Set the Magpie API key or use a loopback gateway before starting.')
+    const baseURL = `${magpieBaseUrl(providers)}/v1`
+    const options = {
+      apiKey,
+      baseURL,
+      fetch: Object.assign(
+        (url: RequestInfo | URL, init?: RequestInit) => {
+          const headers = new Headers(init?.headers)
+          if (sessionId) headers.set('X-Magpie-Session', sessionId)
+          return fetch(url, { ...init, headers, redirect: 'error' })
+        },
+        { preconnect: fetch.preconnect },
+      ),
+    }
+    const compatible = magpieProtocol(providers)
+    if (compatible === 'anthropic') {
+      return aiSdkProvider(model, createAnthropic(options)(model.id), sessionDir)
+    }
+    const openai = createOpenAI(options)
+    return aiSdkProvider(model, compatible === 'openai' ? openai.chat(model.id) : openai(model.id), sessionDir)
+  }
   if (!builtinProviders.includes(model.provider)) {
     if (!config?.baseURL || !config.compatible) throw new Error('Set the provider protocol and base URL in Settings.')
     if (!apiKey) throw new Error('Set the API key for this provider in Settings.')

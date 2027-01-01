@@ -4,6 +4,7 @@ import { useContext, useState } from 'react'
 import { DeepSeekSetupDialog } from '../components/layout/DeepSeekSetup'
 import { ExtensionsSettings } from '../components/layout/Extensions'
 import { Icon } from '../components/layout/Icon'
+import { MagpieSettings } from '../components/layout/MagpieSettings'
 import { ModelField, parseModel } from '../components/layout/ModelField'
 import { ProviderSetup } from '../components/layout/ProviderSetup'
 import { Header, parseTheme, ThemePreference, Toasts } from '../components/layout/Status'
@@ -316,6 +317,7 @@ function SettingsPage() {
           </div>
         )}
         {data && <SettingsForm initial={data} />}
+        <MagpieSettings />
         <WebSearchSettings />
         <ExtensionsSettings />
       </section>

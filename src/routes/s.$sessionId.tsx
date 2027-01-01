@@ -9,6 +9,7 @@ import { Transcript } from '../components/chat/Transcript'
 import { PersonaButton } from '../components/layout/BotPersona'
 import { ChangesPanel, OpenFile, type PanelView } from '../components/layout/ChangesPanel'
 import { Icon } from '../components/layout/Icon'
+import { MagpieRoute } from '../components/layout/MagpieRoute'
 import { SessionModel } from '../components/layout/ModelField'
 import { SessionPath } from '../components/layout/PreviewImage'
 import { ActivityLine, ConnectionBanner, ContextMeter, Header, Toasts } from '../components/layout/Status'
@@ -105,6 +106,7 @@ function Chat({ id }: { id: string }) {
               <Transcript sessionId={id} items={ui.items} pendingText={ui.pendingText} reveal={reveal} />
             </OpenFile.Provider>
             <div className="column dock">
+              {state && <MagpieRoute id={id} model={state.model} busy={state.busy} />}
               {approval && (
                 <ApprovalBar
                   key={approval.callId}

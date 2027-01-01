@@ -691,3 +691,65 @@ main {
 .web-search-settings fieldset .form-actions span {
   margin-right: auto;
 }
+
+.magpie-settings {
+  margin-top: 24px;
+}
+.magpie-settings fieldset .field-pair {
+  margin-top: var(--pad);
+}
+.magpie-settings fieldset .form-actions {
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: var(--pad);
+  font-size: 13px;
+}
+.magpie-status {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.magpie-status > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.magpie-status strong {
+  color: var(--fg);
+}
+.magpie-status .magpie-error {
+  color: var(--danger);
+}
+.magpie-catalog {
+  margin-top: var(--pad);
+  font-size: 13px;
+}
+.magpie-list-title {
+  margin-top: 12px;
+  font-weight: 600;
+}
+.magpie-models {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.magpie-settings fieldset .magpie-models li {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.magpie-settings fieldset .magpie-models code {
+  color: var(--fg);
+}

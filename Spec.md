@@ -1,6 +1,10 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.22 · 状态：可选的联网搜索
+> 版本：v1.23 · 状态：Magpie 网关与路由组
+>
+> **v1.23**：新增内置 `magpie` 模型服务商，自动发现本机 Magpie 网关并读取 `/v1/models` 的模型与路由组，
+> 在模型选择和 CLI 中作为 `magpie/<id>` 使用。请求携带 `X-Magpie-Session`，会话界面可查询并显示路由组实际选中的
+> 模型与回退尝试。新增设置状态、目录刷新与路由查询接口，不改变既有工具名、事件 type 与接口路径。见 §7.1、§9.10。
 >
 > **v1.22**：用户可在设置里为 Tavily 和 Exa 分别提供密钥，选择一项启用 `web_search` 或关闭搜索。
 > Web、桌面端和 CLI 共用设置，默认关闭。见 §8.2、§9.9。
@@ -143,6 +147,8 @@
 | `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — | provider 凭据（M1 起从 env 读；M4 起可存 `$AGENTSHELL_HOME/auth.json`，0600）；默认模型是 `deepseek/deepseek-flash`（1,000,000 上下文窗口），默认走 DeepSeek Anthropic 兼容端点 `https://api.deepseek.com/anthropic/v1`，以完整透传 thinking 块与工具调用 |
 | `DEEPSEEK_BASE_URL` | — | DeepSeek Anthropic 兼容服务根地址覆盖（末尾的 `/v1` 可省略，同 `ANTHROPIC_BASE_URL`）；显式配置的 `providers.deepseek.compatible: "openai"` 仍可切回 OpenAI 兼容端点 |
 | `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` | — | Anthropic 兼容服务根地址（末尾的 `/v1` 可省略）和可选 Bearer 认证，显式配置的 key 优先。配置文件中的 `providers.anthropic.baseURL` 直接作为 SDK 前缀使用 |
+| `MAGPIE_BASE_URL` | 自动发现 | Magpie 网关根地址覆盖（如 `http://127.0.0.1:3425`，末尾 `/v1` 可省略）。未配置 `providers.magpie.baseURL` 时使用；否则读取 `$XDG_CONFIG_HOME/magpie/settings.json`（或 `~/.config/magpie/settings.json`）的 `port`，缺省 `3425` |
+| `MAGPIE_API_KEY` | 本机隐式 `magpie-agentshell` | 远程或共享 Magpie 网关密钥；优先于 `auth.json` 中的 `magpie` 条目。回环地址且未提供密钥时使用 `magpie-agentshell` 标识应用 |
 
 `package.json` 脚本（强制）：
 
@@ -255,6 +261,7 @@ agentshell/
 │   │   ├── snapshot.ts            # git checkpoint（§10）
 │   │   ├── provider/
 │   │   │   ├── index.ts           # createProvider(config)（按 provider 选适配器）
+│   │   │   ├── magpie.ts          # Magpie 网关发现、目录、路由查询与请求头
 │   │   │   └── ai-sdk.ts          # 基于 ai@7 streamText 的实现
 │   │   └── tools/
 │   │       ├── registry.ts        # ToolDef 列表 + JSON Schema 导出
@@ -294,12 +301,15 @@ agentshell/
 │   │   ├── chat/                  # Transcript, UserMessage, AssistantMessage, Reasoning, ToolGroup, ToolCard, Composer, ...
 │   │   └── layout/                # Sidebar, ProjectOptions, BotPersona, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField, ProviderSetup
 │   │       ├── ProjectManager.tsx # 项目与线程的编辑、归档与恢复
+│   │       ├── MagpieSettings.tsx # Magpie 网关状态、协议与目录界面
+│   │       ├── MagpieRoute.tsx    # 会话中显示路由组实际选中的模型与回退
 │   │       └── persona.css        # 设置导航、人格页面与共用编辑表单
 │   └── lib/
 │       ├── api.ts                 # fetch 封装（带 token、错误归一）
 │       ├── messages.ts            # 桌面原生界面和 SPA 共用的中英文文案
 │       ├── project-messages.ts    # 项目与线程中英文文案
 │       ├── provider-messages.ts   # 模型服务商的中英文文案
+│       ├── magpie-messages.ts     # Magpie 设置与路由状态的中英文文案
 │       ├── persona-messages.ts    # Bot 人格设定的中英文文案
 │       ├── i18n.ts                # React 界面语言上下文
 │       ├── token.ts               # 启动链接与浏览器凭据
@@ -316,6 +326,8 @@ agentshell/
 │   ├── ui/update-fixture.ts       # 桌面升级离线测试的临时目录和版本数据
 │   ├── server/projects.test.ts   # 项目持久化、迁移和线程管理
 │   ├── ui/providers.ts           # 浏览器冒烟测试中的第三方模型设置流程
+│   ├── ui/magpie.ts              # 浏览器冒烟测试中的 Magpie 设置与路由展示流程
+│   ├── agent/magpie.test.ts      # Magpie 发现、目录、密钥、请求头与路由查询的离线测试
 │   ├── agent/  server/  lib/  ui/
 ├── desktop/                       # main.ts + preload.js + update.ts + install.ts + 图标和签名权限
 └── evals/                         # M6：run.ts + tasks.ts（固定任务与断言）
@@ -593,6 +605,18 @@ export class ProviderError extends Error {
 自定义服务只使用显式的 `apiKeyEnv` 或 `auth.json` 中同名凭据，不继承内置服务的环境变量、密钥或地址。
 缺少地址、协议或凭据时不发送请求。请求不跟随重定向。旧配置若依赖隐式的 `OPENAI_API_KEY`，
 需明确写入 `apiKeyEnv`。内置服务保留原来的默认值及兼容模式。
+
+内置 `magpie` 服务商把 Magpie 网关当作一个模型来源，模型 ID 原样发送（包括 `auto/…` 和 `group/…` 路由组）。
+网关根地址依次取 `providers.magpie.baseURL`、`MAGPIE_BASE_URL`，否则读取
+`$XDG_CONFIG_HOME/magpie/settings.json`（其次 `~/.config/magpie/settings.json`）的 `port`，缺省 `3425`；
+末尾的 `/v1` 归一化为同一根地址。模型请求统一以 `<根>/v1` 为 IDE 客户端前缀：Anthropic Messages 追加
+`/messages`，OpenAI Chat 追加 `/chat/completions`，OpenAI Responses 追加 `/responses`。默认协议为 `anthropic`，
+可由 `providers.magpie.compatible` 覆盖为 `openai` 或 `openai-responses`。
+密钥依次取 `providers.magpie.apiKeyEnv`（缺省 `MAGPIE_API_KEY`）、`auth.json` 中 `magpie` 条目；都没有且地址为回环地址
+（`localhost`、`127.0.0.0/8`、`::1`）时使用应用标识 `magpie-agentshell`。该隐式标识不视为 `env`/`file` 凭据，
+不写入 `auth.json`，不加进脱敏列表；非回环且没有显式密钥时拒绝创建服务商（缺地址或密钥时不发送请求）。
+所有 Magpie 模型请求带 `X-Magpie-Session: <会话 id>` 并禁用重定向。`providers.magpie` 只接受
+`baseURL`、`compatible`、`apiKeyEnv`，不接受 `modelId`；其他服务商仍需显式地址与协议，`magpie` 同为保留名。
 
 ### 7.2 Turn 生命周期（`runTurn`）
 
@@ -1046,6 +1070,10 @@ interface Settings {
   界面先保存非敏感配置，再独立提交密钥。若第二步失败，保留配置并提示重试。
   `modelId` 只提供候选项，不限制手填模型，不覆盖 `models` 的上下文窗口。服务商名不能包含空白、斜杠或使用原型属性名。
   `deepseek` 与 `anthropic`、`openai` 一样是内置 provider，即使未写入 `config.json` 的 `providers`，只要配置了 `DEEPSEEK_API_KEY`（或 `auth.json`）即可使用。
+  `magpie` 同为保留的内置 provider，默认协议与回环地址的隐式本机标识见 §7.1，不写入配置也可用；
+  `credentials.magpie` 只报告显式的 `env` 或 `file` 来源，不回显本机隐式标识。
+  `models` 还包含最近一次 Magpie 目录刷新缓存的模型（`provider: 'magpie'`，带 `contextWindow`）；
+  刷新只由 §9.10 的接口触发，不在 `GET /api/settings` 或 `SettingsStore.view()` 中联网。
   `PUT /api/settings` 不接受明文密钥和只读 `credentials` 字段；`pricing` 仅从 `config.json` 读取并经 zod 校验，不在 `GET /api/settings` 中回显；本地向导通过 `POST /api/settings/credentials` 将 key 原子写入 `auth.json`（0600），
   仅服务端和 CLI 读取，写入后立即加入内存凭据和脱敏器，无需重启服务。环境变量优先。设置和模型变更都不能把凭据传给浏览器或写入 journal。
 
@@ -1101,6 +1129,33 @@ interface Settings {
 - 私有文件 `$AGENTSHELL_HOME/web-search.json`（POSIX 0600）以 `{provider, keys: {tavily?, exa?}}` 原子保存，
   与模型配置及同名模型凭据隔离。损坏或不安全时拒绝覆盖并停用搜索，不影响普通会话。
   设置页中英文可用，密码输入不回填，提示查询发往所选服务并可能产生费用，下一轮生效。
+
+### 9.10 Magpie 网关与路由
+
+- 新增鉴权接口 `GET /api/settings/magpie`，不发网络请求，返回 `MagpieStatus`：
+  `{baseURL, compatible, auth, reachable?, version?, checkedAt?, error?, models: MagpieModel[]}`。
+  `baseURL` 是解析后的网关根地址，`compatible` 缺省 `anthropic`，`auth` 为 `env | file | local | missing`
+  （`local` 表示回环地址上的隐式本机标识）。`reachable`、`version`、`checkedAt` 与 `error` 来自最近一次刷新。
+  `MagpieModel = {id, displayName?, ownedBy?, contextWindow?, maxOutputTokens?, reasoning?, reasoningLevels?,
+  inputModalities?, outputModalities?, label?, nativeEndpoints?, routeGroup}`；`routeGroup` 在 id 以 `auto/` 或
+  `group/` 开头时为 true。`/v1/models` 的未知字段忽略，缺失或非法条目导致刷新失败。目录只保存在内存中。
+- 新增鉴权接口 `POST /api/settings/magpie/refresh`（请求体 `{}`）：以约 5 秒超时探测网关 `GET <根>/api/hello`
+  （可选，读取 `version`）与 `GET <根>/v1/models`（不跟随重定向），更新内存目录并返回刷新后的 `MagpieStatus`。
+  网关不可达、鉴权失败或响应无效时仍返回 200，`reachable: false`、`models: []`，并给出经脱敏的 `error`，
+  不抛出 5xx，也不保存配置或密钥。刷新成功后 `GET /api/settings` 的 `models` 含目录中的 Magpie 模型
+  （`provider: 'magpie'`，带 `contextWindow`）。
+- 新增鉴权接口 `GET /api/sessions/:id/magpie/route?after=<seq>&wait=<seconds>`：确认会话存在后代理网关
+  `GET <根>/v1/magpie/route?session=<会话 id>`，转发可选的 `after`（非负整数）与 `wait`（0–60 秒，超时比 wait 多约
+  5 秒，客户端断开时随之中止），返回规范化后的 `{route, seq, session}`。`route` 在尚未路由时为 `null`；
+  否则只保留可选的 `asked`、`group`、`rule`、`pick`、`model`、`effort`、`done`、`status`、`served` 与
+  `tries`（每项可选 `model`、`account`、`status`、`fail`、`error`）。网关返回的未知字段忽略；
+  对象形式的 `rule` 归一为规则名与 `rule.pick`，`fail` 归一为字符串。未配置、缺少密钥、网关不可达或响应无效时
+  返回 200 `{route:null, seq:0, session:<id>}`，不把网关原始错误或密钥返回浏览器。查询参数不合法返回 400。
+- 设置页提供专用 Magpie 区块：显示网关地址、协议、凭据来源（环境变量/文件/本机隐式/缺失）与刷新状态，
+  可保存地址、协议、环境变量名与密钥（复用接口 17 和 19），显式刷新网关状态，并列出模型与路由组
+  （`auto/`、`group/`）。保存不触发上游请求，刷新后才更新模型候选；摘要模型与默认模型同样用 `magpie/<id>`。
+- 会话界面在会话模型属于 `magpie` 时显示路由状态：运行中跟随 `after`/`wait` 长轮询当前成员与回退尝试，
+  回合结束后显示实际服务的模型、状态和失败的尝试；`route: null` 或接口失败时不占位；非 Magpie 会话不请求该接口。
 
 ## 10. 快照、撤销与变更（`src/agent/snapshot.ts`）
 
@@ -1362,9 +1417,11 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 | `ConnectionBanner` | `reconnecting` 时顶部一条「Connection interrupted — reconnecting…」；恢复后消失 |
 | `ChangesPanel`（M4 起） | 文件列表（A/M/D + +/- 行数）、逐文件 diff（split / wrap 可选）、Undo 按钮 |
 | `SettingsPage` | 界面偏好（主题与桌面语言，即时生效）；§9.6 字段表单；保存 `PUT /api/settings`；内置 DeepSeek API Key 配置状态与引导向导（`POST /api/settings/credentials`） |
+| `MagpieSettings` | 设置页的 Magpie 区域：显示网关根地址、协议、凭据来源与刷新状态，可保存 `providers.magpie` 与通过接口 19 保存/移除密钥，刷新 `POST /api/settings/magpie/refresh` 后列出模型与路由组（`auto/`、`group/`），密码不回填且刷新时不保存任何配置 |
+| `MagpieRoute` | 会话模型来自 `magpie` 时通过接口查询并显示最近一次 Magpie 路由：正在尝试的成员、最终服务的模型与回退尝试；`route: null` 或接口失败时不显示，不阻塞对话（可轮询 `after`/`wait`） |
 | `PersonaSettings` | 在设置内按 Bot 选择并编辑人格，复用 `PersonaForm` 和 `GET/PUT /api/settings?bot=名称` |
 | `DeepSeekSetup` | 欢迎页 `/` 在默认模型为 `deepseek` 且未配置凭据时显示非阻塞引导卡片；3 步原生对话框向导（获取 Key → 隐藏输入并原子写入 `auth.json`（0600）→ 就绪） |
-| `ProviderSetup` | 设置页可添加、编辑第三方 API，指定唯一服务商名、协议、地址、模型 ID、隐藏输入的密钥或环境变量名，可设为新会话默认模型。显示凭据来源，支持替换、移除已保存的密钥。密钥只通过接口 19 提交，配置使用接口 17。保存时不请求上游。 |
+| `ProviderSetup` | 设置页可添加、编辑第三方 API，指定唯一服务商名、协议、地址、模型 ID、隐藏输入的密钥或环境变量名，可设为新会话默认模型。显示凭据来源，支持替换、移除已保存的密钥。密钥只通过接口 19 提交，配置使用接口 17。保存时不请求上游。内置 `magpie` 不出现在此列表。 |
 | `Toasts` | 错误 / 成功提示（`role="status"`），3 秒自动消失，可手动关 |
 
 **侧栏**：通过 §9.4 的 `limit` 读取全部未归档会话摘要，不受默认 50 条限制。按 `bot` 名称各显示一个合集，
@@ -1460,6 +1517,7 @@ const fake = scriptedProvider([
 | 范围 | 用例 |
 |---|---|
 | 联网搜索 | 离线验证双服务请求和结果、校验与中断、逐次审批、凭据隔离与脱敏、设置保存切换和删除、重启、浏览器设置流程 |
+| Magpie 网关 | 离线验证配置/环境变量/settings.json 端口发现与 `/v1` 归一、三种协议的 URL 与认证、`X-Magpie-Session`、回环隐式标识与非回环缺密钥拒绝、配置校验、目录字段解析与未知字段忽略、路由组识别、刷新缓存与凭据脱敏、模型候选、路由查询参数与 `after`/`wait` 转发、归一、失败返回空路由、浏览器设置与路由显示 |
 | 第三方模型 | 离线验证三种协议的请求地址、认证、模型 ID 和流式响应。覆盖凭据隔离、配置校验、保存后重载、模型候选和设置页添加、编辑与移除密钥。 |
 | MCP 与 Skill | 真实本地 stdio、离线 HTTP 替身、参数与审批、中断和清理、异常隔离、技能导入和按需加载、桌面管理与重启 |
 | Bots 工作空间 | 同名共享文件、异名隔离、默认名称大小写冲突、工作目录列表、写入和快照撤销、重新打开和删除保留文件、显式项目和旧会话兼容、CLI 选择 Bot、桌面最近项目排除 Bot 目录和浏览器选择器 |
@@ -1536,6 +1594,8 @@ const fake = scriptedProvider([
 | `file` 预览上限 | 文本 2MB / 图片 4MB | routes |
 | 请求体上限 | 10MB | server |
 | 会话列表默认条数 | 50 | hub |
+| Magpie 默认网关端口 / 本机隐式标识 | 3425（`127.0.0.1`）/ `magpie-agentshell`（仅回环且无显式密钥） | provider/magpie |
+| Magpie 刷新超时 / 路由长轮询上限 | 5s / 60s（`wait`） | provider/magpie, routes/sessions |
 
 ---
 
