@@ -1,6 +1,6 @@
 {
   "name": "agentshell",
-  "version": "0.1.0",
+  "version": "1.24.0",
   "private": true,
   "type": "module",
   "description": "A local-first coding agent workbench: a TypeScript agent engine, a local Bun server, and a web UI.",

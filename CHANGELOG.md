@@ -157,3 +157,4 @@ Intel Mac 和 Windows 打包步骤尚待对应平台实测。
 ## v1.24 — 取消单文件行数上限（2027-01-01）
 - [x] 移除 Spec §17「文件 ≤ 600 行；超过就拆」的编码约定。该上限从未由 `biome.json` 或 CI 强制，仓库内已有 5 个文件超过：`desktop/main.ts`、`desktop/update.ts`、`src/shared/protocol.ts`、`Extensions.tsx`、`messages.ts`。
 - 仅改文档：不改代码，接口、事件、工具名与路径不变。
+- 发布：`package.json` 的 `version` 对齐为 `1.24.0`，首个 GitHub Release `v1.24.0` 提供 `AgentShell-1.24.0-mac-arm64.zip` 与 `.dmg`（本地 ad-hoc 签名，未公证）。

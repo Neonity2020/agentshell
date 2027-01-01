@@ -119,11 +119,11 @@ bun run package:mac
 bun run smoke:desktop:mac
 ```
 
-For version 0.1.0 on Apple Silicon, the build produces three outputs under `release/`.
+For the current version on Apple Silicon, the build produces three outputs under `release/`.
 
-- `AgentShell-0.1.0-mac-arm64/AgentShell.app` runs directly.
-- `AgentShell-0.1.0-mac-arm64.dmg` lets you drag the app into Applications.
-- `AgentShell-0.1.0-mac-arm64.zip` contains the same app.
+- `AgentShell-<version>-mac-arm64/AgentShell.app` runs directly.
+- `AgentShell-<version>-mac-arm64.dmg` lets you drag the app into Applications.
+- `AgentShell-<version>-mac-arm64.zip` contains the same app.
 
 Intel builds use `x64` in the filenames. The app includes its own runtime and works without Bun, Node or this repository.
 The default build uses a local ad-hoc signature. **Use it for local testing only.** For public distribution, follow

@@ -90,7 +90,7 @@ release/
 │   │   ├── web/               dist/
 │   │   └── runtime/bun.exe
 │   └── ...                   Electron 自带 DLL、locales、resources.pak 等
-└── AgentShell-0.1.0-win32-x64.zip
+└── AgentShell-X.Y.Z-win32-x64.zip
 ```
 
 zip 用系统自带 `C:\Windows\System32\tar.exe -a -c -f ...` 生成（bsdtar 支持 zip），不引入压缩依赖。
@@ -168,15 +168,15 @@ bun run smoke:desktop:mac
 
 ```
 release/
-├── AgentShell-0.1.0-mac-arm64/
+├── AgentShell-X.Y.Z-mac-arm64/
 │   └── AgentShell.app/
 │       └── Contents/
 │           ├── Info.plist
 │           ├── MacOS/AgentShell
 │           ├── Frameworks/           Electron Framework、AgentShell Helper 等
 │           └── Resources/            见 §0.1
-├── AgentShell-0.1.0-mac-arm64.zip
-└── AgentShell-0.1.0-mac-arm64.dmg
+├── AgentShell-X.Y.Z-mac-arm64.zip
+└── AgentShell-X.Y.Z-mac-arm64.dmg
 ```
 
 默认的 ad-hoc 签名用于本机测试。这个命令不会提交 Apple 公证，产物不能直接用作公开发行包。
