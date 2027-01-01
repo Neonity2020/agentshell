@@ -6,6 +6,7 @@ import { createApp } from '../../src/server/app'
 import { fixture } from '../agent/fixture'
 import { checkCollections } from './collections'
 import { checkExtensions } from './extensions'
+import { checkProjects } from './projects'
 import { checkProviderSetup } from './providers'
 
 const write = (path: string) => ({ name: 'write', input: { path, content: 'Hello from AgentShell!\n' } })
@@ -44,6 +45,7 @@ using f = fixture([
   },
   { text: paragraphs, wait: finishReduced.promise },
   { text: 'Image received.' },
+  { text: 'Project thread ready.' },
   { toolCalls: [write('shared.txt')] },
   { text: 'Saved in Atlas.' },
   { toolCalls: [{ name: 'read', input: { path: 'shared.txt' } }] },
@@ -182,20 +184,9 @@ try {
   assert.equal(await picker.innerText(), 'Bots · Default')
   assert.equal(await message.inputValue(), 'Unsent draft')
   await button('New project').click()
-  await path.fill('   ')
-  await path.press('Enter')
-  await project.getByRole('alert').waitFor()
-  await path.fill(join(f.root, 'missing-project'))
-  await path.press('Enter')
-  await message.press('Enter')
-  await page.getByText('Expected a working directory.').waitFor()
-  assert.equal(await message.inputValue(), 'Unsent draft')
-  assert.equal(await picker.innerText(), 'missing-project')
-  assert(!existsSync(join(f.root, 'missing-project')) && !existsSync(join(f.home, 'bots', 'Default')))
-  await button('Dismiss').click()
-  await button('New project').click()
   await path.fill(f.cwd)
   await project.getByRole('button', { name: 'Use path' }).click()
+  await project.waitFor({ state: 'hidden' })
   assert.equal(await picker.getAttribute('title'), f.cwd)
   assert(await message.evaluate((el) => el === document.activeElement))
   assert.equal(await page.locator('.session').count(), 0)
@@ -593,9 +584,10 @@ try {
   const id = new URL(current).pathname.split('/').at(-1)
   assert(id && existsSync(join(f.home, 'trash', id)))
   assert(!existsSync(join(f.home, 'sessions', id)))
+  await checkProjects(page, f)
   await checkCollections(page, f, finishFollowUp.resolve)
   assert.equal(errors, 0)
-  console.log('Browser smoke passed for chat, reconnect, settings, diffs, images, sessions and bot collections.')
+  console.log('Browser smoke passed for chat, reconnect, settings, diffs, images, project threads and bot collections.')
 } finally {
   finishFollowUp.resolve()
   await browser.close()

@@ -4,7 +4,7 @@ import { Icon } from '../components/layout/Icon'
 import { Sidebar } from '../components/layout/Sidebar'
 import { parseTheme, Theme, type ThemeMode, ThemePreference } from '../components/layout/Status'
 import { Language, useMessages } from '../lib/i18n'
-import { notifyFolderSelected, useDesktopCommand } from '../lib/session'
+import { notifyProjectSelected, useDesktopCommand } from '../lib/session'
 import { type Locale, localeSchema } from '../shared/protocol'
 
 const themeKey = 'agentshell.theme'
@@ -69,20 +69,9 @@ function AppShell() {
     void navigate({ to: '/settings' })
   })
   useDesktopCommand('new-session', () => {
-    notifyFolderSelected('')
+    notifyProjectSelected()
     void navigate({ to: '/' })
   })
-  useDesktopCommand('open-folder', () => {
-    void window.agentShell
-      ?.pickFolder()
-      .then((path) => {
-        if (!path) return
-        notifyFolderSelected(path)
-        void navigate({ to: '/' })
-      })
-      .catch(() => console.warn('Could not open the folder picker.'))
-  })
-
   return (
     <div className="shell" data-sidebar={open ? 'open' : 'closed'}>
       <Sidebar open={open} />

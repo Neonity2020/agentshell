@@ -6,9 +6,13 @@ import {
   DEFAULT_BOT,
   type Locale,
   okSchema,
+  type Project,
+  projectResponseSchema,
   type QueuedEntry,
   sessionListSchema,
   settingsSchema,
+  stateResponseSchema,
+  type ThreadUpdate,
   type WireEvent,
 } from '../shared/protocol'
 import { ApiError, apiFetch, errorMessage, post } from './api'
@@ -50,35 +54,36 @@ export function useDesktopCommand(command: DesktopCommand, handler: () => void) 
   }, [command])
 }
 
-export type Workspace = { bot: string; cwd?: never } | { cwd: string; bot?: never }
+export type Workspace = { bot: string; project?: never } | { project: Project; bot?: never }
 let activeBot = DEFAULT_BOT
-let pendingFolder: string | undefined
-const folderListeners = new Set<(path: string) => void>()
+let pendingWorkspace: Workspace | undefined
+const workspaceListeners = new Set<(workspace: Workspace) => void>()
 
 export function botChoices(existing: string[] = []) {
   return { activeBot, bots: [...new Set([DEFAULT_BOT, ...existing, activeBot])] }
 }
 
-export function notifyFolderSelected(path: string) {
-  pendingFolder = folderListeners.size ? undefined : path
-  for (const listener of folderListeners) listener(path)
+export function notifyProjectSelected(project?: Project) {
+  const target = project ? { project } : { bot: activeBot }
+  pendingWorkspace = workspaceListeners.size ? undefined : target
+  for (const listener of workspaceListeners) listener(target)
 }
 
 export function useWorkspace() {
   const [target, setTarget] = useState<Workspace>({ bot: activeBot })
   // Apply a project selected on another route before the new composer becomes visible.
   useLayoutEffect(() => {
-    const listener = (path: string) => {
-      setTarget(path ? { cwd: path } : { bot: activeBot })
+    const listener = (next: Workspace) => {
+      setTarget(next)
       document.querySelector('textarea')?.focus()
     }
-    folderListeners.add(listener)
-    if (pendingFolder !== undefined) {
-      listener(pendingFolder)
-      pendingFolder = undefined
+    workspaceListeners.add(listener)
+    if (pendingWorkspace) {
+      listener(pendingWorkspace)
+      pendingWorkspace = undefined
     }
     return () => {
-      folderListeners.delete(listener)
+      workspaceListeners.delete(listener)
     }
   }, [])
   function select(next: Workspace) {
@@ -100,12 +105,26 @@ export function useSettings() {
 export function useSessions(streamingId?: string) {
   return useQuery({
     queryKey: ['sessions'],
-    queryFn: ({ signal }) => apiFetch(`${sessions}?limit=${Number.MAX_SAFE_INTEGER}`, sessionListSchema, { signal }),
+    queryFn: ({ signal }) =>
+      apiFetch(`${sessions}?limit=${Number.MAX_SAFE_INTEGER}&includeProjects=1`, sessionListSchema, { signal }),
     // Only the open chat receives turn_end over SSE.
     refetchInterval: ({ state }) =>
       !state.error && state.data?.sessions.some((s) => s.busy && s.id !== streamingId) ? 3000 : false,
     retry: false,
   })
+}
+
+export function useRegisterProject() {
+  const cache = useQueryClient()
+  return async (cwd: string, name?: string) => {
+    const { project } = await post('/api/projects', projectResponseSchema, { cwd, name })
+    await cache.invalidateQueries({ queryKey: ['sessions'] })
+    return project
+  }
+}
+
+export function updateThread(id: string, patch: ThreadUpdate) {
+  return apiFetch(`${sessions}/${id}`, stateResponseSchema, { method: 'PATCH', body: JSON.stringify(patch) })
 }
 
 export interface Draft {
@@ -147,7 +166,11 @@ export function useDraft(id: string) {
 }
 
 export async function createSession(target: Workspace, draft: Draft) {
-  const { session } = await post(sessions, createdSessionSchema, target)
+  const { session } = await post(
+    sessions,
+    createdSessionSchema,
+    target.project ? { projectId: target.project.id } : target,
+  )
   firstMessage = { id: session.id, draft }
   return session.id
 }

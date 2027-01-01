@@ -37,17 +37,26 @@ Editing a persona leaves project instructions, permissions, files and chat histo
 
 Under **Bot collections** in the sidebar, select a bot to expand or collapse its chats. Each collection shows
 the number of unarchived chats, with the most recently active chats first. A dot on a collapsed collection means
-a chat is running. Press **Ctrl/⌘ + K** to search by title, bot name or project path, even in collapsed collections.
-Project chats appear separately under **Projects**.
+a chat is running. Press **Ctrl/⌘ + K** to search by title, bot, project name or path, even in collapsed groups.
 
 Chats with the same bot share working files, including changes made by other chats. They have separate conversations,
 attachments, approvals and tool outputs. Undo restores the entire shared folder to the selected checkpoint, including
 later edits from other chats. Deleting a chat leaves the bot and its files in place.
 
-Select **New project** to enter an existing directory path or choose a recent project. On desktop, you can
-also browse for a folder. On macOS, the folder picker lets you create a directory. To start another chat
-in a listed project, click its folder name under **Projects**. The desktop app keeps your last folder
-available in the picker.
+Select **New project** to register an existing folder and optionally give it a display name. On desktop, you can
+browse for a folder or pick the last one you used. On macOS, the folder picker also lets you create a directory.
+AgentShell saves the project immediately. Opening the same folder again reuses its project.
+
+Under **Projects**, click a name to expand or collapse its threads. Use **+** to start a new thread.
+The first message creates the thread. Threads share working files and have separate histories, approvals and attachments.
+Undo can affect edits made by other threads in the same folder.
+
+- Use **…** beside a thread to rename or archive it. The trash button moves the thread to AgentShell's trash.
+- Use **…** beside a project to rename it, restore an archived thread or remove an empty project. Removing a project
+  leaves the directory and its files untouched. Deleting the last thread keeps the project available.
+
+Projects live in `$AGENTSHELL_HOME/projects.json`. Existing project chats and CLI sessions started with
+`--cwd` join the project for their original folder. Opening the list leaves existing chat files unchanged.
 
 You can switch workspaces below the message box until you send the first message. If the directory is invalid,
 your draft stays in place so you can correct the path. Existing chats keep their original working directories.

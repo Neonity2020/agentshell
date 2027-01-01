@@ -1,59 +1,24 @@
 import { expect, test } from 'bun:test'
-import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseInstallerArgs } from '../../desktop/install'
 import {
-  type AvailableUpdate,
   assetNameFor,
   checkForUpdate,
   confirmAndInstallUpdate,
   downloadUpdate,
   isNewerVersion,
   isUpdateEnabled,
-  isWritableDirectory,
-  listArchiveEntries,
   MAX_API_BYTES,
   MAX_ARCHIVE_BYTES,
   parseStableVersion,
-  prepareUpdate,
   resolveInstallTarget,
   UPDATE_API_URL,
   UpdateError,
   type UpdateTarget,
   updateTarget,
-  validateArchiveListing,
-  verifyExtractedApp,
 } from '../../desktop/update'
-
-function withTemp(run: (root: string) => Promise<void> | void) {
-  const root = mkdtempSync(join(tmpdir(), 'agentshell-update-'))
-  const done = async () => {
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
-  }
-  return Promise.resolve()
-    .then(() => run(root))
-    .finally(done)
-}
-
-function sha256(data: Uint8Array | string): string {
-  return createHash('sha256').update(data).digest('hex')
-}
-
-function assetUrl(tag: string, name: string): string {
-  return `https://github.com/Neonity2020/agentshell/releases/download/${tag}/${name}`
-}
+import { assetUrl, availableUpdate, expectUpdateError, sha256, withTemp } from './update-fixture'
 
 function releaseBody(tag: string, assets: unknown[], extra: Record<string, unknown> = {}) {
   return { tag_name: tag, draft: false, prerelease: false, assets, ...extra }
@@ -71,29 +36,6 @@ function releaseAsset(version: string, name: string, data: Uint8Array, extra: Re
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
-}
-
-function availableUpdate(data: Uint8Array, extra: Partial<AvailableUpdate> = {}): AvailableUpdate {
-  const name = 'AgentShell-0.2.0-mac-arm64.zip'
-  return {
-    version: '0.2.0',
-    tag: 'v0.2.0',
-    name,
-    url: assetUrl('v0.2.0', name),
-    size: data.byteLength,
-    sha256: sha256(data),
-    ...extra,
-  }
-}
-
-async function expectUpdateError(run: () => Promise<unknown>, code: string) {
-  try {
-    await run()
-    throw new Error(`Expected UpdateError ${code}.`)
-  } catch (error) {
-    expect(error).toBeInstanceOf(UpdateError)
-    if (error instanceof UpdateError) expect(error.code).toBe(code)
-  }
 }
 
 test('version comparison and platform asset selection', () => {
@@ -580,221 +522,4 @@ test('install flow later, confirmation, busy protection and permissions', async 
       }),
     ).rejects.toThrow('spawn failed')
     expect(existsSync(failingPrepared.stagingRoot)).toBe(false)
-  }))
-
-test('archive listing validation rejects traversal and unexpected roots', () => {
-  expect(() =>
-    validateArchiveListing(['AgentShell.app/', 'AgentShell.app/Contents/Info.plist'], 'darwin'),
-  ).not.toThrow()
-  expect(() =>
-    validateArchiveListing(['AgentShell-win32-x64/', 'AgentShell-win32-x64/AgentShell.exe'], 'win32'),
-  ).not.toThrow()
-  const badLists: Array<[string[], string]> = [
-    [[], 'darwin'],
-    [['AgentShell.app/../evil'], 'darwin'],
-    [['/AgentShell.app/Contents/Info.plist'], 'darwin'],
-    [['C:/AgentShell.app/file'], 'darwin'],
-    [['AgentShell.app\\file'], 'darwin'],
-    [['AgentShell.app/./file'], 'darwin'],
-    [['Other.app/file'], 'darwin'],
-    [['AgentShell.app/'], 'win32'],
-    [['AgentShell-win32-x64/AgentShell.exe', 'extra.txt'], 'win32'],
-  ]
-  for (const [entries, platform] of badLists) {
-    expect(() => validateArchiveListing(entries, platform)).toThrow(UpdateError)
-  }
-  expect(() => validateArchiveListing(['AgentShell.app/a'], 'linux')).toThrow(UpdateError)
-})
-
-function writeAppFixture(root: string, platform: 'darwin' | 'win32', version: string): string {
-  const appPath = join(root, platform === 'darwin' ? 'AgentShell.app' : 'AgentShell-win32-x64')
-  const resources = platform === 'darwin' ? join(appPath, 'Contents', 'Resources') : join(appPath, 'resources')
-  mkdirSync(join(resources, 'app'), { recursive: true })
-  mkdirSync(join(resources, 'server'), { recursive: true })
-  mkdirSync(join(resources, 'web'), { recursive: true })
-  mkdirSync(join(resources, 'runtime'), { recursive: true })
-  writeFileSync(
-    join(resources, 'app', 'package.json'),
-    JSON.stringify({ name: 'agentshell', version, type: 'module', main: 'main.js' }),
-  )
-  for (const file of ['main.js', 'preload.cjs', 'icon.png']) writeFileSync(join(resources, 'app', file), 'x')
-  for (const file of ['main.js', 'install.js']) writeFileSync(join(resources, 'server', file), 'x')
-  writeFileSync(join(resources, 'web', 'index.html'), '<div id="root"></div>')
-  if (platform === 'darwin') {
-    writeFileSync(join(resources, 'icon.icns'), 'icns')
-    mkdirSync(join(appPath, 'Contents', 'MacOS'), { recursive: true })
-    const executable = join(appPath, 'Contents', 'MacOS', 'AgentShell')
-    const runtime = join(resources, 'runtime', 'bun')
-    writeFileSync(executable, '#!/bin/sh\n')
-    writeFileSync(runtime, '#!/bin/sh\n')
-    chmodSync(executable, 0o755)
-    chmodSync(runtime, 0o755)
-    writeFileSync(
-      join(appPath, 'Contents', 'Info.plist'),
-      `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>
-<key>CFBundleShortVersionString</key><string>${version}</string>
-<key>CFBundleVersion</key><string>${version}</string>
-</dict></plist>\n`,
-    )
-  } else {
-    writeFileSync(join(resources, 'app', 'icon.ico'), 'ico')
-    writeFileSync(join(resources, 'runtime', 'bun.exe'), 'bun')
-    writeFileSync(join(appPath, 'AgentShell.exe'), 'exe')
-  }
-  return appPath
-}
-
-test('extracted application verification checks layout, version and executables', async () =>
-  withTemp(async (root) => {
-    const platforms: Array<'darwin' | 'win32'> = ['darwin', 'win32']
-    for (const platform of platforms) {
-      const appRoot = join(root, platform)
-      mkdirSync(appRoot)
-      const appPath = writeAppFixture(appRoot, platform, '0.2.0')
-      expect(() => verifyExtractedApp(appPath, { platform, version: '0.2.0' })).not.toThrow()
-      expect(() => verifyExtractedApp(appPath, { platform, version: '0.3.0' })).toThrow(UpdateError)
-      const resources = platform === 'darwin' ? join(appPath, 'Contents', 'Resources') : join(appPath, 'resources')
-      rmSync(join(resources, 'server', 'install.js'))
-      expect(() => verifyExtractedApp(appPath, { platform, version: '0.2.0' })).toThrow(UpdateError)
-    }
-
-    const missingRoot = join(root, 'missing')
-    mkdirSync(missingRoot)
-    const missing = writeAppFixture(missingRoot, 'win32', '0.2.0')
-    rmSync(join(missing, 'resources', 'server', 'install.js'))
-    expect(() => verifyExtractedApp(missing, { platform: 'win32', version: '0.2.0' })).toThrow(UpdateError)
-
-    const wrongVersionRoot = join(root, 'wrong-version')
-    mkdirSync(wrongVersionRoot)
-    const wrongVersion = writeAppFixture(wrongVersionRoot, 'darwin', '0.1.9')
-    expect(() => verifyExtractedApp(wrongVersion, { platform: 'darwin', version: '0.2.0' })).toThrow(UpdateError)
-
-    const wrongPlistRoot = join(root, 'wrong-plist')
-    mkdirSync(wrongPlistRoot)
-    const wrongPlist = writeAppFixture(wrongPlistRoot, 'darwin', '0.2.0')
-    writeFileSync(
-      join(wrongPlist, 'Contents', 'Info.plist'),
-      '<plist><dict><key>CFBundleShortVersionString</key><string>9.9.9</string>' +
-        '<key>CFBundleVersion</key><string>0.2.0</string></dict></plist>',
-    )
-    expect(() => verifyExtractedApp(wrongPlist, { platform: 'darwin', version: '0.2.0' })).toThrow(UpdateError)
-
-    const notExecutableRoot = join(root, 'not-executable')
-    mkdirSync(notExecutableRoot)
-    const notExecutable = writeAppFixture(notExecutableRoot, 'darwin', '0.2.0')
-    chmodSync(join(notExecutable, 'Contents', 'Resources', 'runtime', 'bun'), 0o644)
-    expect(() => verifyExtractedApp(notExecutable, { platform: 'darwin', version: '0.2.0' })).toThrow(UpdateError)
-  }))
-
-test('prepareUpdate validates listing, unpacks into a sibling staging directory and cleans up failures', async () =>
-  withTemp(async (root) => {
-    const archive = { ...availableUpdate(new TextEncoder().encode('x')), zipPath: join(root, 'update.zip') }
-    const parent = join(root, 'Applications')
-    mkdirSync(parent)
-    let extracted = 0
-    const prepared = await prepareUpdate({
-      archive,
-      platform: 'darwin',
-      targetParent: parent,
-      list: () => ['AgentShell.app/', 'AgentShell.app/Contents/Info.plist'],
-      extract: (_zip, destination) => {
-        extracted++
-        writeAppFixture(destination, 'darwin', '0.2.0')
-      },
-    })
-    expect(extracted).toBe(1)
-    expect(prepared.staged).toBe(join(prepared.stagingRoot, 'AgentShell.app'))
-    expect(existsSync(prepared.staged)).toBe(true)
-    expect(prepared.stagingRoot.startsWith(join(parent, '.agentshell-update-'))).toBe(true)
-    rmSync(prepared.stagingRoot, { recursive: true, force: true })
-
-    await expectUpdateError(
-      () =>
-        prepareUpdate({
-          archive,
-          platform: 'darwin',
-          targetParent: parent,
-          list: () => ['AgentShell.app/../evil'],
-          extract: () => {
-            extracted++
-          },
-        }),
-      'invalid_archive',
-    )
-    expect(extracted).toBe(1)
-    expect(readdirSync(parent)).toEqual([])
-
-    await expect(
-      prepareUpdate({
-        archive,
-        platform: 'darwin',
-        targetParent: parent,
-        list: () => ['AgentShell.app/'],
-        extract: () => {
-          throw new Error('unzip failed')
-        },
-      }),
-    ).rejects.toThrow('unzip failed')
-    expect(readdirSync(parent)).toEqual([])
-
-    await expectUpdateError(
-      () =>
-        prepareUpdate({
-          archive,
-          platform: 'darwin',
-          targetParent: parent,
-          list: () => ['AgentShell.app/'],
-          extract: (_zip, destination) => {
-            writeAppFixture(destination, 'darwin', '0.1.0')
-          },
-        }),
-      'invalid_package',
-    )
-    expect(readdirSync(parent)).toEqual([])
-
-    const fileParent = join(root, 'not-a-dir')
-    writeFileSync(fileParent, 'x')
-    expect(isWritableDirectory(parent)).toBe(true)
-    expect(isWritableDirectory(fileParent)).toBe(false)
-    expect(isWritableDirectory(join(root, 'missing'))).toBe(false)
-    await expectUpdateError(
-      () => prepareUpdate({ archive, platform: 'darwin', targetParent: fileParent, list: () => [] }),
-      'not_writable',
-    )
-  }))
-
-test('real zip extraction on supported hosts', async () =>
-  withTemp(async (root) => {
-    if (process.platform !== 'darwin' && process.platform !== 'win32') return
-    const platform = process.platform === 'darwin' ? 'darwin' : 'win32'
-    const work = join(root, 'work')
-    mkdirSync(work)
-    writeAppFixture(work, platform, '0.2.0')
-    const zipPath = join(root, 'AgentShell-0.2.0.zip')
-    if (platform === 'darwin') {
-      const result = spawnSync(
-        '/usr/bin/ditto',
-        ['-c', '-k', '--norsrc', '--keepParent', join(work, 'AgentShell.app'), zipPath],
-        {
-          encoding: 'utf8',
-        },
-      )
-      expect(result.status).toBe(0)
-    } else {
-      const tar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
-      const result = spawnSync(tar, ['-a', '-c', '-f', zipPath, '-C', work, 'AgentShell-win32-x64'], {
-        encoding: 'utf8',
-      })
-      expect(result.status).toBe(0)
-    }
-    const parent = join(root, 'Applications')
-    mkdirSync(parent)
-    const archive = {
-      ...availableUpdate(new TextEncoder().encode('x'), { version: '0.2.0', name: `zip-${platform}.zip` }),
-      zipPath,
-    }
-    const entries = listArchiveEntries(zipPath, platform)
-    expect(entries.length).toBeGreaterThan(0)
-    const prepared = await prepareUpdate({ archive, platform, targetParent: parent })
-    expect(existsSync(join(prepared.staged, platform === 'darwin' ? 'Contents' : 'resources'))).toBe(true)
   }))

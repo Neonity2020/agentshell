@@ -1,7 +1,21 @@
 import { randomBytes } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+
+import { z } from 'zod'
+import { ApiError } from './http'
 
 const isWindows = process.platform === 'win32'
 
@@ -56,4 +70,67 @@ export async function writeFileAtomic(path: string, data: string | Uint8Array, m
       throw err
     }
   }
+}
+
+export function writeJsonAtomicSync(path: string, value: unknown) {
+  const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`
+  writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
+  replaceSync(tmp, path)
+}
+
+const owner = z.object({ pid: z.int().positive(), startedAt: z.number() })
+export const lockBusy = (resource = 'session') => new ApiError('session_busy', `Another process owns this ${resource}.`)
+
+// Windows can briefly refuse a rename while another reader or scanner holds the destination.
+function replaceSync(from: string, to: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(from, to)
+      return
+    } catch (err) {
+      const code = err instanceof Error && 'code' in err ? err.code : undefined
+      if ((code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') && attempt < 20) {
+        Bun.sleepSync(10)
+        continue
+      }
+      throw err
+    }
+  }
+}
+
+export function acquireLock(path: string, resource = 'session') {
+  const lock = JSON.stringify({ pid: process.pid, startedAt: Date.now() })
+  const create = () => writeFileSync(path, lock, { mode: 0o600, flag: 'wx' })
+  try {
+    create()
+  } catch (err) {
+    if (!(err instanceof Error && 'code' in err && err.code === 'EEXIST')) throw err
+    // Only one contender may remove a stale lock. Recheck its owner after taking the guard.
+    const guard = `${path}.reap`
+    try {
+      writeFileSync(guard, lock, { mode: 0o600, flag: 'wx' })
+    } catch {
+      throw lockBusy(resource)
+    }
+    try {
+      const { pid } = owner.parse(JSON.parse(readFileSync(path, 'utf8')))
+      try {
+        process.kill(pid, 0)
+        throw lockBusy(resource)
+      } catch (cause) {
+        if (!(cause instanceof Error && 'code' in cause && cause.code === 'ESRCH')) throw lockBusy(resource)
+      }
+      unlinkSync(path)
+      create()
+    } catch {
+      throw lockBusy(resource)
+    } finally {
+      unlinkSync(guard)
+    }
+  }
+  return lock
+}
+
+export function releaseLock(path: string, lock: string) {
+  if (existsSync(path) && readFileSync(path, 'utf8') === lock) unlinkSync(path)
 }

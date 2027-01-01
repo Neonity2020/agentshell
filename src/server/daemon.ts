@@ -3,10 +3,9 @@ import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { pingSchema } from '../shared/protocol'
 import type { ServerConfig } from './config'
-import { readPrivateJson } from './fs'
+import { acquireLock, readPrivateJson, releaseLock } from './fs'
 import { ApiError } from './http'
 import { formatReady, loopbackHost, parseReady, serverIdentity, serverOrigin, serverToken } from './ready'
-import { acquireLock, releaseLock } from './store'
 
 const serverFile = serverIdentity.extend({
   host: loopbackHost.default('127.0.0.1'),

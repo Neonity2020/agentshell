@@ -1,22 +1,34 @@
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { apiFetch, errorMessage } from '../../lib/api'
-import { folder } from '../../lib/format'
-import { useMessages } from '../../lib/i18n'
+import { Language, useMessages } from '../../lib/i18n'
 import type { Notice } from '../../lib/messages'
-import { notifyFolderSelected, useDesktopCommand, useSessions } from '../../lib/session'
-import { okSchema, type SessionSummary } from '../../shared/protocol'
+import { projectMessages } from '../../lib/project-messages'
+import { notifyProjectSelected, useDesktopCommand, useRegisterProject, useSessions } from '../../lib/session'
+import { okSchema, type Project, type SessionSummary } from '../../shared/protocol'
 import { Icon } from './Icon'
+import { ProjectManager, type Selection } from './ProjectManager'
 import { ProjectOptions } from './ProjectOptions'
 import { Toasts } from './Status'
 import './sidebar.css'
 
-function SessionSearch({ sessions, select }: { sessions: SessionSummary[]; select(id: string): void }) {
+function SessionSearch({
+  sessions,
+  projects,
+  select,
+}: {
+  sessions: SessionSummary[]
+  projects: Project[]
+  select(id: string): void
+}) {
   const t = useMessages()
   const [query, setQuery] = useState('')
   const navigate = useNavigate()
   const term = query.toLowerCase().trim()
-  const matches = sessions.filter(({ title, cwd, bot }) => `${title} ${bot ?? ''} ${cwd}`.toLowerCase().includes(term))
+  const names = new Map(projects.map(({ id, name }) => [id, name]))
+  const matches = sessions.filter(({ title, cwd, bot, projectId }) =>
+    `${title} ${bot ?? names.get(projectId ?? '') ?? ''} ${cwd}`.toLowerCase().includes(term),
+  )
   return (
     <>
       <input
@@ -33,10 +45,10 @@ function SessionSearch({ sessions, select }: { sessions: SessionSummary[]; selec
         }}
       />
       <nav aria-label={t.matching}>
-        {matches.map(({ id, title, cwd, bot }) => (
+        {matches.map(({ id, title, cwd, bot, projectId }) => (
           <Link key={id} to="/s/$sessionId" params={{ sessionId: id }} onClick={() => select(id)}>
             <span>{title || t.newSession}</span>
-            <small title={cwd}>{bot ? `Bots · ${bot}` : cwd}</small>
+            <small title={cwd}>{bot ? `Bots · ${bot}` : `${names.get(projectId ?? '')} · ${cwd}`}</small>
           </Link>
         ))}
         {!matches.length && <p className="muted">{t.noMatches}</p>}
@@ -51,13 +63,17 @@ function reveal(link: HTMLAnchorElement | null) {
 
 export function Sidebar({ open }: { open: boolean }) {
   const t = useMessages()
+  const p = projectMessages[useContext(Language)]
+  const register = useRegisterProject()
   const { sessionId } = useParams({ from: '/s/$sessionId', shouldThrow: false }) ?? {}
   const { data: list, isLoading, error, refetch } = useSessions(sessionId)
   const data = list?.sessions ?? []
-  const activeBot = data.find((session) => session.id === sessionId)?.bot
-  const [expanded, setExpanded] = useState(new Set<string>())
+  const active = data.find((session) => session.id === sessionId)
+  const activeGroup = active?.projectId ? `project:${active.projectId}` : active?.bot
+  const [expanded, setExpanded] = useState(new Map<string, boolean>())
   const collections = Map.groupBy(data, ({ bot }) => bot)
-  const projects = Map.groupBy(collections.get(undefined) ?? [], ({ cwd }) => cwd)
+  const projects = list?.projects ?? []
+  const threads = Map.groupBy(collections.get(undefined) ?? [], ({ projectId }) => projectId)
   collections.delete(undefined)
   const shortcuts = [
     ['Enter', t.shortcutSend],
@@ -77,33 +93,44 @@ export function Sidebar({ open }: { open: boolean }) {
   const navigate = useNavigate()
   const [deleting, setDeleting] = useState('')
   const [toast, setToast] = useState<Notice>('')
-  const [modal, setModal] = useState<'search' | 'shortcuts' | 'newProject'>()
+  const [modal, setModal] = useState<'search' | 'shortcuts' | 'newProject' | Selection>()
+  const heading = typeof modal === 'object' ? (modal.thread ? p.thread : p.project) : modal && t[modal]
   const dialog = useRef<HTMLDialogElement>(null)
 
   useLayoutEffect(() => {
-    if (sessionId && activeBot) setExpanded((current) => new Set(current).add(activeBot))
-  }, [sessionId, activeBot])
+    if (sessionId && activeGroup) setExpanded((current) => new Map(current).set(activeGroup, true))
+  }, [sessionId, activeGroup])
 
-  function toggle(bot: string) {
-    const next = new Set(expanded)
-    if (next.has(bot)) next.delete(bot)
-    else next.add(bot)
-    setExpanded(next)
+  function isExpanded(group: string) {
+    return expanded.get(group) ?? group.startsWith('project:')
+  }
+
+  function toggle(group: string) {
+    setExpanded(new Map(expanded).set(group, !isExpanded(group)))
   }
 
   function select(id: string) {
     dialog.current?.close()
     // Selecting the current result doesn't change the route or remount the active link.
     if (id !== sessionId) return
-    if (activeBot && !expanded.has(activeBot)) toggle(activeBot)
+    if (activeGroup && !isExpanded(activeGroup)) toggle(activeGroup)
     else reveal(document.querySelector('.sidebar nav a[aria-current="page"]'))
   }
 
-  function startProject(cwd: string) {
+  function startProject(project: Project) {
     dialog.current?.close()
-    notifyFolderSelected(cwd)
+    notifyProjectSelected(project)
     void navigate({ to: '/' })
   }
+
+  useDesktopCommand('open-folder', async () => {
+    try {
+      const path = await window.agentShell?.pickFolder()
+      if (path) startProject(await register(path))
+    } catch (cause) {
+      setToast(errorMessage(cause))
+    }
+  })
 
   useDesktopCommand('search', () => {
     if (!document.querySelector('dialog[open]')) setModal('search')
@@ -140,7 +167,7 @@ export function Sidebar({ open }: { open: boolean }) {
     }
   }
 
-  function sessionRow(session: SessionSummary) {
+  function sessionRow(session: SessionSummary, project?: Project) {
     const title = session.title || t.newSession
     return (
       <div className="session" key={session.id}>
@@ -154,6 +181,18 @@ export function Sidebar({ open }: { open: boolean }) {
           <span>{title}</span>
           {session.busy && <span className="dot" title={t.working} />}
         </Link>
+        {project && (
+          <button
+            type="button"
+            disabled={session.busy}
+            aria-label={`${p.thread} · ${title}`}
+            title={p.thread}
+            aria-haspopup="dialog"
+            onClick={() => setModal({ project, thread: session })}
+          >
+            <Icon name="more" />
+          </button>
+        )}
         <button
           type="button"
           disabled={!!deleting}
@@ -177,7 +216,7 @@ export function Sidebar({ open }: { open: boolean }) {
             </span>
             AgentShell
           </Link>
-          <Link to="/" className="new-session" onClick={() => notifyFolderSelected('')}>
+          <Link to="/" className="new-session" onClick={() => notifyProjectSelected()}>
             <Icon name="bot" size={18} /> {t.newBotChat}
           </Link>
           <button className="new-session" type="button" aria-haspopup="dialog" onClick={() => setModal('newProject')}>
@@ -195,11 +234,11 @@ export function Sidebar({ open }: { open: boolean }) {
           <nav aria-label={t.sessions}>
             {isLoading && <p>{t.loading}</p>}
             {error && <p>{t.sessionsUnavailable}</p>}
-            {list && !data.length && <p>{t.noSessions}</p>}
+            {list && !data.length && !projects.length && <p>{t.noSessions}</p>}
             {collections.size > 0 && <h2>{t.botCollections}</h2>}
             {Array.from(collections, ([bot, sessions]) => {
               if (!bot) return null
-              const isOpen = expanded.has(bot)
+              const isOpen = isExpanded(bot)
               const busy = !isOpen && sessions.some((s) => s.busy)
               return (
                 <div className="project bot-collection" key={bot}>
@@ -217,26 +256,56 @@ export function Sidebar({ open }: { open: boolean }) {
                     <small>{sessions.length}</small>
                     <Icon name="down" size={14} />
                   </button>
-                  {isOpen && sessions.map(sessionRow)}
+                  {isOpen && sessions.map((s) => sessionRow(s))}
                 </div>
               )
             })}
-            {projects.size > 0 && <h2>{t.projects}</h2>}
-            {Array.from(projects, ([cwd, sessions]) => (
-              <div className="project" key={cwd}>
-                <button
-                  type="button"
-                  title={cwd}
-                  aria-label={`${t.newSession} · ${cwd}`}
-                  onClick={() => startProject(cwd)}
-                >
-                  <Icon name="folder" />
-                  <span>{folder(cwd)}</span>
-                  <Icon name="plus" size={14} />
-                </button>
-                {sessions.map(sessionRow)}
-              </div>
-            ))}
+            {projects.length > 0 && <h2>{t.projects}</h2>}
+            {projects.map((project) => {
+              const { id, name, cwd } = project
+              const group = `project:${id}`
+              const sessions = threads.get(id) ?? []
+              const isOpen = isExpanded(group)
+              const busy = !isOpen && sessions.some((s) => s.busy)
+              return (
+                <div className="project" key={id}>
+                  <div className="project-heading">
+                    <button
+                      type="button"
+                      title={cwd}
+                      aria-label={p.count(name, sessions.length)}
+                      aria-expanded={isOpen}
+                      aria-description={busy ? t.working : cwd}
+                      onClick={() => toggle(group)}
+                    >
+                      <Icon name="folder" />
+                      <span>{name}</span>
+                      {busy && <span className="dot" title={t.working} />}
+                      <small>{sessions.length}</small>
+                      <Icon name="down" size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      title={t.newSession}
+                      aria-label={`${t.newSession} · ${cwd}`}
+                      onClick={() => startProject(project)}
+                    >
+                      <Icon name="plus" />
+                    </button>
+                    <button
+                      type="button"
+                      title={p.project}
+                      aria-label={`${p.project} · ${name}`}
+                      aria-haspopup="dialog"
+                      onClick={() => setModal({ project })}
+                    >
+                      <Icon name="more" />
+                    </button>
+                  </div>
+                  {isOpen && sessions.map((s) => sessionRow(s, project))}
+                </div>
+              )
+            })}
           </nav>
           <div className="sidebar-footer">
             <Link to="/settings" className="settings-link">
@@ -249,23 +318,21 @@ export function Sidebar({ open }: { open: boolean }) {
           </div>
         </aside>
       )}
-      <dialog
-        ref={dialog}
-        className="sidebar-dialog"
-        aria-label={modal && t[modal]}
-        onClose={() => setModal(undefined)}
-      >
+      <dialog ref={dialog} className="sidebar-dialog" aria-label={heading} onClose={() => setModal(undefined)}>
         <header>
-          <h2>{modal && t[modal]}</h2>
+          <h2>{heading}</h2>
           <button type="button" aria-label={t.closeDialog} onClick={() => dialog.current?.close()}>
             <Icon name="close" />
           </button>
         </header>
-        {modal === 'search' && <SessionSearch sessions={data} select={select} />}
+        {modal === 'search' && <SessionSearch sessions={data} projects={projects} select={select} />}
         {modal === 'newProject' && (
           <div className="picker-menu">
-            <ProjectOptions projects={[...projects.keys()]} select={startProject} />
+            <ProjectOptions projects={projects} select={startProject} allowName />
           </div>
+        )}
+        {typeof modal === 'object' && (
+          <ProjectManager {...modal} hasThreads={threads.has(modal.project.id)} close={() => dialog.current?.close()} />
         )}
         {modal === 'shortcuts' && (
           <dl>

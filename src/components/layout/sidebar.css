@@ -7,27 +7,41 @@
   padding: 9px 10px;
   gap: 10px;
 }
-.sidebar nav > p {
+.sidebar :where(nav) > p {
   padding-block: var(--pad);
 }
 .project.bot-collection {
   --session-indent: 9px;
   margin-bottom: 4px;
 }
-.project > button {
+.project .project-heading {
+  padding: 0;
+  gap: 0;
+}
+.project-heading button {
+  padding: calc(var(--gap) - 1px) calc(var(--gap) / 2 + 1px);
+}
+.project-heading button:where(:first-child) {
+  min-width: 0;
+  flex: 1;
+  gap: calc(var(--gap) * 0.75);
+  padding-left: calc(var(--gap) + 1px);
+}
+.project > button,
+.project-heading > button:where(:first-child) {
   width: 100%;
   color: var(--fg);
   text-align: left;
 }
-.project > button:where(:focus-visible) {
+.project button:where(:focus-visible) {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
-.project > button > span:first-of-type {
+.project button > span:first-of-type {
   flex: 1;
   font-weight: 550;
 }
-.bot-collection > button > small {
+.project button > small {
   min-width: 20px;
   padding: 1px 6px;
   border-radius: var(--radius);
@@ -38,10 +52,10 @@
 .bot-collection > button > svg:first-child {
   color: var(--accent);
 }
-.project > button > svg:last-child {
+.project button[aria-expanded] > svg:last-child {
   color: var(--muted);
 }
-.bot-collection > button[aria-expanded="false"] > svg:last-child {
+.project button[aria-expanded="false"] > svg:last-child {
   transform: rotate(-90deg);
 }
 .bot-collection .session {
@@ -65,11 +79,8 @@
 .session button {
   opacity: 0;
 }
-.session:is(:hover, :focus-within) button {
+.session:where(:hover, :focus-within) button {
   opacity: 1;
-}
-.session button:hover:not(:disabled) {
-  color: var(--danger);
 }
 @media (hover: none) {
   .session button {
@@ -109,6 +120,58 @@
   max-height: 55vh;
   overflow: auto;
   font-size: 14px;
+}
+.sidebar-dialog .picker-menu form:has(input + input) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.sidebar-dialog :where(.picker-menu) input:where(:first-child:has(+ input)) {
+  grid-column: 1 / -1;
+}
+.picker-menu button span small {
+  padding: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--muted);
+  font-weight: 400;
+}
+.picker-menu [role="alert"] {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.project-path,
+.archived-thread {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+}
+.project-path {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 13px;
+  margin-block: 0 var(--pad);
+}
+.project-manager h3,
+.project-manager footer {
+  border-top: 1px solid var(--border);
+  margin: var(--pad) 0 0;
+  padding-top: var(--pad);
+  font-size: 14px;
+}
+.project-manager p {
+  color: var(--muted);
+  margin: var(--gap) 0 0;
+  font-size: 13px;
+}
+.archived-thread {
+  justify-content: space-between;
+  margin-top: var(--gap);
+}
+.project-manager :where(footer) button {
+  color: var(--danger);
+}
+.archived-thread button {
+  color: var(--accent);
 }
 .sidebar-dialog > input {
   width: 100%;
@@ -161,4 +224,8 @@
   color: var(--muted);
   text-align: right;
   margin: 0;
+}
+
+.session button:last-child:hover:not(:disabled) {
+  color: var(--danger);
 }

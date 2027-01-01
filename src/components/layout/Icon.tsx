@@ -1,6 +1,8 @@
 const icons = {
   mark: 'm4 5 7 7-7 7m9 0h7',
   plus: 'M12 5v14M5 12h14',
+  more: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
+  archive: 'M3 4h18v5H3ZM5 9v11h14V9m-9 4h4',
   search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
   trash: 'M4 6h16m-14 0 1 15h10l1-15M9 6V3h6v3m-5 4v7m4-7v7',
   keyboard: 'M2 5h20v14H2ZM6 9h.1m4 0h.1m4 0h.1m4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 15h8',

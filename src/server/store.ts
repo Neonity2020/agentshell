@@ -10,9 +10,8 @@ import {
   renameSync,
   type Stats,
   unlinkSync,
-  writeFileSync,
 } from 'node:fs'
-import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, sep } from 'node:path'
 import { z } from 'zod'
 import { addUsage, closeOpenToolCalls } from '../agent/loop'
@@ -24,19 +23,22 @@ import {
   journalSchema,
   type LoopEvent,
   type Message,
+  type ModelRef,
   messageSchema,
   type SessionMeta,
   type SessionState,
   type SessionSummary,
   sessionIdSchema,
   sessionMetaSchema,
+  type ThreadUpdate,
   transcriptSchema,
   turnStatus,
   type Usage,
 } from '../shared/protocol'
 import { createRedactor } from './auth'
-import { writeFileAtomic } from './fs'
+import { acquireLock, lockBusy, releaseLock, writeFileAtomic, writeJsonAtomicSync } from './fs'
 import { ApiError } from './http'
+import { getProject, linkProjects, projectDirMatches, readProjects, registerProject, withProjects } from './projects'
 
 function sessionId(now: Date) {
   const two = (n: number) => String(n).padStart(2, '0')
@@ -58,65 +60,9 @@ const metadata = z.object({
     .optional(),
 })
 export type StoredState = z.infer<typeof metadata>
-const owner = z.object({ pid: z.int().positive(), startedAt: z.number() })
 const changed = () => new ApiError('history_changed', 'The session changed on disk. Reopen it.')
-const busy = () => new ApiError('session_busy', 'Another process owns this session.')
 function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, 'utf8'))
-}
-
-// Windows can briefly refuse a rename while another reader or scanner holds the destination.
-function replaceSync(from: string, to: string) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      renameSync(from, to)
-      return
-    } catch (err) {
-      const code = err instanceof Error && 'code' in err ? err.code : undefined
-      if ((code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') && attempt < 20) {
-        Bun.sleepSync(10)
-        continue
-      }
-      throw err
-    }
-  }
-}
-
-export function acquireLock(path: string) {
-  const lock = JSON.stringify({ pid: process.pid, startedAt: Date.now() })
-  const create = () => writeFileSync(path, lock, { mode: 0o600, flag: 'wx' })
-  try {
-    create()
-  } catch (err) {
-    if (!(err instanceof Error && 'code' in err && err.code === 'EEXIST')) throw err
-    // Only one contender may remove a stale lock. Recheck its owner after taking the guard.
-    const guard = `${path}.reap`
-    try {
-      writeFileSync(guard, lock, { mode: 0o600, flag: 'wx' })
-    } catch {
-      throw busy()
-    }
-    try {
-      const { pid } = owner.parse(readJson(path))
-      try {
-        process.kill(pid, 0)
-        throw busy()
-      } catch (cause) {
-        if (!(cause instanceof Error && 'code' in cause && cause.code === 'ESRCH')) throw busy()
-      }
-      unlinkSync(path)
-      create()
-    } catch {
-      throw busy()
-    } finally {
-      unlinkSync(guard)
-    }
-  }
-  return lock
-}
-
-export function releaseLock(path: string, lock: string) {
-  if (existsSync(path) && readFileSync(path, 'utf8') === lock) unlinkSync(path)
 }
 
 export function sessionDir(home: string, id: string) {
@@ -169,7 +115,7 @@ export function readMetadata(dir: string, id: string) {
   try {
     if (!lstatSync(dir).isDirectory() || !lstatSync(join(dir, '.state')).isDirectory()) throw changed()
     const meta = sessionMetaSchema.parse(readJson(join(dir, 'session.json')))
-    if (meta.id !== id || !isAbsolute(meta.cwd)) throw changed()
+    if (meta.id !== id || !isAbsolute(meta.cwd) || (meta.bot && meta.projectId)) throw changed()
     if (meta.bot && meta.cwd !== join(realpathSync.native(dirname(dirname(dir))), 'bots', meta.bot)) throw changed()
     const file = join(dir, '.state', 'meta.json')
     const state = metadata.parse(
@@ -188,6 +134,8 @@ export function sessionSummary(state: SessionState): SessionSummary {
     title,
     cwd,
     bot: state.bot,
+    projectId: state.projectId,
+    archived: state.archived,
     createdAt,
     updatedAt,
     busy,
@@ -224,15 +172,19 @@ export class SessionStore {
 
   static async create(
     home: string,
-    options: Pick<SessionMeta, 'model' | 'approvalMode' | 'bot'> & { cwd?: string; title?: string },
+    options: Pick<SessionMeta, 'model' | 'approvalMode' | 'bot' | 'projectId'> & { cwd?: string; title?: string },
     redact = createRedactor(),
   ) {
     const now = new Date()
     const id = sessionId(now)
     const dir = sessionDir(home, id)
     await mkdir(join(home, 'sessions'), { recursive: true, mode: 0o700 })
-    const target = await workspace(home, options.cwd, options.bot)
-    await mkdir(dir, { mode: 0o700 })
+    const { projectId, cwd, bot } = options
+    if (projectId && (cwd !== undefined || bot !== undefined))
+      throw new ApiError('bad_request', 'Choose a single workspace.')
+    const path = projectId ? getProject(readProjects(home), projectId).cwd : cwd
+    const target = await workspace(home, path, bot)
+    if (projectId && target.cwd !== path) throw new ApiError('conflict', 'The project directory has changed.')
     const meta: SessionMeta = {
       ...options,
       ...target,
@@ -241,26 +193,42 @@ export class SessionStore {
       createdAt: now.getTime(),
       updatedAt: now.getTime(),
     }
-    await Promise.all([
-      mkdir(join(dir, 'outputs'), { mode: 0o700 }),
-      mkdir(join(dir, 'attachments'), { mode: 0o700 }),
-      mkdir(join(dir, '.state'), { mode: 0o700 }),
-      writeFileAtomic(join(dir, 'transcript.json'), '[]'),
-      writeFileAtomic(join(dir, 'journal.jsonl'), ''),
-    ])
-    const store = new SessionStore(home, dir, meta, redact, {
-      turn: 0,
-      seq: 0,
-      status: 'done',
-      lastContextTokens: 0,
-      totalCostUsd: 0,
-    })
-    store.lock = acquireLock(store.lockPath)
+    await mkdir(dir, { mode: 0o700 })
+    let store: SessionStore | undefined
     try {
-      store.saveState(store.state)
+      const setup = await Promise.allSettled([
+        mkdir(join(dir, 'outputs'), { mode: 0o700 }),
+        mkdir(join(dir, 'attachments'), { mode: 0o700 }),
+        mkdir(join(dir, '.state'), { mode: 0o700 }),
+        writeFileAtomic(join(dir, 'transcript.json'), '[]'),
+        writeFileAtomic(join(dir, 'journal.jsonl'), ''),
+      ])
+      const failed = setup.find((result) => result.status === 'rejected')
+      if (failed) throw failed.reason
+      store = new SessionStore(home, dir, meta, redact, {
+        turn: 0,
+        seq: 0,
+        status: 'done',
+        lastContextTokens: 0,
+        totalCostUsd: 0,
+      })
+      store.lock = acquireLock(store.lockPath)
+      const session = store
+      if (meta.bot) session.saveState(session.state)
+      else
+        withProjects(home, (projects) => {
+          const project = projectId
+            ? getProject(projects, projectId)
+            : registerProject(home, projects, meta.cwd).project
+          if (project.cwd !== meta.cwd) throw changed()
+          if (!projectDirMatches(project)) throw new ApiError('conflict', 'The project directory has changed.')
+          meta.projectId = project.id
+          session.saveState(session.state)
+        })
       return store
     } catch (err) {
-      store.release()
+      store?.release()
+      if (!existsSync(join(dir, 'session.json'))) await rm(dir, { recursive: true, force: true, maxRetries: 3 })
       throw err
     }
   }
@@ -278,6 +246,7 @@ export class SessionStore {
         Object.assign(meta, current.meta)
         Object.assign(state, current.state)
       }
+      if (!meta.bot && !linkProjects(home, [meta]).sessions.length) throw changed()
       const records = store.records()
       if (!state.usage || state.status === 'running')
         state.usage = totalUsage(records, state.totalCostUsd, state.status !== 'running')
@@ -370,7 +339,7 @@ export class SessionStore {
   }
 
   private requireWriter() {
-    if (!this.lock) throw busy()
+    if (!this.lock) throw lockBusy()
     if (!existsSync(this.lockPath) || readFileSync(this.lockPath, 'utf8') !== this.lock) throw changed()
   }
 
@@ -437,7 +406,29 @@ export class SessionStore {
     this.savedCount = this.transcript.length
   }
 
+  checkThreadError() {
+    const { projectId, archived, cwd } = this.meta
+    if (!projectId) return null
+    if (archived) return 'Restore this thread before sending a message.'
+    const project = readProjects(this.home).find((p) => p.id === projectId && p.cwd === cwd)
+    if (!project || !projectDirMatches(project)) return 'The project directory is missing or has changed.'
+    return null
+  }
+
+  checkThread() {
+    const error = this.checkThreadError()
+    if (error) throw new ApiError('conflict', error)
+  }
+
+  verifyProject() {
+    if (this.meta.bot) return
+    const { projectId, cwd } = this.meta
+    const project = readProjects(this.home).find((p) => p.id === projectId)
+    if (!project || project.cwd !== cwd) throw changed()
+  }
+
   validateMessage(text: string, images: string[]) {
+    this.checkThread()
     // Include the longest envelope the queued entry can acquire before it is delivered.
     this.line(Number.MAX_SAFE_INTEGER, Date.now(), 'user', { text, images, queued: false, queueId: '0'.repeat(36) })
   }
@@ -489,16 +480,19 @@ export class SessionStore {
   // Metadata must be durable before a synchronous turn_end listener can start the next turn.
   replace(name: '.state/meta.json' | 'session.json' | 'transcript.json' | 'snapshots.json', value: unknown) {
     this.requireWriter()
-    const path = join(this.dir, name)
-    const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`
-    writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
-    replaceSync(tmp, path)
+    writeJsonAtomicSync(join(this.dir, name), value)
   }
 
-  saveState(state: StoredState) {
-    this.meta.updatedAt = Date.now()
+  saveState(state: StoredState, patch?: ThreadUpdate | { model: ModelRef }) {
+    if (patch && !('model' in patch)) {
+      if (!this.meta.projectId) throw new ApiError('bad_request', 'Expected a project thread.')
+      if (patch.title && this.redact(patch.title) !== patch.title)
+        throw new ApiError('bad_request', 'Remove credentials from the thread title.')
+    }
+    const meta = { ...this.meta, ...patch, updatedAt: Date.now() }
     this.replace('.state/meta.json', state)
-    this.replace('session.json', this.meta)
+    this.replace('session.json', meta)
+    Object.assign(this.meta, meta)
     this.state = state
   }
 }

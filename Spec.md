@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.20 · 状态：桌面端自动下载新版，确认后重启升级
+> 版本：v1.21 · 状态：独立项目与项目线程管理
+>
+> **v1.21**：项目有独立的名称、ID 和固定工作目录，可以先创建项目再开启线程。项目内的每个线程沿用一个会话。
+> 旧项目会话自动关联，支持重命名、归档、恢复线程以及移除空项目。见 §6.2、§9.8、§11.6。
 >
 > **v1.20**：独立客户端从本仓库的 GitHub Releases 获取稳定版 ZIP，后台下载校验，用户确认且服务空闲后重启升级。
 > 复用既有平台包，详见 §11.1。Web、CLI、本地服务的接口与事件不变。
@@ -197,7 +200,7 @@
 1. `src/agent/**` 禁止 import `react`、`@tanstack/*`、`src/server/**`、`src/lib/**`。CLI 和测试直接消费它。
 2. `src/shared/protocol.ts` 是三层共享的唯一类型来源（事件、状态、请求/响应、zod schema）。
 3. `src/lib/reducer.ts` 是纯函数：`applyEvent(state, ev) => state`，同时用于历史回放和实时流；**不允许**在 reducer 里读 `window` / 发请求 / 用 `Date.now()`（时间戳从事件 `at` 取）。
-4. 运行时**只有一个可信来源**：会话目录里的文件。内存里的 Controller 是缓存 + 正在进行的 turn。
+4. 运行时以磁盘文件为准。项目保存在 `projects.json`，线程归属保存在会话目录。Controller 是缓存 + 正在进行的 turn。
 
 ### 4.2 进程模型
 
@@ -265,6 +268,8 @@ agentshell/
 │   │   ├── static.ts              # dist/ 静态文件 + SPA 回退
 │   │   ├── fs.ts                  # 原子写（临时文件 → chmod → rename）
 │   │   ├── hub.ts                 # 控制器表 + 设置 + 项目列表
+│   │   ├── projects.ts            # 私有项目目录表、按真实路径去重和旧会话关联
+│   │   ├── routes/projects.ts     # 项目管理接口
 │   │   ├── controller.ts          # SessionController（seq/缓冲/队列/审批/SSE 广播）
 │   │   ├── store.ts               # 会话目录读写、journal 追加、history 回放
 │   │   ├── replay.ts              # journal 记录 → wire 事件
@@ -278,10 +283,12 @@ agentshell/
 │   ├── components/
 │   │   ├── chat/                  # Transcript, UserMessage, AssistantMessage, Reasoning, ToolGroup, ToolCard, Composer, ...
 │   │   └── layout/                # Sidebar, ProjectOptions, BotPersona, Header, ContextMeter, ActivityLine, ConnectionBanner, ChangesPanel, Diff, ModelField, ProviderSetup
+│   │       ├── ProjectManager.tsx # 项目与线程的编辑、归档与恢复
 │   │       └── persona.css        # 设置导航、人格页面与共用编辑表单
 │   └── lib/
 │       ├── api.ts                 # fetch 封装（带 token、错误归一）
 │       ├── messages.ts            # 桌面原生界面和 SPA 共用的中英文文案
+│       ├── project-messages.ts    # 项目与线程中英文文案
 │       ├── provider-messages.ts   # 模型服务商的中英文文案
 │       ├── persona-messages.ts    # Bot 人格设定的中英文文案
 │       ├── i18n.ts                # React 界面语言上下文
@@ -294,6 +301,10 @@ agentshell/
 ├── tests/
 │   ├── fake-provider.ts           # 脚本化 Provider（§14）
 │   ├── ui/collections.ts         # 浏览器冒烟测试中的 Bot 合集和项目切换流程
+│   ├── ui/projects.ts            # 项目和线程浏览器验收
+│   ├── ui/desktop-archive.test.ts # 桌面升级包布局、解包与失败清理
+│   ├── ui/update-fixture.ts       # 桌面升级离线测试的临时目录和版本数据
+│   ├── server/projects.test.ts   # 项目持久化、迁移和线程管理
 │   ├── ui/providers.ts           # 浏览器冒烟测试中的第三方模型设置流程
 │   ├── agent/  server/  lib/  ui/
 ├── desktop/                       # main.js + preload.js + update.ts + install.ts + 图标和签名权限
@@ -306,6 +317,8 @@ agentshell/
 
 | 术语 | 含义 |
 |---|---|
+| **Project（项目）** | 一个已登记的本地目录，可包含零个或多个线程。目录固定，显示名称可改 |
+| **Thread（线程）** | 项目下的一个 Session，各线程共享项目文件，分别保存历史、附件、审批和队列 |
 | **Session（会话）** | 一个工作目录 + 一段对话 = `$AGENTSHELL_HOME/sessions/<id>/` 一个目录 |
 | **Turn** | 一条用户消息触发的完整往返：可能包含多次模型调用和工具执行，直到模型不再调用工具 |
 | **Transcript** | 发给模型的规范化消息数组，`transcript.json`，是模型的全部记忆 |
@@ -328,6 +341,8 @@ agentshell/
 ```
 $AGENTSHELL_HOME/                      # 默认 ~/.agentshell，0700
 ├── config.json                        # 全局设置（§9.6）
+├── projects.json                      # 可选：Project[]，0600，§9.8
+├── projects.lock                      # 登记、修改项目和关联新线程时的短时写锁
 ├── extensions.json                  # 可选：MCP 服务和导入的 SKILL.md 副本，0600
 ├── auth.json                          # 可选：API key（0600）
 ├── bot-personas.json                  # 可选：按 Bot 名保存的人格设定（0600，§9.6）
@@ -369,6 +384,7 @@ interface SessionMeta {
   title: string                 // 默认取首条用户消息前 60 字；模型不参与
   cwd: string                   // 绝对路径，realpath
   bot?: string                  // Bot 名称，省略表示显式选择的项目或旧会话
+  projectId?: string            // 项目 UUID，旧会话首次读取时补齐，与 bot 互斥
   createdAt: number             // epoch ms
   updatedAt: number
   model: { provider: string; id: string }
@@ -378,7 +394,7 @@ interface SessionMeta {
 }
 ```
 
-创建时 `bot` 与 `cwd` 互斥。未指定项目时，使用指定的 Bot，省略名称时使用 `Default`。
+创建时 `bot`、`cwd` 与 `projectId` 三选一。未指定项目时，使用指定的 Bot，省略名称时使用 `Default`。
 Bot 名经 trim 和 NFC 规范化，1–48 个字符，以字母或数字开头，可含中英文、数字、组合标记、空格、下划线和短横线。
 只列出能按规范名称原样打开的工作目录。在不区分大小写的文件系统上，首次创建时为内置的 `Default` 保留拼写，
 不得让 `default` 等新名称抢占其目录。已有目录不自动改名或合并。
@@ -798,6 +814,7 @@ class SessionController {
   stopping: boolean
 
   state(): SessionState                                         // §9.2
+  updateThread(patch: ThreadUpdate | {model: ModelRef}): SessionState // §9.8 及接口 18 的内部写入
   open(historyOpts?): SessionOpen                               // §9.5
   events(after: number, signal?: AbortSignal): AsyncIterable<WireEvent>  // §9.3（给 SSE handler 用；after 必填）
   send(text: string, images?: QueuedEntry['images'], mode?: 'steer' | 'queue'): { queued: boolean; queueId?: string }
@@ -814,7 +831,7 @@ class SessionController {
 - **seq 与缓冲**：`emit(event)` 在控制器锁内一次完成四件事：加 `seq`（严格递增）和 `at`（epoch ms）→ 若是「事实型」事件则写 journal → push 进 `ring`（容量 `RING_MAX = 2000` 条）→ 通知所有订阅者。journal、ring、订阅者看到的是同一个单调序列。`seq` 写回 `.state/meta.json` 的时机：turn 结束时写一次；turn 之外的 `emit` 立即写。进程重启后从 `meta.seq` 继续（重启前的事件无法重放增量，见 §9.3）。`hello` **不是** emit 出来的事件：不占编号、不进 ring、不写 journal。
 - **订阅原语**（`events(after)`）：在同一个锁内完成「登记订阅者 → 读 `seq`（helloSeq）→ 读 ring 快照，或 `open()` 快照」，锁外先发 `hello`，再按 §9.3 的拼接规则发补发事件与实时事件。
 - **发送**：`send` 在 `busy` 时看 `mode`：`steer` 进 `queued`（下一个 step 前 `takeSteers()` 取走，随后发 `user{queued:false}` 带原 `queueId`）；`queue` 进 `followups`（等 turn 结束）。两者都立即发 `queue_changed{state}`。空闲时直接开新 turn（忽略 mode）。关于 `text` 为空但带图片的合法情况要支持。
-- **轮询派发**：一个 turn 结束后，先按 §7.3 处理队列——`interrupted` → `giveBack`；`done` / `max_steps` → 剩余 steer 转为 follow-up，若 `followups` 非空立刻作为新 turn 发出（`setImmediate`）；`error` → 转为 follow-up 但不派发。
+- **轮询派发**：一个 turn 结束后，先按 §7.3 处理队列——`interrupted` → `giveBack`；`done` / `max_steps` → 剩余 steer 转为 follow-up，若 `followups` 非空则复核项目目录（§9.8），有效时立刻作为新 turn 发出（`setImmediate`），失效时保留队列并广播 `error`；`error` → 转为 follow-up 但不派发。
 - **事件落 journal**：Controller 的 `emit` 只对 `LoopEvent` 的「事实型」事件写 journal，见 §9.3 事件表的「是否进 journal」列（`text` 增量不写 journal，只在 `assistant` 记录里写最终全文）。
 
 ### 9.2 状态快照 `SessionState`
@@ -930,7 +947,7 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 |---|---|---|---|---|---|
 | 1 | GET | `/api/ping` | — | `{ok:true, version}` | **唯一免鉴权**的接口，不含任何敏感信息 |
 | 2 | GET | `/api/sessions?limit=50&archived=0` | — | `{sessions: SessionSummary[], bots?: string[]}` | 按 `updatedAt` 降序；`busy` 实时；已有 Bot 目录列表不受会话条数限制，空时可省略 |
-| 3 | POST | `/api/sessions` | `{bot?: string, cwd?: string, model?: ModelRef, title?: string}` | `201 {session: SessionSummary}` | 按 §6.2 选择 Bot 或项目，写 session.json、建首个快照 |
+| 3 | POST | `/api/sessions` | `{bot?: string, cwd?: string, projectId?: string, model?: ModelRef, title?: string}` | `201 {session: SessionSummary}` | 按 §6.2 选择 Bot 或项目，写 session.json、建首个快照 |
 | 4 | GET | `/api/sessions/:id?history=recent` | — | `SessionOpen` | §9.5 |
 | 5 | GET | `/api/sessions/:id/events?after=<seq>` | — | `text/event-stream` | §9.3；`after` 必填，缺失 → 400 |
 | 6 | POST | `/api/sessions/:id/messages` | `{text: string, images?: ImageInput[], mode?: 'steer'\|'queue'}` | `202 {ok:true, queued: boolean, queueId?: string}` | 空闲时直接开 turn；`text` 与 `images` 至少一个非空。`ImageInput = {mediaType, dataBase64}`（新上传）或 `{path, mediaType}`（引用本会话 `attachments/` 下已有文件：`giveBack` 回填后再发的场景） |
@@ -948,7 +965,7 @@ data: {"seq":123,"at":1767...,"type":"text","delta":"…"}
 | 18 | POST | `/api/sessions/:id/model` | `{model: ModelRef}` | `{state: SessionState}` | 空闲时切模型；busy 时 409 |
 | 19 | POST | `/api/settings/credentials` | `{provider: string, apiKey: string \| null, baseURL?: string}` | `Settings` | 仅写不回显：原子写入 `auth.json`（0600）并立即刷新内存凭据与脱敏器；`null` 清除已保存的 key。第三方设置表单写入密钥时带上预期地址，若配置地址已变则返回 409，不写入。 |
 
-`SessionSummary`：`{id, title, cwd, bot?: string, createdAt, updatedAt, busy, model, turn, contextUsed, contextWindow, costUsd, lastMessage?: string}`。
+`SessionSummary`：`{id, title, cwd, bot?: string, projectId?: string, archived?: boolean, createdAt, updatedAt, busy, model, turn, contextUsed, contextWindow, costUsd, lastMessage?: string}`。
 `SessionOpen`：`{session: SessionSummary, state: SessionState, seq: number, history: WireEvent[]}`（`history` 为回放事件，按时间升序；`WireEvent` 的类型见 §9.3）。
 
 **通用规则**
@@ -1019,6 +1036,36 @@ interface Settings {
 - PUT `/api/extensions` 传 `{revision, servers, skills: [{source, enabled}]}`。拒绝重名、无效配置或过期版本，
   原子保存并返回新视图。原配置不可读时禁止覆盖。连接凭据不存入配置。
 - POST `/api/extensions/test` 接收单个服务配置，显式连接并列出工具，返回 `{tools: string[]}`，不保存或执行工具。
+
+### 9.8 项目和线程
+
+`Project = {id, name, cwd, dirId, createdAt, updatedAt}`。ID 为 UUID，时间为 epoch ms；`dirId` 为目录标识
+（`dev:ino` 字符串，`null` 表示旧项目无法核对原目录）。项目名和手动编辑的线程标题
+去掉首尾空白后为 1–120 个字符，单行。目录必须存在且通过 §6.2 的真实路径校验，同一目录只登记一次，
+不同目录允许同名。登记和复用项目时记录并核对目录标识；通过 ID 新建线程时重新校验目录，路径消失、
+被链接替换、目录标识不一致或属于 Bots 时拒绝创建。
+
+| 方法 | 路径 | 语义 |
+|---|---|---|
+| GET | `/api/projects` | `{projects: Project[]}`，含空项目和仅有归档线程的项目 |
+| POST | `/api/projects` | `{cwd, name?}`，新建返回 201 `{project}`，缺省用目录名。目录已登记返回 200 和原项目，不覆盖名称 |
+| PATCH | `/api/projects/:id` | `{name}` → `{project}`，不改目录、不移动文件 |
+| DELETE | `/api/projects/:id` | 仅移除空项目记录，返回 `{ok:true}`。有线程（含归档）返回 409。绝不删除工作文件 |
+| PATCH | `/api/sessions/:id` | 项目线程的 `{title?, archived?}` 至少一项 → `{state}`。忙碌或撤销中返回 409，保存后广播既有 `state` |
+
+- 接口 2 支持 `projectId` 过滤，先筛选项目和归档状态再排序截断。`includeProjects=1` 时附带完整 `projects`，
+  不受 limit 和归档条件限制。按项目修改或最新未归档线程活动时间降序。默认响应保留原形状。
+- 旧客户端和 CLI 传入 `cwd` 时自动登记或复用项目。无 Bot 且缺少项目 ID 的旧会话按保存的绝对路径关联，
+  列表包括旧归档会话所属项目。一次列举发现的旧项目合并登记，下一次正常持锁保存会话时再写回 ID。
+  位于 Bots 根目录及其子目录（解析链接后）的旧会话路径不登记为项目，这类线程按损坏会话隔离。
+  ID 与目录冲突的线程按损坏会话处理，列表跳过，打开时返回 409；缓存命中的线程与重启加载执行同样的归属核对。
+  旧 `projects.json` 缺少 `dirId` 的项目在下一次持锁读取时核对目录：路径存在、为原真实目录时补记当前标识，
+  否则记为 `null` 且之后不再补记；两种情况下历史都保持可读。
+  项目表使用私有文件校验、写锁和原子替换，损坏时禁止覆盖。删除最后一个线程仍保留项目。
+  归档线程保留历史，恢复后才可继续发送。
+  项目表锁被占用时返回 409 并明确指出项目表冲突。线程创建失败只清理本次新建且尚未写入 session.json 的目录。
+  发送消息（含附件）前核对项目目录仍为原真实目录且目录标识一致；失效时允许阅读历史，拒绝写入新附件和开始新一轮。
+  队列中的下一条消息在派发前复核同一条件，失效时不启动新一轮、保留待发消息并广播 `error` 事件。
 
 ---
 
@@ -1121,9 +1168,11 @@ Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位�
 - 「新建 Bot 对话」沿用当前 Bot，未选择时用 `Default`。选择器支持按名称使用新 Bot 或切换已有 Bot。
   确认后立即记住选择，即使尚未发送、经过设置页或临时使用项目，仍可从选择器切回。选择只保存在当前页面内存中。
 - 「新建项目」打开项目选择框，可输入已有目录路径、选最近项目，桌面端还可浏览文件夹，macOS 可在系统对话框中新建目录。
-  取消时保留原页面、工作空间和草稿。选择后回到欢迎页，显示项目目录和项目快捷提示。
-  点击侧栏已有项目的目录行或使用打开目录命令，也能在指定目录开始新对话。
-  项目选择框和欢迎页均按路径去重展示已有项目，桌面端异步读取的 `lastFolder` 仅补充候选项。
+  取消时保留原页面、工作空间和草稿。确认目录时登记项目，成功后回到欢迎页，首次发送才创建线程。
+  取消、更换选择或离开页面后，迟到的登记响应只能刷新项目列表，不能再切换页面或工作空间。
+  路径、名称校验等内容提示按当前语言渲染，切换语言后立即更新；服务端诊断保留原文。
+  点击侧栏项目的加号或使用打开目录命令，也能在指定目录开始新对话。
+  项目选择框和欢迎页均读取项目表，桌面端异步读取的 `lastFolder` 仅补充候选项。
   两处路径输入框在 Windows 桌面端显示 Windows 路径示例，其他环境显示 POSIX 路径示例。
 
 从侧栏或桌面菜单开始新对话后，焦点回到消息框。欢迎页的工作空间选择器仍可双向切换。
@@ -1136,7 +1185,8 @@ Electron `userData/desktop-state.json`（0600，原子写）仅保存窗口位�
 页面与弹窗共用 §9.6 的读写、示例、清空、失败重试逻辑。放弃修改恢复已保存值，切换 Bot 或离开前提示未保存的修改。
 保存只更新所选 Bot，保留常规设置表单中的未提交内容。人格文本不进入 URL 或浏览器持久存储。
 
-项目只提交 `cwd`，Bot 只提交 `bot`。空白路径在选择时提示，无效目录在发送时保留草稿并报错，禁止回退到 Bot。
+已选项目提交 `projectId`，Bot 只提交 `bot`。无效目录在选择或发送时保留草稿并报错，禁止回退到 Bot。
+当前选中的空项目被移除后，保留草稿，提示重新选择工作空间。归档当前线程时保留历史和草稿，可直接恢复。
 桌面端保存和恢复最近项目时，按实际路径排除 Bots 根目录、子目录及指向它们的链接。无效选择保留原有最近项目。
 侧栏分为「Bot 合集」和「项目」（§11.6）。会话输入框显示 Bot 名或项目名，悬停可查看真实路径。
 每 60 秒检查一次 ping 和原服务进程，连续两次失败或版本变化后，在空闲时重新启动或连接，不重发写请求。保留当前会话路径。
@@ -1283,7 +1333,8 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 | `Toasts` | 错误 / 成功提示（`role="status"`），3 秒自动消失，可手动关 |
 
 **侧栏**：通过 §9.4 的 `limit` 读取全部未归档会话摘要，不受默认 50 条限制。按 `bot` 名称各显示一个合集，
-标明会话数；没有 `bot` 的项目和旧会话单独按 `cwd` 分组。各区内分组和组内会话均按最近活动排序。
+标明会话数。项目按 `projectId` 分组，显示项目名和未归档线程数，支持独立折叠、在项目内新建和管理线程。
+可重命名项目，查看和恢复归档线程，确认后移除空项目。线程可改名、归档和删除。各组按最近活动排序。
 合集可用鼠标或键盘独立展开和收起。任一会话运行时，折叠的合集显示运行指示，展开后标在相应会话上。
 当前会话每轮通过事件流更新运行指示。页面可见且列表中有其他运行中的会话时，每 3 秒刷新列表，
 后台任务全部结束后停止轮询。打开会话时展开所属合集并高亮当前会话。
@@ -1291,7 +1342,7 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 删除单条会话后更新数量，空合集隐藏，保留 Bot 文件和选择器入口。
 
 **键盘**：`Enter` / `Mod+Enter` / `Shift+Enter`（见上）；`Esc` 优先关闭弹层、右侧面板，再停止当前 turn。
-`Mod+K` 按标题、Bot 名或目录过滤未归档会话。选中结果时，已打开的侧栏滚动到对应会话，重复选中当前会话也一样。
+`Mod+K` 按标题、Bot 名、项目名或目录过滤未归档会话。选中结果时，已打开的侧栏滚动到对应会话，重复选中当前会话也一样。
 侧栏提供快捷键表。删除前确认，移入 trash 后若正在查看该会话则回首页。
 
 **主题**：在设置页「界面」区块切换，`data-theme="dark"|"light"`（默认 dark，可切换浅色或跟随系统，即时生效并保存在浏览器本地），所有颜色走 `--bg / --fg / --muted / --border / --accent / --danger / --ok` CSS 变量。
@@ -1376,6 +1427,7 @@ const fake = scriptedProvider([
 | 第三方模型 | 离线验证三种协议的请求地址、认证、模型 ID 和流式响应。覆盖凭据隔离、配置校验、保存后重载、模型候选和设置页添加、编辑与移除密钥。 |
 | MCP 与 Skill | 真实本地 stdio、离线 HTTP 替身、参数与审批、中断和清理、异常隔离、技能导入和按需加载、桌面管理与重启 |
 | Bots 工作空间 | 同名共享文件、异名隔离、默认名称大小写冲突、工作目录列表、写入和快照撤销、重新打开和删除保留文件、显式项目和旧会话兼容、CLI 选择 Bot、桌面最近项目排除 Bot 目录和浏览器选择器 |
+| 项目与线程 | 空项目重启保留、真实路径去重、旧会话兼容、Bot 隔离、ID 与目录校验、私有文件保护、按项目筛选、重命名和归档恢复、忙碌保护、保留工作文件、侧栏创建与搜索 |
 | Bot 合集 | 按 Bot 计数与排序、超过 50 条、排除归档、同名项目分离、独立折叠、搜索定位当前会话、追问和切换会话时的运行指示、首条消息失败仍可见、删除后更新、桌面中英文切换 |
 | Bot 人格 | 读取与保存校验、私有文件保护、跨会话与重启、撤销与删除保留人格、不同 Bot 和项目隔离、快照与重试期间固定、排队与下一轮生效、自动摘要隔离、CLI、提示快照、编辑与取消、清空和保存失败重试 |
 | 人格设置页 | 导航与刷新、Bot 选择和隔离、草稿保护、独立保存和恢复、聊天弹窗互通、桌面中英文切换 |
@@ -1396,6 +1448,7 @@ const fake = scriptedProvider([
 | 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
 | 桌面客户端升级 | 离线验证版本和平台选择、异常响应与下载校验、稍后与确认、忙碌保护、替换和失败恢复；打包冒烟禁止请求在线更新源 |
 | 独立客户端 | `smoke:desktop:mac` / `smoke:desktop:win` 用临时 home 和用户目录启动实际产物，检查内嵌运行时和静态资源、回环模型工具回合、关闭隐藏、普通退出后复用服务、展开 Default 合集恢复会话和彻底退出。支持指定 `AGENTSHELL_PACKAGE_DIR` 验证解压目录。另测试资源目录移动后的首页、路由回退与延迟加载。 |
+| 桌面升级包 | 按宿主文件系统验证解包、版本、暂存目录清理。Windows 验证 Windows 包，POSIX 主机另验 macOS 包及其可执行权限。 |
 | 桌面语言 | 中英文切换、原生菜单同步、保留草稿和表单、换端口和重启后恢复、非法语言值回退、历史摘要按当前语言渲染 |
 | 离线评测 | 十项任务及汇总报告，单项准备、执行或断言失败后继续执行其余任务并返回非零退出码 |
 | E2E（M5 起，可选 CI 任务） | Playwright：起服务 → 新会话 → 发消息 → 文本出现 → 工具组出现 → 审批 → 完成；刷新后历史一致；断网重连 |
