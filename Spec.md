@@ -1575,6 +1575,9 @@ const fake = scriptedProvider([
   `coverage/lcov.info` 检查各层下限；`coverage/` 不入版本库。CI 的测试步骤就是这一条，测试仍只跑一次。
 - 阈值：全部文件行/函数 ≥ 75%，`src/agent/` 行 ≥ 85%，`src/server/` 行 ≥ 90%，`desktop/` 行 ≥ 85%。
   下限留在实测值以下几个百分点：小重构不报警，新增一个几百行却零测试的模块会。
+- `desktop/` 层只在 macOS 与 Windows 上检查，Linux 打印 `skip desktop` 并跳过：更新归档的解压只支持
+  `/usr/bin/unzip`、`/usr/bin/ditto`（macOS）与 `tar.exe`（Windows），`desktop-archive` 的真实解压测试在
+  Linux 上提前返回，该层覆盖率天然偏低，不代表缺测试。其余门禁在三个平台都生效。
 - 阈值只写在 `scripts/coverage.ts`，改阈值需要在提交里说明理由。`tests/`、`src/components/`、`src/routes/` 不设下限，
   它们由 §14.2 的浏览器冒烟与 DOM 测试覆盖。
 - lcov 路径在 Windows 上是绝对路径，脚本按仓库根归一化后再按目录前缀汇总。

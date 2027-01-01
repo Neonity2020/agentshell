@@ -11,6 +11,8 @@ interface Gate {
   prefix: string
   lines?: number
   functions?: number
+  /** Platforms where the layer is gated; omitted means every platform. */
+  platforms?: readonly string[]
 }
 
 interface Totals {
@@ -25,7 +27,9 @@ const gates: Gate[] = [
   { name: 'all files', prefix: '', lines: 0.75, functions: 0.75 },
   { name: 'src/agent', prefix: 'src/agent/', lines: 0.85 },
   { name: 'src/server', prefix: 'src/server/', lines: 0.9 },
-  { name: 'desktop', prefix: 'desktop/', lines: 0.85 },
+  // Desktop update extraction only runs on macOS and Windows, so the Linux job skips the real-zip test and cannot
+  // reach the same desktop coverage. The layer stays gated where its code can execute.
+  { name: 'desktop', prefix: 'desktop/', lines: 0.85, platforms: ['darwin', 'win32'] },
 ]
 
 function normalize(path: string) {
@@ -78,6 +82,10 @@ if (tests.status !== 0) process.exit(tests.status ?? 1)
 const files = parseLcov(readFileSync(report, 'utf8'))
 let failed = false
 for (const gate of gates) {
+  if (gate.platforms && !gate.platforms.includes(process.platform)) {
+    console.log(`skip ${gate.name.padEnd(12)} not gated on ${process.platform}`)
+    continue
+  }
   const totals = sum(files, gate.prefix)
   const lines = percent(totals.covered, totals.lines)
   const functions = percent(totals.coveredFunctions, totals.functions)
