@@ -120,7 +120,7 @@
 | 校验 | zod ^4 | 所有外部边界（HTTP body、工具入参、设置）都用 zod；工具 schema 用 `z.toJSONSchema()` 发给模型 |
 | 样式 | CSS 变量 + 原生 CSS（Tailwind v4 可选） | 色板/间距必须定义为 CSS 变量，支持 `[data-theme="dark"\|"light"]` |
 | Markdown | `react-markdown` + `remark-gfm` + 代码高亮（`shiki`，按需加载） | 禁止 `dangerouslySetInnerHTML` 渲染模型输出 |
-| 测试 | `bun:test` + 真浏览器 E2E（Playwright，M5 起） | 单测绝不调用真实模型 API |
+| 测试 | `bun:test` + 真浏览器 E2E（Playwright，M5 起） | 单测绝不调用真实模型 API；需要 `window` / `document` 的 React hooks 测试用 devDependency `@happy-dom/global-registrator` 在测试文件内注册 DOM，`afterAll` 注销，不进运行时依赖 |
 | Lint / Format | `biome`（lint + format） | 行宽 120；`tsc --noEmit` 必须 0 错 |
 | 持久化 | **纯文件**：`journal.jsonl` + `transcript.json`（不使用数据库） | 见 §6 |
 | 快照 | 系统 `git` 命令 + 私有 git-dir | 见 §10 |
@@ -1474,6 +1474,7 @@ const fake = scriptedProvider([
 | `lib/pacer` | 见 §11.4（纯逻辑部分） |
 | `lib/stream` | SSE 解析：半帧、跨 chunk UTF-8、多行 data、心跳注释、重连退避（注入 timer）、snapshot 重置 |
 | UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner` |
+| UI hooks（`src/lib/session.ts`） | 在注册了 DOM 的测试里挂载 hooks，`fetch` 全部由离线替身接管：新建对话把首条消息发出并在 `live` 时清空草稿；`hello` 后的 `text`/`approval_request`/`compaction`/`turn_end` 进入界面；发送失败进 toast、`interrupted` 的 `giveBack` 回到草稿、桌面桥收到 `notify`/`attention`；`deleted` 设置提示且 `reconnect()` 重开连接；工作空间选择与焦点、桌面命令回调、桌面草稿读写、`POST /api/projects`、PATCH 线程、设置与列表查询 |
 | 后台服务 | 临时 home 启动、并发复用、首页不可用时跳过复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁 |
 | 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
 | 桌面客户端升级 | 离线验证版本和平台选择、异常响应与下载校验、稍后与确认、忙碌保护、替换和失败恢复；打包冒烟禁止请求在线更新源 |
