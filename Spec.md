@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.23 · 状态：Magpie 网关与路由组
+> 版本：v1.24 · 状态：取消单文件行数上限
+>
+> **v1.24**：取消 §17「文件 ≤ 600 行」的编码约定。该上限从未由 lint 或 CI 强制，仓库内已有多个文件超过；
+> 仅改文档，不改变接口、事件、工具名与路径。v1.15 以来的交付与验证记录见 CHANGELOG.md。
 >
 > **v1.23**：新增内置 `magpie` 模型服务商，自动发现本机 Magpie 网关并读取 `/v1/models` 的模型与路由组，
 > 在模型选择和 CLI 中作为 `magpie/<id>` 使用。请求携带 `X-Magpie-Session`，会话界面可查询并显示路由组实际选中的
@@ -1628,7 +1631,6 @@ M0–M8 的里程碑、验收清单与当时的验证记录在 [CHANGELOG.md](./
 - TypeScript strict；导出 API 上不出现 `any`（内部必要时 `unknown` + zod）。`exactOptionalPropertyTypes` 保持默认关闭即可。
 - 模块之间只通过 `shared/protocol.ts` 里的类型通信；不允许 UI 直接 import `src/agent`（CLI/测试例外）。
 - 错误处理：边界处捕获并转成 `{error:{code,message}}` 或 `turn_end.error`；不允许 `catch {}` 静默吞掉（除非注释说明"不影响主流程"）。
-- 文件 ≤ 600 行；超过就拆（`app.js` 那种 8000 行单文件是反面教材）。
 - 提交前跑 `bun run lint && bun run typecheck && bun test`。
 
 ---
