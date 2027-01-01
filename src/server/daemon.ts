@@ -34,10 +34,8 @@ async function existingServer({ home, version, staticDir }: ServerConfig) {
   }
 }
 
-async function spawnServer() {
+async function spawnServer(entry: string) {
   const ready = Promise.withResolvers<string | null>()
-  // argv[1] is the running entry file (source main.ts in development, bundled main.js in the desktop package).
-  const entry = resolve(process.argv[1] ?? join(import.meta.dir, 'main.ts'))
   const child = Bun.spawn([process.execPath, entry, ...process.argv.slice(2)], {
     detached: true,
     windowsHide: true,
@@ -60,7 +58,11 @@ async function spawnServer() {
   return line
 }
 
-export async function launchBackground(config: ServerConfig) {
+export async function launchBackground(
+  config: ServerConfig,
+  // argv[1] is the running entry file (source main.ts in development, bundled main.js in the desktop package).
+  entry = resolve(process.argv[1] ?? join(import.meta.dir, 'main.ts')),
+) {
   const path = join(config.home, 'startup.lock')
   const deadline = Date.now() + 20_000
   for (;;) {
@@ -73,7 +75,7 @@ export async function launchBackground(config: ServerConfig) {
       continue
     }
     try {
-      return (await existingServer(config)) ?? (await spawnServer())
+      return (await existingServer(config)) ?? (await spawnServer(entry))
     } finally {
       releaseLock(path, lock)
     }
@@ -82,15 +84,21 @@ export async function launchBackground(config: ServerConfig) {
 
 export const IDLE_MS = 30 * 60_000
 
-export function watchIdle(active: () => boolean, shutdown: () => void, timeout = IDLE_MS) {
-  let since: number | undefined = performance.now()
+export function watchIdle(
+  active: () => boolean,
+  shutdown: () => void,
+  timeout = IDLE_MS,
+  // Injectable so the idle window can be driven by a test clock instead of waiting out the timeout.
+  clock = () => performance.now(),
+) {
+  let since: number | undefined = clock()
   const timer = setInterval(
     () => {
       if (active()) {
         since = undefined
         return
       }
-      const now = performance.now()
+      const now = clock()
       since ??= now
       if (now - since >= timeout) {
         clearInterval(timer)
@@ -100,6 +108,6 @@ export function watchIdle(active: () => boolean, shutdown: () => void, timeout =
     Math.min(1000, timeout),
   )
   return () => {
-    since = performance.now()
+    since = clock()
   }
 }
