@@ -7,6 +7,7 @@ import { Icon } from '../components/layout/Icon'
 import { ModelField, parseModel } from '../components/layout/ModelField'
 import { ProviderSetup } from '../components/layout/ProviderSetup'
 import { Header, parseTheme, ThemePreference, Toasts } from '../components/layout/Status'
+import { WebSearchSettings } from '../components/layout/WebSearch'
 import { apiFetch, errorMessage, post } from '../lib/api'
 import { modelName } from '../lib/format'
 import { Language, useMessages } from '../lib/i18n'
@@ -315,6 +316,7 @@ function SettingsPage() {
           </div>
         )}
         {data && <SettingsForm initial={data} />}
+        <WebSearchSettings />
         <ExtensionsSettings />
       </section>
       <Outlet />

@@ -72,6 +72,30 @@ const providers = z
   )
 export const credentialSourceSchema = z.enum(['env', 'file'])
 export type CredentialSource = z.infer<typeof credentialSourceSchema>
+export const searchProviderSchema = z.enum(['tavily', 'exa'])
+export type SearchProvider = z.infer<typeof searchProviderSchema>
+export const searchNames = { tavily: 'Tavily', exa: 'Exa' }
+export const searchKeySchema = z
+  .string()
+  .trim()
+  .regex(/^[!-~]{1,512}$/)
+export const webSearchSettingsSchema = z.strictObject({
+  provider: searchProviderSchema.nullable(),
+  credentials: z.partialRecord(searchProviderSchema, credentialSourceSchema),
+  saved: z.array(searchProviderSchema),
+})
+export type WebSearchSettings = z.infer<typeof webSearchSettingsSchema>
+export const webSearchUpdateSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('enable'), provider: searchProviderSchema, apiKey: searchKeySchema.optional() }),
+  z.strictObject({ action: z.literal('disable') }),
+  z.strictObject({ action: z.literal('remove'), provider: searchProviderSchema }),
+])
+export type WebSearchUpdate = z.infer<typeof webSearchUpdateSchema>
+
+export function requiresFreshApproval(name: string) {
+  return name === 'web_search' || name.startsWith('mcp__')
+}
+
 export const settingsSchema = z.strictObject({
   defaultModel: modelRefSchema,
   models: z.array(modelInfo),

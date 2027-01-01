@@ -677,3 +677,17 @@ main {
 .extensions-settings .settings-form fieldset {
   min-width: 0;
 }
+.web-search-settings {
+  margin-top: 24px;
+}
+.web-search-settings fieldset .field-pair {
+  margin-top: var(--pad);
+}
+.web-search-settings fieldset .form-actions {
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.web-search-settings fieldset .form-actions span {
+  margin-right: auto;
+}

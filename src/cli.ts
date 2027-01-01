@@ -105,7 +105,8 @@ export async function runCli(argv: string[], provider?: Provider): Promise<numbe
         }
         approval = new AbortController()
         try {
-          const reply = await rl.question(redact(`Allow ${req.name} ${JSON.stringify(req.input)}? [y/N] `), {
+          const label = req.name === 'web_search' ? (req.description ?? req.name) : req.name
+          const reply = await rl.question(redact(`Allow ${label} ${JSON.stringify(req.input)}? [y/N] `), {
             signal: approval.signal,
           })
           return /^(y|yes)$/i.test(reply.trim())

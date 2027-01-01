@@ -8,7 +8,10 @@ import { checkCollections } from './collections'
 import { checkExtensions } from './extensions'
 import { checkProjects } from './projects'
 import { checkProviderSetup } from './providers'
+import { checkWebSearch } from './web-search'
 
+delete process.env.TAVILY_API_KEY
+delete process.env.EXA_API_KEY
 const write = (path: string) => ({ name: 'write', input: { path, content: 'Hello from AgentShell!\n' } })
 const finishStep = Promise.withResolvers<void>()
 const finishScroll = Promise.withResolvers<void>()
@@ -141,6 +144,7 @@ try {
     { outlineStyle: 'none', appearance: 'base-select' },
   )
   await checkProviderSetup(page, f.home)
+  await checkWebSearch(page)
   await checkExtensions(page, f.home)
   await theme.selectOption('light')
   await page.reload()

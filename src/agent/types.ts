@@ -32,6 +32,7 @@ export type ToolResultPart = Extract<Part, { type: 'tool_result' }>
 
 export interface ToolDef<I = unknown> {
   name: string
+  displayName?: string
   description: string
   schema: z.ZodType<I>
   parameters?: Record<string, unknown>
@@ -55,7 +56,7 @@ export interface ToolContext {
   readRegistry: Map<string, string>
   signal: AbortSignal
   emit: (e: LoopEvent) => void
-  requestApproval(req: Pick<ApprovalRequest, 'callId' | 'name' | 'input'>): Promise<boolean>
+  requestApproval(req: Pick<ApprovalRequest, 'callId' | 'name' | 'input' | 'description'>): Promise<boolean>
 }
 export interface ToolJsonSchema {
   type: 'function'

@@ -3,6 +3,7 @@ import { duration, toolTitle } from '../../lib/format'
 import { useMessages } from '../../lib/i18n'
 import type { TimelineItem, ToolItem } from '../../lib/reducer'
 import type { ApprovalRequest } from '../../shared/protocol'
+import { requiresFreshApproval } from '../../shared/protocol'
 import { OpenFile } from '../layout/ChangesPanel'
 import { Icon } from '../layout/Icon'
 import { useNow } from '../layout/Status'
@@ -31,17 +32,17 @@ interface ApprovalProps {
 export function ApprovalBar({ request, disabled, decide }: ApprovalProps) {
   const t = useMessages()
   const [remember, setRemember] = useState(false)
-  const mcp = request.name.startsWith('mcp__')
+  const once = requiresFreshApproval(request.name)
   return (
     <section className="approval" aria-label={t.approvalRequired}>
       <strong>
         <Icon name="shield" size={18} /> {t.allowTool(request.name)}
       </strong>
       <div>{toolTitle(request)}</div>
-      <pre>{mcp ? JSON.stringify(request.input, null, 2) : argumentsText(request.input)}</pre>
+      <pre>{once ? JSON.stringify(request.input, null, 2) : argumentsText(request.input)}</pre>
       {request.name === 'bash' && <p>{t.commandWarning}</p>}
       <div className="actions">
-        {!mcp && (
+        {!once && (
           <label>
             <input
               type="checkbox"
@@ -55,7 +56,12 @@ export function ApprovalBar({ request, disabled, decide }: ApprovalProps) {
         <button type="button" disabled={disabled} onClick={() => decide('deny', false)}>
           {t.deny}
         </button>
-        <button type="button" className="primary" disabled={disabled} onClick={() => decide('allow', !mcp && remember)}>
+        <button
+          type="button"
+          className="primary"
+          disabled={disabled}
+          onClick={() => decide('allow', !once && remember)}
+        >
           {t.allow}
         </button>
       </div>

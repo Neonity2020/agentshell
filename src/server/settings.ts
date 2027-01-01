@@ -10,6 +10,7 @@ import {
   DEFAULT_DEEPSEEK_OPENAI_BASE_URL,
   DEFAULT_OPENAI_BASE_URL,
 } from '../agent/provider'
+import { webSearchTool } from '../agent/tools/web-search'
 import type { Provider } from '../agent/types'
 import {
   type BotPersona,
@@ -23,12 +24,14 @@ import {
   type Settings,
   type SettingsUpdate,
   settingsSchema,
+  type WebSearchUpdate,
 } from '../shared/protocol'
 import { createRedactorWithValues } from './auth'
 import { agentSettings, ConfigError, contextWindowFor, readAgentConfig } from './config'
 import { readPrivateJson, writeFileAtomic } from './fs'
 import { ApiError } from './http'
 import { type SessionStore, workspace } from './store'
+import { readWebSearch, saveWebSearch, searchKey, searchView } from './web-search'
 
 type ProviderConfig = NonNullable<AgentConfig['providers']>[string]
 
@@ -80,7 +83,33 @@ export class SettingsStore {
     this.keys = readAuth(home)
     for (const value of Object.values(this.keys)) this.secrets.add(value)
     if (token) this.secrets.add(token)
+    this.optionalSearch()
     this.filter = this.redactor()
+  }
+
+  private rememberSearchKeys(config: ReturnType<typeof readWebSearch>) {
+    const size = this.secrets.size
+    for (const value of Object.values(config.keys)) if (value) this.secrets.add(value)
+    if (this.secrets.size !== size) this.filter = this.redactor()
+    return config
+  }
+
+  private optionalSearch() {
+    try {
+      return this.rememberSearchKeys(readWebSearch(this.home))
+    } catch (error) {
+      // An unreadable optional integration must not prevent local sessions from opening.
+      if (error instanceof ApiError) return
+      throw error
+    }
+  }
+
+  webSearch() {
+    return searchView(this.rememberSearchKeys(readWebSearch(this.home)))
+  }
+
+  updateWebSearch(update: WebSearchUpdate) {
+    return this.serialize(async () => searchView(this.rememberSearchKeys(await saveWebSearch(this.home, update))))
   }
 
   private redactor() {
@@ -236,6 +265,12 @@ export class SettingsStore {
     const summary = compactionModel?.provider === model.provider ? compactionModel : undefined
     return {
       provider: providerFor(model),
+      getWebSearch: () => {
+        const config = this.optionalSearch()
+        if (!config?.provider) return
+        const key = searchKey(config, config.provider)
+        if (key) return webSearchTool(config.provider, key, this.redact)
+      },
       getPersona: () => {
         if (!bot) return
         try {

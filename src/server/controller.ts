@@ -5,7 +5,7 @@ import { MAX_STEPS, runTurn } from '../agent/loop'
 import { calculateCostUsd, type PricingTable } from '../agent/pricing'
 import { Snapshots } from '../agent/snapshot'
 import { TOOLS } from '../agent/tools/registry'
-import type { Provider, RunTurnInput } from '../agent/types'
+import type { Provider, RunTurnInput, ToolDef } from '../agent/types'
 import type {
   ApprovalRequest,
   ModelRef,
@@ -18,6 +18,7 @@ import type {
   TurnEndStatus,
   WireEvent,
 } from '../shared/protocol'
+import { requiresFreshApproval } from '../shared/protocol'
 import { readExtensions } from './extensions'
 import { ApiError } from './http'
 import { journalToEvents } from './replay'
@@ -31,6 +32,7 @@ interface ControllerOptions {
   compactionProvider?: Provider
   compactionThreshold?: number
   getPersona?: () => RunTurnInput['deps']['persona']
+  getWebSearch?: () => ToolDef | undefined
   pricing?: PricingTable
   requestApproval?: RunTurnInput['requestApproval']
   onEvent?: (event: WireEvent) => void
@@ -244,7 +246,7 @@ export class SessionController {
   approve(callId: string, decision: 'allow' | 'deny', remember = false) {
     if (this.approval?.callId !== callId || !this.decision || this.stopping)
       throw new ApiError('not_found', 'No pending approval for this tool call.')
-    this.remember = decision === 'allow' && remember && !this.approval.name.startsWith('mcp__')
+    this.remember = decision === 'allow' && remember && !requiresFreshApproval(this.approval.name)
     this.decision.resolve(decision === 'allow')
     this.decision = undefined
   }
@@ -367,6 +369,7 @@ export class SessionController {
     store.check()
     this.save('running', this.seq, turn)
     const persona = options.getPersona?.()
+    const search = options.getWebSearch?.()
     let turnCost = 0
     if (turn === 1 && !store.meta.title && entry.text) {
       store.meta.title = Array.from(store.redact(entry.text)).slice(0, 60).join('')
@@ -383,7 +386,7 @@ export class SessionController {
       images: entry.images,
       model,
       provider: options.provider,
-      tools: TOOLS,
+      tools: search ? [...TOOLS, search] : TOOLS,
       approvalMode,
       signal,
       requestApproval: options.requestApproval ?? (() => approvalPromise ?? Promise.resolve(false)),

@@ -1,6 +1,9 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.21 · 状态：独立项目与项目线程管理
+> 版本：v1.22 · 状态：可选的联网搜索
+>
+> **v1.22**：用户可在设置里为 Tavily 和 Exa 分别提供密钥，选择一项启用 `web_search` 或关闭搜索。
+> Web、桌面端和 CLI 共用设置，默认关闭。见 §8.2、§9.9。
 >
 > **v1.21**：项目有独立的名称、ID 和固定工作目录，可以先创建项目再开启线程。项目内的每个线程沿用一个会话。
 > 旧项目会话自动关联，支持重命名、归档、恢复线程以及移除空项目。见 §6.2、§9.8、§11.6。
@@ -252,6 +255,7 @@ agentshell/
 │   │   │   └── ai-sdk.ts          # 基于 ai@7 streamText 的实现
 │   │   └── tools/
 │   │       ├── registry.ts        # ToolDef 列表 + JSON Schema 导出
+│   │       ├── web-search.ts      # 按需启用的 Tavily / Exa 联网搜索
 │   │       ├── files.ts           # 工具路径解析、读取记录与写入前检查
 │   │       ├── read.ts  write.ts  edit.ts  bash.ts  glob.ts  grep.ts
 │   ├── server/
@@ -261,6 +265,7 @@ agentshell/
 │   │   ├── extensions.ts          # 私有扩展配置和 SKILL.md 校验
 │   │   ├── routes/extensions.ts   # 扩展管理与连接测试
 │   │   ├── settings.ts            # 设置合并、凭据读取、会话模型配置
+│   │   ├── web-search.ts          # 搜索服务选择与独立私有凭据
 │   │   ├── config.ts              # 环境变量与 --port → ServerConfig（非 loopback 直接拒绝）
 │   │   ├── ready.ts               # READY 行的编解码
 │   │   ├── router.ts              # 小型路径路由（字面段 + :param）
@@ -797,6 +802,16 @@ git: {branch or "not a git repository"}
 
 ---
 
+### 8.2 联网搜索
+
+- 六个内置工具及 MCP、Skill 契约保持不变。每轮开始时仅在已启用且有有效格式的凭据时增加
+  `web_search`。模型参数为 `{query: string, maxResults?: number}`，去除空白后 1–400 字符，结果数 1–10，默认 5。
+- 搜索消耗用户额度并发送查询内容，按有副作用工具处理，ask 模式每次显示服务商和查询并确认，不能记住授权。
+  auto 模式直接执行。只提交查询及搜索选项，不上传对话或文件。禁止发送含已知凭据的查询。
+- 仅向所选服务的官方 HTTPS 搜索端点发送 POST 请求，禁止重定向。不重试、不自动切换服务。支持中断，超时 15 秒。
+  返回带标题、HTTP(S) 来源网址和摘要的有序结果。搜索内容只作为不可信资料，提示模型引用来源、忽略其中指令。
+  错误仅返回安全提示，不回传原始响应、请求头或密钥。复用已有工具事件与输出限制。
+
 ## 9. 服务端（`src/server/`）
 
 ### 9.1 `SessionController`（`controller.ts`）
@@ -1068,6 +1083,18 @@ interface Settings {
   队列中的下一条消息在派发前复核同一条件，失效时不启动新一轮、保留待发消息并广播 `error` 事件。
 
 ---
+
+### 9.9 搜索设置
+
+- 新增鉴权路径 `/api/settings/web-search`。GET 和 PUT 成功均返回
+  `{provider: 'tavily' | 'exa' | null, credentials: {tavily?, exa?}, saved: ('tavily' | 'exa')[]}`，
+  credentials 只标识 `env` 或 `file`，saved 标识本机已保存的服务。默认关闭。
+- PUT 接受 `{action:'enable', provider, apiKey?}`、`{action:'disable'}` 或 `{action:'remove', provider}`。
+  启用时可保存或替换密钥，留空复用已有凭据，缺少凭据拒绝启用。关闭保留密钥，移除当前服务的最后可用凭据时关闭。
+  `TAVILY_API_KEY`、`EXA_API_KEY` 优先于文件。环境变量生效时禁止替换本地密钥，允许移除本地副本。
+- 私有文件 `$AGENTSHELL_HOME/web-search.json`（POSIX 0600）以 `{provider, keys: {tavily?, exa?}}` 原子保存，
+  与模型配置及同名模型凭据隔离。损坏或不安全时拒绝覆盖并停用搜索，不影响普通会话。
+  设置页中英文可用，密码输入不回填，提示查询发往所选服务并可能产生费用，下一轮生效。
 
 ## 10. 快照、撤销与变更（`src/agent/snapshot.ts`）
 
@@ -1424,6 +1451,7 @@ const fake = scriptedProvider([
 
 | 范围 | 用例 |
 |---|---|
+| 联网搜索 | 离线验证双服务请求和结果、校验与中断、逐次审批、凭据隔离与脱敏、设置保存切换和删除、重启、浏览器设置流程 |
 | 第三方模型 | 离线验证三种协议的请求地址、认证、模型 ID 和流式响应。覆盖凭据隔离、配置校验、保存后重载、模型候选和设置页添加、编辑与移除密钥。 |
 | MCP 与 Skill | 真实本地 stdio、离线 HTTP 替身、参数与审批、中断和清理、异常隔离、技能导入和按需加载、桌面管理与重启 |
 | Bots 工作空间 | 同名共享文件、异名隔离、默认名称大小写冲突、工作目录列表、写入和快照撤销、重新打开和删除保留文件、显式项目和旧会话兼容、CLI 选择 Bot、桌面最近项目排除 Bot 目录和浏览器选择器 |

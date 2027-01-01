@@ -3,6 +3,7 @@ import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { TurnEndStatus } from '../shared/protocol'
+import { requiresFreshApproval } from '../shared/protocol'
 import { applyCompaction, compact, compactionCut, estimateTokens, OUTPUT_LIMIT, truncateToolOutput } from './context'
 import { openExtensions } from './extensions'
 import { buildContextBlock, buildSystemPrompt } from './prompt'
@@ -280,9 +281,13 @@ async function* runBatch(
     const description =
       value && typeof value === 'object' && 'description' in value && typeof value.description === 'string'
         ? value.description
-        : undefined
+        : tool.displayName
     const req = { name, callId, input: value, description }
-    if (approvalMode === 'ask' && !tool.readOnly && (name.startsWith('mcp__') || !input.deps.allowedTools?.has(name))) {
+    if (
+      approvalMode === 'ask' &&
+      !tool.readOnly &&
+      (requiresFreshApproval(name) || !input.deps.allowedTools?.has(name))
+    ) {
       yield { type: 'approval_request', ...req, at: now() }
       signal.throwIfAborted()
       const allowed = await abortable(requestApproval(req), signal)

@@ -21,6 +21,14 @@ export function duration(ms: number, t: Messages) {
 }
 
 export function toolTitle({ name, input, description }: Pick<ApprovalRequest, 'name' | 'input' | 'description'>) {
+  if (
+    name === 'web_search' &&
+    input &&
+    typeof input === 'object' &&
+    'query' in input &&
+    typeof input.query === 'string'
+  )
+    return `${description ?? name} · ${input.query}`
   if (description) return description
   if (!input || typeof input !== 'object') return name
   if ('pattern' in input && typeof input.pattern === 'string') return `${name} ${input.pattern}`

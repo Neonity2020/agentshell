@@ -9,7 +9,15 @@ export function createRedactor(...apiKeyEnvs: string[]) {
 }
 
 export function createRedactorWithValues(values: string[]) {
-  const keys = ['AGENTSHELL_TOKEN', 'DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']
+  const keys = [
+    'AGENTSHELL_TOKEN',
+    'DEEPSEEK_API_KEY',
+    'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'ANTHROPIC_AUTH_TOKEN',
+    'TAVILY_API_KEY',
+    'EXA_API_KEY',
+  ]
   // A shorter credential may be a prefix of a longer one.
   const secrets = keys
     .map((key) => process.env[key] ?? '')

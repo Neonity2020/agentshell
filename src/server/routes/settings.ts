@@ -4,6 +4,7 @@ import {
   settingsQuerySchema,
   switchModelSchema,
   updateSettingsSchema,
+  webSearchUpdateSchema,
 } from '../../shared/protocol'
 import { ConfigError } from '../config'
 import { ApiError, body, json, query } from '../http'
@@ -11,6 +12,10 @@ import type { Router } from '../router'
 import type { RouteDeps } from './index'
 
 export function registerSettingsRoutes(router: Router, { hub }: RouteDeps) {
+  router.add('GET', '/api/settings/web-search', () => json(hub.settings.webSearch()))
+  router.add('PUT', '/api/settings/web-search', async (req) =>
+    json(await hub.settings.updateWebSearch(await body(req, webSearchUpdateSchema))),
+  )
   router.add('GET', '/api/settings', (req) => {
     const { bot } = query(req, settingsQuerySchema)
     return json(bot ? hub.settings.persona(bot) : hub.settings.view())
