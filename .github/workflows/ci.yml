@@ -24,7 +24,7 @@ jobs:
       # The build also generates src/routeTree.gen.ts, which the type check needs.
       - run: bun run build
       - run: bun run typecheck
-      - run: bun test
+      - run: bun run coverage
       - name: Check local macOS package
         if: runner.os == 'macOS'
         run: bun run scripts/package-macos.ts

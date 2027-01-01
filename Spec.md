@@ -156,6 +156,7 @@
     "start": "bun run src/server/main.ts",   // 生产：Bun 服务 dist/ + /api，打印 READY 行
     "cli": "bun run src/cli.ts",             // headless / REPL（M1）
     "test": "bun test",
+    "coverage": "bun run scripts/coverage.ts", // `bun test --coverage` + 分层阈值门禁（§14.4），CI 跑这一条
     "smoke": "bun run build && bun run tests/ui/smoke.ts", // M3：本地 Playwright Chromium + FakeProvider
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
@@ -236,7 +237,8 @@ agentshell/
 ├── scripts/package-desktop.ts    # Windows / macOS 共用的 Electron 检查和桌面资源构建
 ├── scripts/package-windows.ts    # bun run package:win：独立 Windows 客户端目录与 zip（§11.1）
 ├── scripts/package-macos.ts      # bun run package:mac：独立 macOS 应用、DMG 与 ZIP（§11.1）
-├── .github/workflows/ci.yml      # lint → build → typecheck → test，macOS、Windows 另检查打包
+├── scripts/coverage.ts           # bun run coverage：跑测试并检查分层覆盖率阈值（§14.4）
+├── .github/workflows/ci.yml      # lint → build → typecheck → coverage，macOS、Windows 另检查打包
 ├── src/
 │   ├── shared/
 │   │   └── protocol.ts            # 全部 wire 类型 + zod schema（§6.3、§9.2、§9.3）
@@ -1491,6 +1493,16 @@ const fake = scriptedProvider([
 - `bun run eval` 运行同一入口。每个任务独享临时工作区和 home，脚本化 provider 驱动真实引擎和工具，
   按任务断言工作区和执行结果，报告逐项结果和总体指标。任意失败退出码为 1。离线费用为零，结果不表示模型能力。
 - 步数按实际模型调用次数统计，耗时从执行 turn 到完成断言。覆盖六种工具、跨步结果回传、写入保护和长输出回读。
+
+### 14.4 覆盖率门禁（`scripts/coverage.ts`）
+
+- `bun run coverage` 以 `bun test --coverage --coverage-reporter=lcov --coverage-dir=coverage` 跑全部测试，再解析
+  `coverage/lcov.info` 检查各层下限；`coverage/` 不入版本库。CI 的测试步骤就是这一条，测试仍只跑一次。
+- 阈值：全部文件行/函数 ≥ 75%，`src/agent/` 行 ≥ 85%，`src/server/` 行 ≥ 90%，`desktop/` 行 ≥ 85%。
+  下限留在实测值以下几个百分点：小重构不报警，新增一个几百行却零测试的模块会。
+- 阈值只写在 `scripts/coverage.ts`，改阈值需要在提交里说明理由。`tests/`、`src/components/`、`src/routes/` 不设下限，
+  它们由 §14.2 的浏览器冒烟与 DOM 测试覆盖。
+- lcov 路径在 Windows 上是绝对路径，脚本按仓库根归一化后再按目录前缀汇总。
 
 ---
 
