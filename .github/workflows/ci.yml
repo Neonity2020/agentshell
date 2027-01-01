@@ -7,7 +7,7 @@ on:
 
 jobs:
   check:
-    # Windows is covered natively (Git Bash + PowerShell fallback, UI, server and packaged client); see Spec §16 M7.
+    # Windows is covered natively (Git Bash + PowerShell fallback, UI, server and packaged client); see CHANGELOG.md M7.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

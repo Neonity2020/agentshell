@@ -1,0 +1,112 @@
+# AgentShell 变更与里程碑
+
+按里程碑和版本记录已经交付并验收的内容。当前生效的契约（接口、事件、路径、行为）以 [Spec.md](./Spec.md) 为准；
+本文件只记录历史，旧条目不再随实现变化而改写。
+
+新里程碑先在这里记录交付与验证，再把其中仍然生效的约束写回 Spec 的对应章节。
+
+## M0 — 脚手架与骨架（已完成，2026-12-30）
+- [x] 按 §4.3 搭骨架：Vite 8 + React 19 + TanStack Router（SPA），`biome` / `tsconfig` strict 生效。
+- [x] `bun run dev` 能打开 `/`（欢迎页占位）与 `/settings`；`bun run lint`、`bun run typecheck`、`bun test` 全绿（41 个测试）。
+- [x] `GET /api/ping` 返回 `{ok:true, version}`；其余 `/api/*` 无 token 一律 401；Host / Origin 校验与路径穿越拒绝均有测试。
+- [x] 生产入口 `bun run start`：READY 行、`server.json`（0600）、`dist/` 静态文件 + SPA 回退、SIGTERM 退出，有端到端测试。
+- [x] CI：`.github/workflows/ci.yml`（lint → build → typecheck → test，macOS + Linux），在 `Neonity2020/agentshell` 的每次推送和 PR 上运行。
+
+## M1 — 引擎 + 工具 + CLI（已完成，2026-12-30）
+- [x] `src/shared/protocol.ts`、`src/agent/types.ts` 按 §6/§7 定义完整。
+- [x] `runTurn` 按 §7.2 实现，通过 `FakeProvider` 的全部 `loop` 测试（含 steer/queue/abort/retry/审批、配对不变式、`providerData` 透传）；`compactionCut` 通过 `context` 的切点测试。
+- [x] 六个工具按 §8 实现并通过 `tools` 测试；截断 + `outputs/` 落盘。
+- [x] 系统提示 + context 块（§7.5）；`prompt.test.ts` 快照测试。
+- [x] `bun run cli -- -p "…" --cwd /tmp/x` 用真实模型手动冒烟通过（不进 CI）；FakeProvider 版 CLI 测试进 CI。
+- [x] **DoD**：全部 `loop`/`tools`/`prompt` 测试绿；`agent/` 无框架 import（可用 grep 断言）。
+
+本地验收通过 lint、构建、类型检查和 96 项测试。真实模型仅在临时空目录手动运行一次，返回预期文本，未调用工具。
+离线测试另用 Anthropic SDK 验证了读取文件后第二次请求中的推理签名和工具结果。
+
+## M2 — 会话服务：store / controller / SSE / API（已完成，2026-12-30）
+- [x] `store.ts`（会话目录、原子写、journal、锁）、`replay.ts`、`controller.ts`、`sse.ts`、`auth.ts`、`hub.ts`。
+- [x] §9.4 的接口 1–15 全部实现并有集成测试（真实 HTTP + 临时 home + FakeProvider）。
+- [x] `after` 重连、`snapshot` 重置、`history_changed`、`hello` 顺序、以 helloSeq 为界的拼接、队列在 turn 结束时的去向，全部有测试。
+- [x] 打开流程：`GET open` → `events?after=seq` → 收到 `hello`；controller 懒加载；跨进程锁。
+- [x] 删除会话移入 trash；`deleted` 广播。
+- [x] **DoD**：集成测试覆盖 §14.2 的 `controller` 与 `server` 两行全部用例；`bun run start` 打印 READY 行并能用 curl 走通全流程。
+
+本地通过 lint、生产构建、类型检查和 120 项测试。生产冒烟在临时 home 和工作区用 `bun run start` 启动，
+经 `curl` 和本地 OpenAI 兼容替身验证创建、打开、SSE、审批写文件、回放、diff、撤销、删除和 SIGTERM 退出。
+24 帧 SSE 顺序连续，空闲 15 秒收到心跳。没有调用真实模型。
+
+## M3 — Web UI：对话可用（已完成，2026-12-30）
+- [x] `lib/stream.ts`、`lib/reducer.ts`、`lib/api.ts` 完成并有单测。
+- [x] 页面 `/s/$sessionId`：打开回放 → 实时流 → `UserMessage` / `AssistantMessage`（Markdown）/ `ToolGroup`+`ToolCard` / `ApprovalBar` / `Composer`（Enter/Mod+Enter/Stop）/ `ActivityLine` / `ConnectionBanner` / `Toasts`。
+- [x] 新会话流程：`/` 输入 → `POST /api/sessions` → 跳转 → 自动发送首条消息。
+- [x] 断线重连：杀服务重启后页面自动恢复到一致状态（manual + 注入测试）。
+- [x] **DoD**：`tests/ui/*` 组件测试绿；Playwright smoke（起服务 + FakeProvider）走通「发消息 → 文本 → 工具 → 审批 → 完成」；§11.3 的 reducer 用例全绿。
+
+本地通过 lint、生产构建、类型检查和 141 项测试。用 `bun run smoke` 复验浏览器流程（需本机安装 Playwright Chromium）。
+测试只使用回环 HTTP、临时工作区和 FakeProvider，覆盖首条消息等待 hello、失败保留草稿、流式 Markdown、
+刷新后审批、允许与拒绝、排队与撤回、停止后回填、会话切换。独立的生产服务进程被强制结束后，页面自动重连到
+同地址、同凭据的服务，恢复历史并继续发送。设置表单和本地文件预览留在 M4。
+
+## M4 — 上下文、健壮性、快照（已完成，2026-12-30）
+- [x] 截断/`outputs/`、token 估算、`context` 事件、`ContextMeter`。
+- [x] `compaction`（阈值、摘要调用、事件 + divider、journal）；测试。
+- [x] 重试/退避/`retry`/`retry_end`/`turn_end.error`；崩溃恢复（补 tool_result）；测试。
+- [x] 缓存断点（Anthropic）与提示缓存测试（请求体断言）。
+- [x] `ChangesPanel` 最小可用，接入 M2 的快照接口 11–13，回归验证用户 `.git` 不变。
+- [x] 接入 M2 的票据与文件预览（接口 14–15）；`/settings` 页 + 接口 16–18。
+- [x] **DoD**：§14.2 `context`/`store`/`snapshot` 行全绿；`file` 越界/HTML 不执行 测试绿。
+
+本地通过 lint、生产构建、类型检查、158 项测试和 Playwright Chromium 冒烟测试。
+离线模型与回环 HTTP 覆盖设置合并、凭据权限与脱敏、空闲切换模型、摘要计量与失败恢复。
+浏览器验证了压缩提示与刷新回放、逐文件 diff、撤销确认与取消、票据、纯文本 HTML、图片和工具完整输出。
+临时 Git 仓库的 HEAD 和原索引保持不变。未调用真实模型。
+
+## M5 — 交互打磨（已完成，2026-12-30）
+- [x] `pacer.ts` 按 §11.4 接入和单测，支持减少动态效果、选中文字时立即显示和块结束时刷新。
+- [x] 贴底滚动、上翻后恢复阅读位置和「New content」按钮（§11.5）。
+- [x] `ToolGroup` 摘要文案（`Ran N commands · M failed` / `Running…`）、`ReasoningBlock` 折叠、turn 结束汇总行。
+- [x] 队列条、撤回、`giveBack` 回填、`Esc` 停止和快捷键表。支持粘贴、拖放和重发图片。
+- [x] 会话侧栏按 cwd 分组，支持搜索、切换、删除，标题取首条消息前 60 字。
+- [x] 深色、浅色和跟随系统的主题，`aria-live` 和发送后输入框焦点恢复。
+- [x] `changes` 面板支持逐文件 diff、分栏、换行和撤销。
+- [x] **DoD**：§14.2 的 `lib/pacer`、`lib/stream`、UI 组件测试及 E2E 刷新一致性用例全部通过。
+
+本地通过 lint、生产构建、类型检查、165 项测试和 Playwright Chromium 冒烟测试。
+浏览器覆盖流式输出期间刷新、断线重连、上翻后刷新、排队请求返回前中断、带图草稿回填与重发。
+测试使用临时目录、回环 HTTP 和 FakeProvider，未调用真实模型。
+
+## M6 — 可选增强（v1.8 选定的三项已完成）
+- [x] 桌面壳（Electron）支持后台启动、READY 校验、空闲时重连、受限的 preload 接口、内存草稿与原生窗口/Dock 图标（§11.1）。图标源为 `icon.svg`，运行时使用同目录的 PNG 资源。
+- [x] 后台服务支持 `--background` 启动、`server.json` 复用和空闲退出（§4.2）。
+- [x] `bun run eval` 运行 10 项离线任务，逐项报告结果并汇总通过率、步数、费用和耗时（§14.3）。
+
+分支/rewind、MCP 和 `/compact` 手动命令未纳入 v1.8。
+
+## M7 — Windows 桌面客户端（v1.12）
+- [x] 修复 Windows 运行时：私有文件读取不依赖 POSIX mode/uid（拒绝符号链接）、临时目录使用 `os.tmpdir()`、
+  Git 根与路径比较按平台规范化、锁与进程存活检测兼容 Windows。
+- [x] `bash` 工具在 Windows 上发现 Git Bash（含未加入 PATH 的标准安装目录），否则回退 PowerShell 或 cmd；
+  超时、中断与清理用 `taskkill /T /F` 终止整棵进程树；上下文块如实报告所用 shell。
+- [x] 桌面壳在 Windows 上使用内嵌 Bun 与打包服务，后台进程不弹出控制台窗口，设置 AppUserModelID，
+  重启/彻底退出时终止服务进程树；关闭窗口隐藏到系统托盘，服务继续运行。
+- [x] `bun run package:win` 产出可独立运行的 `release/AgentShell-win32-x64/AgentShell.exe` 与 zip，
+  不依赖开发目录或系统 Bun；桌面冒烟测试在 Windows 上通过。
+- [x] Windows 下 `bun run lint`、`bun run typecheck`、`bun test` 全绿，CI 增加 `windows-latest`。
+
+本地通过 lint、生产构建、类型检查、171 项测试和 Playwright Chromium、Electron 冒烟测试。
+桌面端验证了目录选择、发送期间切换会话、版本变化后等待空闲、连续两次探测失败后换端口恢复会话与草稿。
+重连没有重复发送消息，关闭窗口后后台服务仍可用。
+临时 home 下验证了 IPv4、IPv6 和 localhost 并发启动复用。断开 SSE 后任务继续完成，复用和重启均可回放。
+用加速时钟验证了 30 分钟空闲退出和会话锁释放。离线评测通过 10/10，平均 3.0 步，费用为零。
+注入准备错误和断言错误后，报告仍包含全部 10 项，进程以 1 退出。全程未调用真实模型。
+
+## M8 — macOS 桌面客户端（v1.14）
+- [x] 两个平台共用资源构建和打包冒烟，保持 Windows 产物和开发态启动方式不变。
+- [x] macOS 生成应用、ZIP 和 DMG，验证嵌套签名、内嵌 Bun 与磁盘映像。CI 在现有 macOS、Windows 构建机增加打包步骤。
+- [x] Apple Silicon 本地通过独立应用、ZIP 解压及 DMG 复制后的离线冒烟测试。
+- [x] 区分本地签名和显式公证流程。公开发布前须另在对应架构验证 Developer ID、公证和 Gatekeeper。
+
+本地 arm64 构建通过 lint、类型检查、201 项测试、10 项离线评测及 Chromium 和 Electron 冒烟测试。
+ZIP 和 DMG 中的应用均在含中文和空格的临时目录运行，确认服务使用包内的 Bun 和服务端入口。
+本次使用 ad-hoc 签名。公证接受、拒绝及系统评估失败的分支只用离线替身验证，未向 Apple 提交。
+Intel Mac 和 Windows 打包步骤尚待对应平台实测。
