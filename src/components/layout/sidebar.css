@@ -98,6 +98,20 @@
 .sidebar-footer {
   border-top: 1px solid var(--border);
   padding-top: var(--gap);
+  flex-wrap: wrap;
+}
+.update-available {
+  margin-left: auto;
+  padding: 6px 10px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  font-weight: 550;
+}
+.update-available:hover,
+.update-available:focus-visible {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent);
 }
 .sidebar-dialog {
   width: min(460px, 92%);

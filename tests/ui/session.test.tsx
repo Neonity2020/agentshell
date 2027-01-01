@@ -189,6 +189,8 @@ function bridge(options: { restored?: string; noticed?: string[]; attention?: ()
     saveDraft: (id, text) => {
       calls.saved.push([id, text])
     },
+    onUpdate: () => () => {},
+    installUpdate: async () => {},
   }
   return calls
 }

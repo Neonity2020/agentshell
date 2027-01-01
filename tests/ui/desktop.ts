@@ -68,11 +68,15 @@ try {
       () =>
         typeof window.agentShell?.lastFolder === 'function' &&
         typeof window.agentShell?.rememberFolder === 'function' &&
-        typeof window.agentShell?.onCommand === 'function',
+        typeof window.agentShell?.onCommand === 'function' &&
+        typeof window.agentShell?.onUpdate === 'function' &&
+        typeof window.agentShell?.installUpdate === 'function',
     ),
     true,
   )
   assert(await page.evaluate(() => !('require' in window) && !('process' in window)))
+  // No update is ready in the smoke environment, so the sidebar entry must stay hidden.
+  assert.equal(await page.getByRole('button', { name: /Update to/ }).count(), 0)
   const first = server()
   await desktop.evaluate(({ BrowserWindow, dialog }, path) => {
     const win = BrowserWindow.getAllWindows()[0]

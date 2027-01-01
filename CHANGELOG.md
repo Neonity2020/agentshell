@@ -158,3 +158,10 @@ Intel Mac 和 Windows 打包步骤尚待对应平台实测。
 - [x] 移除 Spec §17「文件 ≤ 600 行；超过就拆」的编码约定。该上限从未由 `biome.json` 或 CI 强制，仓库内已有 5 个文件超过：`desktop/main.ts`、`desktop/update.ts`、`src/shared/protocol.ts`、`Extensions.tsx`、`messages.ts`。
 - 仅改文档：不改代码，接口、事件、工具名与路径不变。
 - 发布：`package.json` 的 `version` 对齐为 `1.24.0`，首个 GitHub Release `v1.24.0` 提供 `AgentShell-1.24.0-mac-arm64.zip` 与 `.dmg`（本地 ad-hoc 签名，未公证）。
+
+## v1.25 — 侧栏更新入口（2027-01-01）
+- [x] 桌面端下载并校验更新后，侧栏页脚右下角显示「更新到 X.Y.Z」/「Update to X.Y.Z」按钮；点击经主进程复用原有的重启确认、服务空闲与安装位置检查；暂缓后按钮保留，没有可用更新、Web 模式或更新被禁用时不显示（§11.1）。
+- [x] 新增 `get-update` / `install-update` IPC 与 preload 的 `onUpdate` / `installUpdate`；渲染进程只接收版本号，归档路径、大小和哈希留在主进程。
+
+本地通过 lint、类型检查、构建和 296 项测试（新增 `tests/ui/update-button.test.tsx` 覆盖无桥接/无更新隐藏、语言切换、异常载荷、点击安装与取消订阅）。
+macOS arm64 打包产物通过打包冒烟；离线注入假 Release 与假对话框验证了主进程广播、侧栏按钮显示、点击后弹出重启确认，以及选择「稍后」后按钮保留。

@@ -1,6 +1,10 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.24 · 状态：取消单文件行数上限
+> 版本：v1.25 · 状态：侧栏更新入口
+>
+> **v1.25**：桌面端下载并校验更新后，侧栏页脚右下角显示「更新到 X.Y.Z」/「Update to X.Y.Z」按钮，
+> 点击经主进程复用原有的重启确认与忙碌/不可写保护；没有可用更新、Web 模式或更新被禁用时不显示。
+> 新增 `get-update`、`install-update` IPC 与 preload 的 `onUpdate`、`installUpdate`，渲染进程只接收版本号。见 §11.1。
 >
 > **v1.24**：取消 §17「文件 ≤ 600 行」的编码约定。该上限从未由 lint 或 CI 强制，仓库内已有多个文件超过；
 > 仅改文档，不改变接口、事件、工具名与路径。v1.15 以来的交付与验证记录见 CHANGELOG.md。
@@ -1219,6 +1223,7 @@ Node 24 擦除类型后直接运行（只用可擦除语法，`import type` 区�
 macOS 上启用一体化标题栏（`titleBarStyle: 'hiddenInset'`），顶栏与侧栏品牌区可拖拽并避开交通灯区域。
 原生应用菜单提供新建 Bot 对话（`Cmd/Ctrl+N`）、打开目录（`Cmd/Ctrl+O`）、搜索会话（`Cmd/Ctrl+K`）、
 切换侧栏（`Cmd/Ctrl+B`）、切换右侧面板（`Cmd/Ctrl+Shift+E`）和设置（`Cmd/Ctrl+,`），经 `onCommand` IPC 同步到界面。
+更新状态经 `onUpdate` / `installUpdate` IPC 同步到界面：主进程只广播已下载校验的版本号，无可用更新时为 `null`。
 Windows 下 `bun run package:win` 生成 `release/AgentShell-win32-x64/` 与同名 zip：Electron 运行时（`AgentShell.exe`）、
 打包后的桌面主进程（`resources/app/`）、打包后的 Bun 服务端（`resources/server/main.js`）、SPA（`resources/web/`）
 与 Bun 运行时（`resources/runtime/bun.exe`）。桌面壳启动内嵌服务时使用该 `bun.exe` 与 `AGENTSHELL_STATIC_DIR=resources/web`，
@@ -1251,6 +1256,10 @@ macOS 独立客户端通过 Rosetta 运行时，启动内嵌 Bun 的超时放宽
 - 校验成功后用当前语言提示版本和未保存内容风险，默认「稍后」。用户选择「重启并升级」后才解包、
   验证应用和复查服务空闲状态。有任务运行、无法确认空闲或安装位置不可写时保留现版。
   普通退出不安装，升级不持久化内存草稿。更新逻辑只在主进程及安装助手中运行，不增加渲染进程权限。
+- 下载校验通过后，主进程向渲染进程广播 `{version}`（`update` 事件；`get-update` 返回当前值，无可用更新为 `null`）。
+  侧栏页脚右下角据此显示「更新到 X.Y.Z」/「Update to X.Y.Z」按钮，点击经 `install-update` 复用同一确认与
+  空闲/可写检查；暂缓后按钮保留，普通 Web 服务（无桌面桥接）或更新被禁用时不显示。
+  渲染进程不接触归档路径、大小或哈希。
 - `desktop/install.ts` 随服务端打包，使用独立的内嵌 Bun 副本等待旧进程退出后在同一文件系统重命名替换、
   启动新版，替换或启动失败时尝试恢复旧版。保持用户数据目录，旧安装备份与用户工作区分离。
 
@@ -1545,7 +1554,7 @@ const fake = scriptedProvider([
 | 双语文案 | 五份文案目录（`messages`、`extensionMessages`、`personaMessages`、`projectMessages`、`providerMessages`）逐键比较 en 与 zh-CN：键、类型与函数参数个数一致，没有空串，只有白名单里的词允许两种语言同形 |
 | 后台服务 | 临时 home 启动、并发复用、首页不可用时跳过复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁。另在进程内直接验证 `daemon.ts`：有效记录复用（不启动子进程）、版本/死 PID/短 token/损坏记录/ping 不一致/非 HTML 首页各自回落到启动新服务、子进程不报 READY 或报别家 PID 时失败、启动锁被占时等待持有者、空闲计时在活动时重置并可由 `resume()` 重新开始 |
 | 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
-| 桌面客户端升级 | 离线验证版本和平台选择、异常响应与下载校验、稍后与确认、忙碌保护、替换和失败恢复；打包冒烟禁止请求在线更新源 |
+| 桌面客户端升级 | 离线验证版本和平台选择、异常响应与下载校验、稍后与确认、忙碌保护、替换和失败恢复；打包冒烟禁止请求在线更新源；侧栏更新按钮在无桥接/无更新时隐藏，收到版本后按语言显示并触发安装；Electron 冒烟断言桥接方法存在且无更新时不显示按钮 |
 | 独立客户端 | `smoke:desktop:mac` / `smoke:desktop:win` 用临时 home 和用户目录启动实际产物，检查内嵌运行时和静态资源、回环模型工具回合、关闭隐藏、普通退出后复用服务、展开 Default 合集恢复会话和彻底退出。支持指定 `AGENTSHELL_PACKAGE_DIR` 验证解压目录。另测试资源目录移动后的首页、路由回退与延迟加载。 |
 | 桌面升级包 | 按宿主文件系统验证解包、版本、暂存目录清理。Windows 验证 Windows 包，POSIX 主机另验 macOS 包及其可执行权限。 |
 | 桌面语言 | 中英文切换、原生菜单同步、保留草稿和表单、换端口和重启后恢复、非法语言值回退、历史摘要按当前语言渲染 |

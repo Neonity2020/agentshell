@@ -24,6 +24,9 @@ const sessions = '/api/sessions'
 
 export type DesktopCommand = 'new-session' | 'open-folder' | 'search' | 'toggle-sidebar' | 'toggle-panel' | 'settings'
 
+/** A verified update archive waiting in the desktop main process, or null when there is none. */
+export type DesktopUpdate = { version: string } | null
+
 declare global {
   interface Window {
     agentShell?: {
@@ -38,6 +41,8 @@ declare global {
       attention(): void
       readDraft(id: string): Promise<string | undefined>
       saveDraft(id: string, text: string, expected?: string): void
+      onUpdate(listener: (update: DesktopUpdate) => void): () => void
+      installUpdate(): Promise<void>
     }
   }
 }

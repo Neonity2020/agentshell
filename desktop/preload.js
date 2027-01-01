@@ -21,4 +21,11 @@ contextBridge.exposeInMainWorld('agentShell', {
   attention: () => ipcRenderer.send('attention'),
   readDraft: (id) => ipcRenderer.invoke('read-draft', id),
   saveDraft: (id, text, expected) => ipcRenderer.send('save-draft', id, text, expected),
+  onUpdate: (listener) => {
+    const wrapped = (_event, update) => listener(update)
+    ipcRenderer.on('update', wrapped)
+    ipcRenderer.send('get-update')
+    return () => ipcRenderer.off('update', wrapped)
+  },
+  installUpdate: () => ipcRenderer.invoke('install-update'),
 })

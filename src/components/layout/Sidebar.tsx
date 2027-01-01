@@ -10,6 +10,7 @@ import { Icon } from './Icon'
 import { ProjectManager, type Selection } from './ProjectManager'
 import { ProjectOptions } from './ProjectOptions'
 import { Toasts } from './Status'
+import { UpdateButton } from './UpdateButton'
 import './sidebar.css'
 
 function SessionSearch({
@@ -315,6 +316,7 @@ export function Sidebar({ open }: { open: boolean }) {
             <button type="button" title={t.shortcuts} aria-label={t.shortcuts} onClick={() => setModal('shortcuts')}>
               <Icon name="keyboard" size={18} />
             </button>
+            <UpdateButton />
           </div>
         </aside>
       )}

@@ -174,6 +174,7 @@ try {
   await page.getByText('Connected', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => window.agentShell?.platform), process.platform)
   assert.equal(await page.locator('html').getAttribute('lang'), 'en')
+  assert.equal(await page.getByRole('button', { name: /Update to/ }).count(), 0)
   assert(!page.url().includes('token'))
   assert.equal(await desktop.evaluate(({ app }) => app.isPackaged), true)
   const updateProbe = await desktop.evaluate(async ({ Menu }) => {

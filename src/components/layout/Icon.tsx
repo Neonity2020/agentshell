@@ -28,6 +28,7 @@ const icons = {
   clock: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v5l3 2',
   shield: 'm12 3 8 3v6q0 5-8 9-8-4-8-9V6Zm-3 9 2 2 4-4',
   copy: 'M9 9h12v12H9Zm-6 6V3h12',
+  update: 'M12 4v10m-4-4 4 4 4-4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2',
 }
 
 export function Icon({ name, size = 16 }: { name: keyof typeof icons; size?: number }) {

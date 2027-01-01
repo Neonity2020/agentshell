@@ -137,6 +137,7 @@ let updateWork: Promise<void> | undefined
 let pendingUpdate: VerifiedUpdate | undefined
 let dismissedVersion: string | undefined
 let upgrading = false
+let offeringUpdate = false
 let desktopState: DesktopState = {}
 
 const statePath = () => join(app.getPath('userData'), 'desktop-state.json')
@@ -396,7 +397,26 @@ function startInstaller(args: string[]) {
   })
 }
 
+/** The renderer only sees that a verified archive is waiting; paths and hashes stay in the main process. */
+function updateState() {
+  return pendingUpdate ? { version: pendingUpdate.version } : null
+}
+
+function sendUpdateState() {
+  if (win && !win.isDestroyed()) win.webContents.send('update', updateState())
+}
+
 async function offerAndInstall(update: VerifiedUpdate) {
+  if (offeringUpdate || upgrading) return
+  offeringUpdate = true
+  try {
+    await offerUpdate(update)
+  } finally {
+    offeringUpdate = false
+  }
+}
+
+async function offerUpdate(update: VerifiedUpdate) {
   const t = messages[currentLocale()].native.update
   let result: Awaited<ReturnType<typeof confirmAndInstallUpdate>>
   try {
@@ -463,6 +483,7 @@ async function checkForUpdates({ manual = false }: { manual?: boolean } = {}) {
         return
       }
       pendingUpdate = undefined
+      sendUpdateState()
       const available = await checkForUpdate({
         currentVersion: app.getVersion(),
         platform: process.platform,
@@ -487,6 +508,7 @@ async function checkForUpdates({ manual = false }: { manual?: boolean } = {}) {
         fetchImpl: fetch,
       })
       pendingUpdate = archive
+      sendUpdateState()
       if (manual || dismissedVersion !== archive.version) await offerAndInstall(archive)
     } catch {
       if (manual) {
@@ -741,6 +763,13 @@ function registerIpc() {
   })
   ipcMain.on('attention', (event: IpcMainEvent) => {
     if (trusted(event) && win && !win.isFocused()) win.flashFrame(true)
+  })
+  ipcMain.on('get-update', (event: IpcMainEvent) => {
+    if (trusted(event)) event.sender.send('update', updateState())
+  })
+  ipcMain.handle('install-update', async (event: IpcMainInvokeEvent) => {
+    if (!trusted(event) || !pendingUpdate) return
+    await offerAndInstall(pendingUpdate)
   })
 }
 
