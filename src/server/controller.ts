@@ -21,10 +21,13 @@ import type {
 import { requiresFreshApproval } from '../shared/protocol'
 import { readExtensions } from './extensions'
 import { ApiError } from './http'
+import { TurnQueue } from './queue'
 import { journalToEvents } from './replay'
 import { type SessionStore, type StoredState, sessionSummary } from './store'
+import { RING_MAX, Subscribers } from './subscribers'
 
-export const RING_MAX = 2000
+export { RING_MAX }
+
 interface ControllerOptions {
   provider: Provider
   contextWindow: number
@@ -45,10 +48,8 @@ export class SessionController {
   readonly cwd: string
   private readonly snapshots: Snapshots
   private readonly readRegistry = new Map<string, string>()
-  private readonly pending: QueuedEntry[] = []
-  private readonly steers = new Set<string>()
-  private readonly ring: WireEvent[] = []
-  private readonly subscribers = new Set<(event?: WireEvent) => void>()
+  private readonly queue = new TurnQueue()
+  private readonly subscribers = new Subscribers()
   private active?: AbortController
   private closed = false
   private undoing?: Promise<{ restored: string[]; removed: string[] }>
@@ -57,8 +58,6 @@ export class SessionController {
   private approval: ApprovalRequest | null = null
   private decision?: PromiseWithResolvers<boolean>
   private remember = false
-  private queued: SessionState['queued'] = []
-  private waiting: SessionState['followups'] = []
   private text = ''
   private reasoning = ''
   private reasoningAt = 0
@@ -103,7 +102,7 @@ export class SessionController {
     return this.active?.signal.aborted ?? false
   }
   get followups() {
-    return this.pending.filter((entry) => !this.steers.has(entry.queueId))
+    return this.queue.waiting
   }
 
   state(): SessionState {
@@ -117,8 +116,8 @@ export class SessionController {
       phase: this.phase,
       usage: this.usage,
       context: { usedTokens: this.contextTokens, windowTokens: this.options.contextWindow },
-      queued: this.queued,
-      followups: this.waiting,
+      queued: this.queue.queued,
+      followups: this.queue.followups,
       pendingApproval: this.approval,
       retry: this.retry,
       lastError: this.lastError,
@@ -150,14 +149,14 @@ export class SessionController {
       wake.resolve()
     }
     const abort = () => wake.resolve()
-    this.subscribers.add(listen)
+    const release = this.subscribers.add(listen)
     signal?.addEventListener('abort', abort, { once: true })
     try {
       // No await between registration and capturing both sides of the replay boundary.
       const seq = this.seq
-      const first = this.ring[0]
+      const first = this.subscribers.oldest
       const resumed = !!first && after >= first.seq - 1 && after <= seq
-      const replay = resumed ? this.ring.filter((event) => event.seq > after) : []
+      const replay = resumed ? this.subscribers.since(after) : []
       const snapshot = resumed ? undefined : this.open()
       yield { type: 'hello', seq, at: Date.now(), resumed, state: this.state(), snapshot }
       for (const event of replay) {
@@ -175,7 +174,7 @@ export class SessionController {
       }
     } finally {
       signal?.removeEventListener('abort', abort)
-      this.subscribers.delete(listen)
+      release()
     }
   }
 
@@ -205,19 +204,12 @@ export class SessionController {
 
   private broadcast(event: SessionEvent) {
     const wire = { ...event, seq: ++this.seq }
-    this.ring.push(wire)
-    if (this.ring.length > RING_MAX) this.ring.shift()
-    for (const listener of this.subscribers) listener(wire)
+    this.subscribers.publish(wire)
     this.options.onEvent?.(wire)
   }
 
   private projectQueue() {
-    this.queued = []
-    this.waiting = []
-    for (const { queueId, text, images, at } of this.pending) {
-      const queue = this.steers.has(queueId) ? this.queued : this.waiting
-      queue.push({ queueId, text, images: images.length, at })
-    }
+    this.queue.project()
   }
 
   private changed() {
@@ -252,10 +244,7 @@ export class SessionController {
   }
   unqueue(queueId: string): SessionState {
     this.ensureOpen()
-    const i = this.pending.findIndex((entry) => entry.queueId === queueId)
-    if (i < 0) throw new ApiError('not_found', 'Queued message not found.')
-    this.pending.splice(i, 1)
-    this.steers.delete(queueId)
+    if (!this.queue.remove(queueId)) throw new ApiError('not_found', 'Queued message not found.')
     this.projectQueue()
     const state = this.state()
     this.emit({ type: 'unqueued', queueId, state, at: Date.now() })
@@ -271,8 +260,7 @@ export class SessionController {
     )
     if (this.busy) {
       const entry = { text, images, queueId: randomUUID(), at: Date.now() }
-      this.pending.push(entry)
-      if (mode === 'steer') this.steers.add(entry.queueId)
+      this.queue.push(entry, mode === 'steer')
       this.projectQueue()
       this.emit({ type: 'user', queued: true, queueId: entry.queueId, text, images: images.length, at: entry.at })
       this.changed()
@@ -282,10 +270,7 @@ export class SessionController {
     return { queued: false }
   }
   private takeSteers() {
-    if (!this.steers.size) return []
-    const selected = this.pending.filter((entry) => this.steers.has(entry.queueId))
-    this.pending.splice(0, this.pending.length, ...this.followups)
-    this.steers.clear()
+    const selected = this.queue.takeSteers()
     this.projectQueue()
     return selected
   }
@@ -301,7 +286,7 @@ export class SessionController {
         const status = await this.run(next, active.signal)
         if (this.active !== active) return status
         await setImmediate()
-        const following = this.pending[0]
+        const following = this.queue.first
         const error = following ? this.store.checkThreadError() : null
         if (!following || error) {
           this.lastError = error ?? this.lastError
@@ -311,8 +296,7 @@ export class SessionController {
           this.changed()
           return status
         }
-        this.pending.shift()
-        this.steers.delete(following.queueId)
+        this.queue.shift()
         this.projectQueue()
         next = following
       }
@@ -322,7 +306,7 @@ export class SessionController {
       this.phase = 'idle'
       this.store.rollback()
       this.turn = this.store.state.turn
-      this.steers.clear()
+      this.queue.clearSteers()
       this.projectQueue()
       this.text = ''
       this.reasoning = ''
@@ -524,10 +508,10 @@ export class SessionController {
           }
           if (event.error) event.error = store.redact(event.error)
           this.lastError = event.error ?? null
-          this.steers.clear()
+          this.queue.clearSteers()
           if (status === 'interrupted') {
             store.append(turn, at, 'interrupt', {})
-            event.giveBack = this.pending.splice(0)
+            event.giveBack = this.queue.drain()
             for (const item of event.giveBack)
               this.emit({
                 type: 'returned',
@@ -539,7 +523,7 @@ export class SessionController {
           }
           this.projectQueue()
           store.append(turn, at, 'turn_end', { status, durationMs, commands, failures, usage, error: event.error })
-          if (status === 'interrupted' || status === 'error' || !this.pending.length) this.active = undefined
+          if (status === 'interrupted' || status === 'error' || !this.queue.length) this.active = undefined
           this.phase = this.busy ? 'thinking' : 'idle'
           this.changed()
           this.emit(event)
@@ -594,7 +578,7 @@ export class SessionController {
         this.store.trash()
         this.broadcast({ type: 'deleted', at: Date.now() })
       } else this.store.release()
-      for (const listener of this.subscribers) listener()
+      this.subscribers.end()
     } catch (err) {
       this.closed = false
       throw err

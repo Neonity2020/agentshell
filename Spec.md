@@ -278,13 +278,15 @@ agentshell/
 │   │   ├── hub.ts                 # 控制器表 + 设置 + 项目列表
 │   │   ├── projects.ts            # 私有项目目录表、按真实路径去重和旧会话关联
 │   │   ├── routes/projects.ts     # 项目管理接口
-│   │   ├── controller.ts          # SessionController（seq/缓冲/队列/审批/SSE 广播）
+│   │   ├── controller.ts          # SessionController（turn 生命周期、审批、撤销、SSE 协调）
+│   │   ├── queue.ts               # TurnQueue：steer / follow-up 队列与状态投影
+│   │   ├── subscribers.ts         # Subscribers：SSE 订阅者与 replay ring（RING_MAX）
 │   │   ├── store.ts               # 会话目录读写、journal 追加、history 回放
 │   │   ├── replay.ts              # journal 记录 → wire 事件
 │   │   ├── auth.ts                # token / ticket / Host / Origin 校验
 │   │   ├── paths.ts               # 文件预览和会话图片校验
 │   │   ├── sse.ts                 # SSE 帧编码
-│   │   └── routes/                # API 路由注册：index.ts + ping / sessions / files / settings（§9）
+│   │   └── routes/                # API 路由注册：index.ts + ping / sessions / files / settings / extensions（§9）
 │   ├── cli.ts                     # headless + REPL
 │   ├── main.tsx  router.tsx  routeTree.gen.ts   # 入口；路由树由 router-plugin 生成，不入 lint
 │   ├── routes/                    # 页面：__root.tsx, index.tsx, s.$sessionId.tsx, settings.tsx, settings.persona.tsx
@@ -847,6 +849,7 @@ class SessionController {
 
 - **单写锁**：会话目录由创建它的进程独占，靠 `.state/server.lock`（内容 `{pid, startedAt}`；pid 死掉则视为陈旧锁接管）。拿不到锁 → `409 session_busy`（只读打开仍允许）。
 - **seq 与缓冲**：`emit(event)` 在控制器锁内一次完成四件事：加 `seq`（严格递增）和 `at`（epoch ms）→ 若是「事实型」事件则写 journal → push 进 `ring`（容量 `RING_MAX = 2000` 条）→ 通知所有订阅者。journal、ring、订阅者看到的是同一个单调序列。`seq` 写回 `.state/meta.json` 的时机：turn 结束时写一次；turn 之外的 `emit` 立即写。进程重启后从 `meta.seq` 继续（重启前的事件无法重放增量，见 §9.3）。`hello` **不是** emit 出来的事件：不占编号、不进 ring、不写 journal。
+- **协作对象**：队列与广播不在 `SessionController` 里自建，而是 `TurnQueue`（`queue.ts`，steer / follow-up 的存储与投影）和 `Subscribers`（`subscribers.ts`，订阅者集合与 `RING_MAX` replay ring）。控制器在每次队列变更后显式调用 `project()`，因为变更与它产生的 `state` 要在同一个事件里发出。
 - **订阅原语**（`events(after)`）：在同一个锁内完成「登记订阅者 → 读 `seq`（helloSeq）→ 读 ring 快照，或 `open()` 快照」，锁外先发 `hello`，再按 §9.3 的拼接规则发补发事件与实时事件。
 - **发送**：`send` 在 `busy` 时看 `mode`：`steer` 进 `queued`（下一个 step 前 `takeSteers()` 取走，随后发 `user{queued:false}` 带原 `queueId`）；`queue` 进 `followups`（等 turn 结束）。两者都立即发 `queue_changed{state}`。空闲时直接开新 turn（忽略 mode）。关于 `text` 为空但带图片的合法情况要支持。
 - **轮询派发**：一个 turn 结束后，先按 §7.3 处理队列——`interrupted` → `giveBack`；`done` / `max_steps` → 剩余 steer 转为 follow-up，若 `followups` 非空则复核项目目录（§9.8），有效时立刻作为新 turn 发出（`setImmediate`），失效时保留队列并广播 `error`；`error` → 转为 follow-up 但不派发。
