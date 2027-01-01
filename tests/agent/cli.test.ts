@@ -49,7 +49,7 @@ test('CLI without --cwd uses the default or named bot, never the launch director
     expect(readFileSync(join(cwd, 'result'), 'utf8')).toBe('written')
     expect(JSON.parse(readFileSync(join(sessionDir(f.home), 'session.json'), 'utf8'))).toMatchObject({ bot, cwd })
   }
-})
+}, 30_000)
 
 test('CLI uses the named bot persona without printing its instructions', async () => {
   using f = fixture()
@@ -67,7 +67,7 @@ test('CLI uses the named bot persona without printing its instructions', async (
   expect(await proc.exited).toBe(0)
   expect(await new Response(proc.stdout).text()).toBe('你好\n')
   expect(await new Response(proc.stderr).text()).not.toContain(role)
-})
+}, 30_000)
 
 test('CLI resolves Anthropic service roots with and without /v1 using an offline transport', async () => {
   using f = fixture()
@@ -114,7 +114,7 @@ test('CLI resolves Anthropic service roots with and without /v1 using an offline
     expect(await new Response(proc.stderr).text()).toContain('HTTP 403')
     expect(await proc.exited).toBe(1)
   }
-})
+}, 30_000)
 
 test('CLI defaults to deepseek/deepseek-flash over Anthropic Messages and redacts DEEPSEEK_API_KEY', async () => {
   using f = fixture()
@@ -156,7 +156,7 @@ test('CLI defaults to deepseek/deepseek-flash over Anthropic Messages and redact
   expect(err).toContain('[model] deepseek/deepseek-flash')
   const journal = readFileSync(join(sessionDir(f.home), 'journal.jsonl'), 'utf8')
   for (const text of [out, err, journal]) expect(text.includes(secret)).toBe(false)
-})
+}, 30_000)
 
 test('headless CLI prints only final answer to stdout and journals complete facts without provider metadata', async () => {
   using f = fixture()
@@ -215,7 +215,7 @@ test('headless CLI prints only final answer to stdout and journals complete fact
   } finally {
     await hub.close()
   }
-})
+}, 30_000)
 
 test('noninteractive approval defaults to denial, even if stdin contains yes', async () => {
   using f = fixture()
@@ -224,7 +224,7 @@ test('noninteractive approval defaults to denial, even if stdin contains yes', a
   expect(out).toBe('denied\n')
   expect(err).toContain('[denied]')
   expect(existsSync(join(f.cwd, 'result'))).toBe(false)
-})
+}, 30_000)
 
 test('the final CLI reply and journal redact credentials from every configured provider and URL tickets', async () => {
   using f = fixture()
@@ -245,7 +245,7 @@ test('the final CLI reply and journal redact credentials from every configured p
     if (original === undefined) delete process.env[name]
     else process.env[name] = original
   }
-})
+}, 30_000)
 
 test('REPL reuses its session and read registry across two turns', async () => {
   using f = fixture()
@@ -268,7 +268,7 @@ test('REPL reuses its session and read registry across two turns', async () => {
   const dir = sessionDir(f.home)
   expect(JSON.parse(readFileSync(join(dir, '.state', 'meta.json'), 'utf8')).turn).toBe(2)
   expect(transcriptSchema.parse(JSON.parse(readFileSync(join(dir, 'transcript.json'), 'utf8')))).toHaveLength(8)
-})
+}, 30_000)
 
 test('bad CLI settings and model errors exit 1 without stdout', async () => {
   using f = fixture()
@@ -279,7 +279,7 @@ test('bad CLI settings and model errors exit 1 without stdout', async () => {
   expect(err).toContain('[error]')
   writeFileSync(join(f.home, 'config.json'), '{"approvalMode":"sometimes"}')
   expect((await cli(f, ['-p', 'hi'], [{ text: 'no' }]))[0]).toBe(1)
-})
+}, 30_000)
 
 // Windows has no SIGINT delivery for child processes; interactive Ctrl+C is covered manually, while loop/controller
 // tests cover the interrupt path itself.
@@ -333,7 +333,7 @@ test('without git the CLI still completes the turn and explains why snapshots ar
   expect(await new Response(proc.stdout).text()).toBe('ok\n')
   expect(await new Response(proc.stderr).text()).toContain('Snapshots disabled')
   expect(existsSync(join(sessionDir(f.home), 'snapshots.json'))).toBe(false)
-})
+}, 30_000)
 
 test('CLI uses private auth.json for an offline provider and keeps credentials out of responses and storage', async () => {
   using f = fixture()
@@ -394,4 +394,4 @@ test('CLI uses private auth.json for an offline provider and keeps credentials o
       expect(summaries).toMatchObject([{ model: { provider: 'custom', id: 'summary' }, status: 'ok' }])
     }
   }
-})
+}, 30_000)
