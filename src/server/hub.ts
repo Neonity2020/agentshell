@@ -11,6 +11,7 @@ import {
 import { contextWindowFor } from './config'
 import { SessionController } from './controller'
 import { ApiError } from './http'
+import { getProject, linkProjects, saveProjects, withProjects } from './projects'
 import { SettingsStore } from './settings'
 import { readMetadata, SessionStore, sessionSummary } from './store'
 
@@ -39,7 +40,7 @@ export class Hub {
     return this.sessions.values().some((session) => session.busy)
   }
 
-  list({ limit, archived }: z.infer<typeof listSessionsSchema>) {
+  private summaries(strict = false) {
     const dir = join(this.home, 'sessions')
     const sessions: SessionSummary[] = []
     if (!existsSync(dir)) return sessions
@@ -47,18 +48,19 @@ export class Hub {
       if (!sessionIdSchema.safeParse(id).success) continue
       const session = this.sessions.get(id)
       if (session) {
-        if (!!session.store.meta.archived === (archived === '1')) sessions.push(sessionSummary(session.state()))
+        sessions.push(sessionSummary(session.state()))
         continue
       }
       try {
         const { meta, state } = readMetadata(join(dir, id), id)
-        if (!!meta.archived !== (archived === '1')) continue
         const { title, cwd, model, createdAt, updatedAt } = meta
         sessions.push({
           id,
           title,
           cwd,
           bot: meta.bot,
+          projectId: meta.projectId,
+          archived: meta.archived,
           model,
           createdAt,
           updatedAt,
@@ -70,16 +72,54 @@ export class Hub {
         })
       } catch (err) {
         if (!(err instanceof ApiError)) throw err
+        if (strict && err.code !== 'not_found') throw err
         if (err.code !== 'not_found') console.warn('[agentshell] Skipping an unreadable session.')
       }
     }
-    return sessions.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit)
+    return sessions
   }
 
-  async create({ cwd, bot, model = this.settings.config.defaultModel, title }: z.infer<typeof createSessionSchema>) {
+  catalog({ limit, archived, projectId }: z.infer<typeof listSessionsSchema>) {
+    const { projects, sessions: all } = linkProjects(this.home, this.summaries())
+    if (projectId) getProject(projects, projectId)
+    const activity = new Map(projects.map(({ id, updatedAt }) => [id, updatedAt]))
+    for (const s of all) {
+      if (s.projectId && !s.archived) activity.set(s.projectId, Math.max(activity.get(s.projectId) ?? 0, s.updatedAt))
+    }
+    projects.sort((a, b) => (activity.get(b.id) ?? 0) - (activity.get(a.id) ?? 0))
+    const sessions = all
+      .filter((s) => !!s.archived === (archived === '1') && (!projectId || s.projectId === projectId))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, limit)
+    return { sessions, projects }
+  }
+
+  list(options: z.infer<typeof listSessionsSchema>) {
+    return this.catalog(options).sessions
+  }
+
+  removeProject(id: string) {
+    withProjects(this.home, (projects) => {
+      const project = getProject(projects, id)
+      if (this.summaries(true).some((s) => s.projectId === id || (!s.bot && s.cwd === project.cwd)))
+        throw new ApiError('conflict', 'Remove all threads, including archived threads, before removing this project.')
+      saveProjects(
+        this.home,
+        projects.filter((p) => p.id !== id),
+      )
+    })
+  }
+
+  async create({
+    cwd,
+    bot,
+    projectId,
+    model = this.settings.config.defaultModel,
+    title,
+  }: z.infer<typeof createSessionSchema>) {
     const store = await SessionStore.create(
       this.home,
-      { cwd, bot, model, title, approvalMode: this.settings.config.approvalMode },
+      { cwd, bot, projectId, model, title, approvalMode: this.settings.config.approvalMode },
       this.settings.redact,
     )
     const session = this.controller(store)

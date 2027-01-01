@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useRef, useState } from 'react'
+import { useContext, useRef, useState } from 'react'
 import { Composer } from '../components/chat/Composer'
 import { PersonaButton } from '../components/layout/BotPersona'
 import { DeepSeekSetupCard, DeepSeekSetupDialog } from '../components/layout/DeepSeekSetup'
@@ -8,9 +8,9 @@ import { ProjectOptions } from '../components/layout/ProjectOptions'
 import { Header, Toasts } from '../components/layout/Status'
 import { Terminal } from '../components/layout/Terminal'
 import { errorMessage } from '../lib/api'
-import { folder } from '../lib/format'
-import { useMessages } from '../lib/i18n'
+import { Language, useMessages } from '../lib/i18n'
 import { type Notice, noticeText } from '../lib/messages'
+import { projectMessages } from '../lib/project-messages'
 import {
   botChoices,
   createSession,
@@ -21,17 +21,18 @@ import {
   useWorkspace,
   type Workspace,
 } from '../lib/session'
-import { botNameSchema } from '../shared/protocol'
+import { botNameSchema, type Project } from '../shared/protocol'
 
 interface PickerProps {
   target: Workspace
   select(target: Workspace): void
   bots: string[]
-  projects: string[]
+  projects: Project[]
 }
 
-function WorkspacePicker({ target: { cwd, bot }, select, bots, projects }: PickerProps) {
+function WorkspacePicker({ target: { project, bot }, select, bots, projects }: PickerProps) {
   const t = useMessages()
+  const cwd = project?.cwd
   const picker = useRef<HTMLDetailsElement>(null)
   const [invalid, setInvalid] = useState(false)
   function close() {
@@ -56,7 +57,7 @@ function WorkspacePicker({ target: { cwd, bot }, select, bots, projects }: Picke
     >
       <summary aria-label={t.chooseWorkspace} aria-description={cwd ?? bot} title={cwd ?? t.botsHint}>
         <Icon name={cwd ? 'folder' : 'bot'} />
-        <span>{cwd ? folder(cwd) : `Bots · ${bot}`}</span>
+        <span>{project ? project.name : `Bots · ${bot}`}</span>
         <Icon name="down" size={14} />
       </summary>
       <div className="picker-menu">
@@ -82,7 +83,7 @@ function WorkspacePicker({ target: { cwd, bot }, select, bots, projects }: Picke
           </button>
         ))}
         <small>{t.projects}</small>
-        <ProjectOptions cwd={cwd} projects={projects} select={(cwd) => choose({ cwd })} />
+        <ProjectOptions cwd={cwd} projects={projects} select={(project) => choose({ project })} />
       </div>
     </details>
   )
@@ -90,6 +91,7 @@ function WorkspacePicker({ target: { cwd, bot }, select, bots, projects }: Picke
 
 function Index() {
   const t = useMessages()
+  const p = projectMessages[useContext(Language)]
   const prompts = [
     { icon: 'code', title: t.explore, text: t.explorePrompt },
     { icon: 'branch', title: t.review, text: t.reviewPrompt },
@@ -105,7 +107,9 @@ function Index() {
   const { data, error, isLoading, refetch } = useSessions()
   const { data: settings } = useSettings()
   const { bots } = botChoices(data?.bots)
-  const projects = data?.sessions.filter((session) => !session.bot).map((session) => session.cwd) ?? []
+  const projects = data?.projects ?? []
+  const current = projects.find((p) => p.id === target.project?.id)
+  const removed = !!target.project && !!data && !current
   const deepseekSource = settings?.credentials?.deepseek
   const showSetup = settings?.defaultModel.provider === 'deepseek' && !deepseekSource && !dismissed
 
@@ -133,8 +137,13 @@ function Index() {
           </div>
           <h1>{t.welcome}</h1>
           {showSetup && <DeepSeekSetupCard onOpen={() => setSetupOpen(true)} onDismiss={() => setDismissed(true)} />}
-          <Composer draft={draft} onChange={setDraft} onSend={start} disabled={!!error} sending={sending}>
-            <WorkspacePicker target={target} select={select} bots={bots} projects={projects} />
+          <Composer draft={draft} onChange={setDraft} onSend={start} disabled={!!error || removed} sending={sending}>
+            <WorkspacePicker
+              target={current ? { project: current } : target}
+              select={select}
+              bots={bots}
+              projects={projects}
+            />
             {target.bot && <PersonaButton bot={target.bot} notify={setToast} />}
           </Composer>
           {error ? (
@@ -143,6 +152,10 @@ function Index() {
               <button type="button" onClick={() => refetch()}>
                 {t.retry}
               </button>
+            </p>
+          ) : removed ? (
+            <p className="notice" role="alert">
+              {p.removed}
             </p>
           ) : target.bot ? (
             <small className="prompts muted">{t.botsHint}</small>

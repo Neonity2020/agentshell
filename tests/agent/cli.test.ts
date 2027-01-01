@@ -205,6 +205,9 @@ test('headless CLI prints only final answer to stdout and journals complete fact
   try {
     const [session] = hub.list({ limit: 1, archived: '0' })
     if (!session) throw new Error('Missing CLI session.')
+    const { projects } = hub.catalog({ limit: 0, archived: '0' })
+    expect(projects).toHaveLength(1)
+    expect(projects[0]).toMatchObject({ id: session.projectId, cwd: f.cwd })
     const opened = hub.open(session.id)
     expect(opened.state).toMatchObject({ turn: 1, undoAvailable: true, model: { provider: 'fake', id: 'custom' } })
     expect(opened.history.at(-1)).toMatchObject({ type: 'turn_end', status: 'done' })

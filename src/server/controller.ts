@@ -14,6 +14,7 @@ import type {
   SessionEvent,
   SessionOpen,
   SessionState,
+  ThreadUpdate,
   TurnEndStatus,
   WireEvent,
 } from '../shared/protocol'
@@ -222,17 +223,14 @@ export class SessionController {
   }
 
   setModel(model: ModelRef) {
+    return this.updateThread({ model })
+  }
+
+  updateThread(patch: ThreadUpdate | { model: ModelRef }) {
     this.ensureOpen()
     if (this.busy || this.undoing) throw new ApiError('session_busy', 'Session is busy.')
-    const previous = this.store.meta.model
-    this.store.meta.model = model
-    try {
-      this.save(this.store.state.status, this.seq + 1)
-    } catch (error) {
-      this.store.meta.model = previous
-      throw error
-    }
-    this.options = this.configure()
+    this.store.saveState({ ...this.store.state, seq: this.seq + 1 }, patch)
+    if ('model' in patch) this.options = this.configure()
     const state = this.state()
     this.broadcast({ type: 'state', state, at: Date.now() })
     return state

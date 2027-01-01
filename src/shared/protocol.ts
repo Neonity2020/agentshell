@@ -254,10 +254,10 @@ const personaText = z
   .string()
   .trim()
   .refine((value) => !value.includes('\0'))
-const personaLine = personaText.regex(/^[^\r\n\u2028\u2029]*$/)
+const singleLine = personaText.regex(/^[^\r\n\u2028\u2029]*$/)
 export const botPersonaSchema = z.strictObject({
-  role: personaLine.max(120),
-  style: personaLine.max(240),
+  role: singleLine.max(120),
+  style: singleLine.max(240),
   instructions: personaText.max(4000),
 })
 export type BotPersona = z.infer<typeof botPersonaSchema>
@@ -266,19 +266,39 @@ export const pathParam = z
   .string()
   .min(1)
   .refine((s) => !s.includes('\0'))
+export const projectIdSchema = z.uuid()
+export const projectNameSchema = singleLine.min(1).max(120)
+const projectSchema = z.strictObject({
+  id: projectIdSchema,
+  name: projectNameSchema,
+  cwd: pathParam,
+  createdAt: z.int().nonnegative(),
+  updatedAt: z.int().nonnegative(),
+})
+export type Project = z.infer<typeof projectSchema>
+export const projectListSchema = z.object({ projects: z.array(projectSchema) })
+export const projectResponseSchema = z.object({ project: projectSchema })
+export const createProjectSchema = z.strictObject({ cwd: pathParam, name: projectNameSchema.optional() })
+export const renameProjectSchema = z.strictObject({ name: projectNameSchema })
+export const updateThreadSchema = z
+  .strictObject({ title: projectNameSchema.optional(), archived: z.boolean().optional() })
+  .refine(({ title, archived }) => title !== undefined || archived !== undefined)
+export type ThreadUpdate = z.infer<typeof updateThreadSchema>
 export const createSessionSchema = z
   .strictObject({
     cwd: pathParam.optional(),
     bot: botNameSchema.optional(),
+    projectId: projectIdSchema.optional(),
     title: z.string().trim().optional(),
     model: modelRefSchema.optional(),
   })
-  .refine(({ bot, cwd }) => !bot || !cwd)
+  .refine(({ bot, cwd, projectId }) => [bot, cwd, projectId].filter(Boolean).length <= 1)
 export const sessionMetaSchema = z.object({
   id: sessionIdSchema,
   title: z.string(),
   cwd: pathParam,
   bot: botNameSchema.optional(),
+  projectId: projectIdSchema.optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
   model: modelRefSchema,
@@ -291,6 +311,8 @@ const count = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().nonnegati
 export const listSessionsSchema = z.strictObject({
   limit: count.default(50),
   archived: z.enum(['0', '1']).default('0'),
+  projectId: projectIdSchema.optional(),
+  includeProjects: z.literal('1').optional(),
 })
 export const historySchema = z.strictObject({ history: z.literal('recent').optional() })
 export const eventsSchema = z.strictObject({ after: count })
@@ -374,6 +396,7 @@ export type SessionSummary = z.infer<typeof sessionSummary>
 export const sessionListSchema = z.object({
   sessions: z.array(sessionSummary),
   bots: z.array(botNameSchema).optional(),
+  projects: projectListSchema.shape.projects.optional(),
 })
 export const createdSessionSchema = z.object({ session: sessionSummary })
 export const okSchema = z.object({ ok: z.literal(true) })

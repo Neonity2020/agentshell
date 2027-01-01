@@ -1,8 +1,8 @@
-import { useMessages } from '../lib/i18n'
+import { Language, useMessages } from '../lib/i18n'
 import { noticeText } from '../lib/messages'
 import '../components/chat/chat.css'
 import { createFileRoute } from '@tanstack/react-router'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useState } from 'react'
 import { Composer } from '../components/chat/Composer'
 import { ApprovalBar } from '../components/chat/Tools'
 import { Transcript } from '../components/chat/Transcript'
@@ -14,19 +14,24 @@ import { SessionPath } from '../components/layout/PreviewImage'
 import { ActivityLine, ConnectionBanner, ContextMeter, Header, Toasts } from '../components/layout/Status'
 import { errorMessage, post } from '../lib/api'
 import { folder } from '../lib/format'
-import { useDesktopCommand, useSession } from '../lib/session'
+import { projectMessages } from '../lib/project-messages'
+import { updateThread, useDesktopCommand, useSession, useSessions } from '../lib/session'
 import { okSchema, stateResponseSchema } from '../shared/protocol'
 
 function Chat({ id }: { id: string }) {
   const t = useMessages()
+  const p = projectMessages[useContext(Language)]
   const { ui, reveal, compaction, path, failure, reconnect, draft, setDraft, send, sending, toast, setToast } =
     useSession(id)
   const { state, approval, connection } = ui
+  const { data } = useSessions(id)
+  const project = data?.projects?.find((project) => project.id === state?.projectId)
   const [acting, setActing] = useState(false)
   const [panel, setPanel] = useState<PanelView>()
   const openFile = useCallback((file: string) => setPanel({ tab: 'files', file }), [])
   useDesktopCommand('toggle-panel', () => setPanel((current) => (current ? undefined : { tab: 'changes' })))
-  const disabled = connection !== 'live' || !!state?.stopping
+  const archived = !!state?.projectId && state.archived
+  const disabled = connection !== 'live' || !!state?.stopping || !!archived
   async function action(operation: Promise<unknown>) {
     setActing(true)
     try {
@@ -73,6 +78,18 @@ function Chat({ id }: { id: string }) {
         )}
       </Header>
       <ConnectionBanner connection={connection} />
+      {archived && (
+        <div className="banner">
+          {p.archivedNote}
+          <button
+            type="button"
+            disabled={connection !== 'live' || acting}
+            onClick={() => action(updateThread(id, { archived: false }))}
+          >
+            {p.restore}
+          </button>
+        </div>
+      )}
       {failure && (
         <div className="banner" role="alert">
           {noticeText(t, failure)}
@@ -150,7 +167,7 @@ function Chat({ id }: { id: string }) {
                   <>
                     <span title={state.cwd}>
                       <Icon name={state.bot ? 'bot' : 'folder'} />
-                      {state.bot ? `Bots · ${state.bot}` : folder(state.cwd)}
+                      {state.bot ? `Bots · ${state.bot}` : (project?.name ?? folder(state.cwd))}
                     </span>
                     {state.bot && <PersonaButton bot={state.bot} notify={setToast} />}
                     <span>{state.approvalMode === 'auto' ? t.autoApproval : t.askApproval}</span>

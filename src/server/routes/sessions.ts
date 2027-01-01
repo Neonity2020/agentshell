@@ -7,6 +7,7 @@ import {
   historySchema,
   listSessionsSchema,
   sendMessageSchema,
+  updateThreadSchema,
 } from '../../shared/protocol'
 import { ApiError, body, json, query } from '../http'
 import { saveImages } from '../paths'
@@ -19,9 +20,14 @@ export function registerSessionRoutes(router: Router, { hub }: RouteDeps) {
   const root = '/api/sessions'
   const path = `${root}/:id`
   router.add('GET', root, (req) => {
-    const sessions = hub.list(query(req, listSessionsSchema))
+    const options = query(req, listSessionsSchema)
+    const { sessions, projects } = hub.catalog(options)
     const bots = listBots(hub.home)
-    return json({ sessions, bots: bots.length ? bots : undefined })
+    return json({
+      sessions,
+      bots: bots.length ? bots : undefined,
+      projects: options.includeProjects ? projects : undefined,
+    })
   })
   router.add('POST', root, async (req) =>
     json({ session: await hub.create(await body(req, createSessionSchema)) }, 201),
@@ -30,6 +36,10 @@ export function registerSessionRoutes(router: Router, { hub }: RouteDeps) {
     query(req, historySchema)
     return json(hub.open(id))
   })
+  router.add('PATCH', path, async (req, { id = '' }) => {
+    const patch = await body(req, updateThreadSchema)
+    return json({ state: hub.get(id).updateThread(patch) })
+  })
   router.add('GET', `${path}/events`, (req, { id = '' }) => {
     const { after } = query(req, eventsSchema)
     return eventStream(req, hub.get(id), after)
@@ -37,6 +47,7 @@ export function registerSessionRoutes(router: Router, { hub }: RouteDeps) {
   router.add('POST', `${path}/messages`, async (req, { id = '' }) => {
     const { text, images, mode } = await body(req, sendMessageSchema)
     const session = hub.get(id)
+    if (images?.length) session.store.checkThread()
     return json({ ok: true, ...session.send(text, saveImages(session.store, images), mode) }, 202)
   })
   router.add('POST', `${path}/interrupt`, async (req, { id = '' }) => {
