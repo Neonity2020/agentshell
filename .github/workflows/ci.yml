@@ -9,6 +9,8 @@ jobs:
   check:
     # Windows is covered natively (Git Bash + PowerShell fallback, UI, server and packaged client); see CHANGELOG.md M7.
     runs-on: ${{ matrix.os }}
+    # The full run takes a few minutes; a stuck step should fail fast instead of burning the six-hour default.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
