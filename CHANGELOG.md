@@ -162,8 +162,9 @@ Intel Mac 和 Windows 打包步骤尚待对应平台实测。
 ## v1.25 — 侧栏更新入口（2027-01-01）
 - [x] 桌面端下载并校验更新后，侧栏页脚右下角显示「更新到 X.Y.Z」/「Update to X.Y.Z」按钮；点击经主进程复用原有的重启确认、服务空闲与安装位置检查；暂缓后按钮保留，没有可用更新、Web 模式或更新被禁用时不显示（§11.1）。
 - [x] 新增 `get-update` / `install-update` IPC 与 preload 的 `onUpdate` / `installUpdate`；渲染进程只接收版本号，归档路径、大小和哈希留在主进程。
+- [x] 覆盖率门禁的 `desktop/` 层只在 macOS 与 Windows 上检查，Linux 跳过并打印原因（§14.4）：更新归档解压仅支持这两个平台，Linux 上真实解压测试提前返回使该层天然低于阈值；阈值本身不变。CI 的 `check` job 增加 25 分钟超时。
+- 发布：`package.json` 的 `version` 升为 `1.25.0`，GitHub Release `v1.25.0` 提供 `AgentShell-1.25.0-mac-arm64.zip` 与 `.dmg`（本地 ad-hoc 签名，未公证）。
 
 本地通过 lint、类型检查、构建和 296 项测试（新增 `tests/ui/update-button.test.tsx` 覆盖无桥接/无更新隐藏、语言切换、异常载荷、点击安装与取消订阅）。
 macOS arm64 打包产物通过打包冒烟；离线注入假 Release 与假对话框验证了主进程广播、侧栏按钮显示、点击后弹出重启确认，以及选择「稍后」后按钮保留。
-- [x] 覆盖率门禁的 `desktop/` 层只在 macOS 与 Windows 上检查，Linux 跳过并打印原因（§14.4）：更新归档解压仅支持这两个平台，Linux 上真实解压测试提前返回使该层天然低于阈值；阈值本身不变。
 
