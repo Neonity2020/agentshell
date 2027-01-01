@@ -1091,7 +1091,7 @@ interface Settings {
   credentials 只标识 `env` 或 `file`，saved 标识本机已保存的服务。默认关闭。
 - PUT 接受 `{action:'enable', provider, apiKey?}`、`{action:'disable'}` 或 `{action:'remove', provider}`。
   启用时可保存或替换密钥，留空复用已有凭据，缺少凭据拒绝启用。关闭保留密钥，移除当前服务的最后可用凭据时关闭。
-  `TAVILY_API_KEY`、`EXA_API_KEY` 优先于文件。环境变量生效时禁止替换本地密钥，允许移除本地副本。
+  `TAVILY_API_KEY`、`EXA_API_KEY` 优先于文件。环境变量生效时仍可保存、替换或移除本地密钥，但以环境变量为准并在设置页注明。
 - 私有文件 `$AGENTSHELL_HOME/web-search.json`（POSIX 0600）以 `{provider, keys: {tavily?, exa?}}` 原子保存，
   与模型配置及同名模型凭据隔离。损坏或不安全时拒绝覆盖并停用搜索，不影响普通会话。
   设置页中英文可用，密码输入不回填，提示查询发往所选服务并可能产生费用，下一轮生效。

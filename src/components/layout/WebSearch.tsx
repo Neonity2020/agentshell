@@ -28,6 +28,7 @@ const copy = {
     remove: 'Remove saved key',
     invalid: 'Enter a valid API key without spaces.',
     done: 'Search settings saved',
+    env: (name: string) => `Using ${name} from the environment. A saved key takes effect after the variable is unset.`,
   },
   'zh-CN': {
     title: '联网搜索',
@@ -44,6 +45,7 @@ const copy = {
     remove: '移除已保存的密钥',
     invalid: '请输入不含空格的有效 API 密钥。',
     done: '搜索设置已保存',
+    env: (name: string) => `正在使用环境变量 ${name}，取消该变量后才会使用已保存的密钥。`,
   },
 }
 
@@ -137,7 +139,6 @@ export function WebSearchSettings() {
                   type="password"
                   autoComplete="new-password"
                   spellCheck={false}
-                  disabled={source === 'env'}
                   maxLength={512}
                   placeholder={source === 'env' ? `${provider.toUpperCase()}_API_KEY` : source ? p.keep : p.key}
                   onChange={() => {
@@ -148,17 +149,17 @@ export function WebSearchSettings() {
               </label>
             </div>
             <div className="form-actions">
-              <span className="muted">{source === 'env' ? t.keyEnv : source ? p.saved : t.noKey}</span>
+              <span className="muted">
+                {source === 'env' ? p.env(`${provider.toUpperCase()}_API_KEY`) : source ? p.saved : t.noKey}
+              </span>
               {data.saved.includes(provider) && (
                 <button type="button" onClick={() => void save({ action: 'remove', provider })}>
                   {p.remove}
                 </button>
               )}
-              {!(data.provider === provider && source === 'env') && (
-                <button type="submit" className="save">
-                  {busy ? t.saving : data.provider === provider ? p.update : p.enable}
-                </button>
-              )}
+              <button type="submit" className="save">
+                {busy ? t.saving : data.provider === provider ? p.update : p.enable}
+              </button>
             </div>
           </>
         )}

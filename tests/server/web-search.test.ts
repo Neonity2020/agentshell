@@ -152,12 +152,13 @@ test('saving, switching, disabling, removing and restarting keep search credenti
   }
 })
 
-test('environment keys take precedence over file keys and local copies can still be removed', async () => {
+test('environment keys take precedence while local copies can be saved, replaced and removed', async () => {
   const restore = isolateEnv()
   try {
     using f = fixture()
     const envKey = `tvly-env-${crypto.randomUUID()}`
     const fileKey = `tvly-file-${crypto.randomUUID()}`
+    const replacement = `tvly-next-${crypto.randomUUID()}`
     const file = join(f.home, 'web-search.json')
     await using api = setup(f.home)
     expect((await api.put({ action: 'enable', provider: 'tavily', apiKey: fileKey })).status).toBe(200)
@@ -167,15 +168,23 @@ test('environment keys take precedence over file keys and local copies can still
     expect(view).toEqual({ provider: 'tavily', credentials: { tavily: 'env' }, saved: ['tavily'] })
     expect(JSON.stringify(view)).not.toContain(envKey)
 
-    const replace = await api.put({ action: 'enable', provider: 'tavily', apiKey: crypto.randomUUID() })
-    expect(replace.status).toBe(409)
-    expect(await replace.json()).toMatchObject({ error: { code: 'conflict' } })
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ provider: 'tavily', keys: { tavily: fileKey } })
+    const replace = await api.put({ action: 'enable', provider: 'tavily', apiKey: replacement })
+    expect(replace.status).toBe(200)
+    expect(webSearchSettingsSchema.parse(await replace.json())).toEqual({
+      provider: 'tavily',
+      credentials: { tavily: 'env' },
+      saved: ['tavily'],
+    })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ provider: 'tavily', keys: { tavily: replacement } })
 
     const settings = new SettingsStore(f.home)
     expect(settings.redact(envKey)).toBe('[redacted]')
-    expect(settings.redact(fileKey)).toBe('[redacted]')
+    expect(settings.redact(replacement)).toBe('[redacted]')
 
+    delete process.env.TAVILY_API_KEY
+    expect(await api.load()).toEqual({ provider: 'tavily', credentials: { tavily: 'file' }, saved: ['tavily'] })
+
+    process.env.TAVILY_API_KEY = envKey
     const remove = await api.put({ action: 'remove', provider: 'tavily' })
     expect(webSearchSettingsSchema.parse(await remove.json())).toEqual({
       provider: 'tavily',

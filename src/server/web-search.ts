@@ -54,10 +54,7 @@ export async function saveWebSearch(home: string, update: WebSearchUpdate) {
       delete config.keys[provider]
       if (config.provider === provider && !envKey(provider)) config.provider = null
     } else {
-      if (update.apiKey) {
-        if (envKey(provider)) throw new ApiError('conflict', 'An environment variable supplies this search key.')
-        config.keys[provider] = update.apiKey
-      }
+      if (update.apiKey) config.keys[provider] = update.apiKey
       if (!searchKey(config, provider)) throw new ApiError('bad_request', 'Enter a search API key.')
       config.provider = provider
     }
