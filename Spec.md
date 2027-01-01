@@ -1478,6 +1478,7 @@ const fake = scriptedProvider([
 | `lib/stream` | SSE 解析：半帧、跨 chunk UTF-8、多行 data、心跳注释、重连退避（注入 timer）、snapshot 重置 |
 | UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner` |
 | UI hooks（`src/lib/session.ts`） | 在注册了 DOM 的测试里挂载 hooks，`fetch` 全部由离线替身接管：新建对话把首条消息发出并在 `live` 时清空草稿；`hello` 后的 `text`/`approval_request`/`compaction`/`turn_end` 进入界面；发送失败进 toast、`interrupted` 的 `giveBack` 回到草稿、桌面桥收到 `notify`/`attention`；`deleted` 设置提示且 `reconnect()` 重开连接；工作空间选择与焦点、桌面命令回调、桌面草稿读写、`POST /api/projects`、PATCH 线程、设置与列表查询 |
+| 双语文案 | 五份文案目录（`messages`、`extensionMessages`、`personaMessages`、`projectMessages`、`providerMessages`）逐键比较 en 与 zh-CN：键、类型与函数参数个数一致，没有空串，只有白名单里的词允许两种语言同形 |
 | 后台服务 | 临时 home 启动、并发复用、首页不可用时跳过复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁。另在进程内直接验证 `daemon.ts`：有效记录复用（不启动子进程）、版本/死 PID/短 token/损坏记录/ping 不一致/非 HTML 首页各自回落到启动新服务、子进程不报 READY 或报别家 PID 时失败、启动锁被占时等待持有者、空闲计时在活动时重置并可由 `resume()` 重新开始 |
 | 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
 | 桌面客户端升级 | 离线验证版本和平台选择、异常响应与下载校验、稍后与确认、忙碌保护、替换和失败恢复；打包冒烟禁止请求在线更新源 |
