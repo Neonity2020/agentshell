@@ -13,7 +13,9 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { createApp } from '../../src/server/app'
+import { acquireLock, releaseLock } from '../../src/server/fs'
 import { Hub } from '../../src/server/hub'
+import { directoryIdentity } from '../../src/server/projects'
 import { SessionStore } from '../../src/server/store'
 import {
   createdSessionSchema,
@@ -21,6 +23,7 @@ import {
   projectResponseSchema,
   sessionListSchema,
   sessionMetaSchema,
+  sessionOpenSchema,
   stateResponseSchema,
 } from '../../src/shared/protocol'
 import { fixture } from '../agent/fixture'
@@ -206,6 +209,28 @@ test('a thread with a conflicting project ID is isolated without hiding unrelate
   expect(readFileSync(path, 'utf8')).toBe(bad)
 })
 
+test('a project lock conflict leaves only previously published sessions on disk', async () => {
+  using f = fixture()
+  await using api = service(f)
+  const first = await api.create({ cwd: f.cwd })
+  const dir = join(f.home, 'sessions')
+  const before = readdirSync(dir)
+  const path = join(f.home, 'projects.lock')
+  const lock = acquireLock(path)
+  try {
+    for (const target of [{ projectId: first.projectId }, { cwd: f.cwd }]) {
+      const response = await api.request('sessions', 'POST', target)
+      expect(response.status).toBe(409)
+      expect(readdirSync(dir)).toEqual(before)
+      expect(await response.text()).toContain('project catalog')
+    }
+  } finally {
+    releaseLock(path, lock)
+  }
+  expect((await api.create({ projectId: first.projectId })).projectId).toBe(first.projectId)
+  expect((await api.list()).sessions).toHaveLength(2)
+})
+
 test('a damaged or non-private project catalog is never overwritten', async () => {
   using f = fixture()
   await using api = service(f)
@@ -228,6 +253,127 @@ test('a damaged or non-private project catalog is never overwritten', async () =
     chmodSync(path, 0o600)
   }
   expect((await create()).status).toBe(201)
+})
+
+test('a replaced directory at the original path keeps history readable but rejects writes after restart', async () => {
+  using f = fixture()
+  let id = ''
+  let projectId = ''
+  {
+    await using api = service(f)
+    const thread = await api.create({ cwd: f.cwd, title: 'History' })
+    id = thread.id
+    projectId = thread.projectId ?? ''
+    expect(projectId).toBeString()
+  }
+  const file = join(f.home, 'projects.json')
+  const [legacy] = projectListSchema.shape.projects.parse(JSON.parse(readFileSync(file, 'utf8')))
+  if (!legacy) throw new Error('Missing project.')
+  const withoutDirId = { ...legacy }
+  delete withoutDirId.dirId
+  writeFileSync(file, JSON.stringify([withoutDirId]), { mode: 0o600 })
+  {
+    await using migrating = service(f)
+    const [project] = await migrating.projects()
+    expect(project?.dirId).toMatch(/^\d+:\d+$/)
+    expect(JSON.parse(readFileSync(file, 'utf8'))[0].dirId).toBe(project?.dirId)
+  }
+  const original = join(f.root, 'original')
+  renameSync(f.cwd, original)
+  mkdirSync(f.cwd)
+  expect(directoryIdentity(f.cwd)).not.toBe(directoryIdentity(original))
+  await using api = service(f)
+  const thread = `sessions/${id}`
+  expect((await api.list()).sessions.map((session) => session.id)).toEqual([id])
+  expect((await api.request(thread)).status).toBe(200)
+  expect((await api.request('sessions', 'POST', { projectId })).status).toBe(409)
+  expect((await api.request('sessions', 'POST', { cwd: f.cwd })).status).toBe(409)
+  expect((await api.request(`${thread}/messages`, 'POST', { text: 'hello' })).status).toBe(409)
+  const upload = { text: '', images: [{ mediaType: 'image/png', dataBase64: 'YWJj' }] }
+  expect((await api.request(`${thread}/messages`, 'POST', upload)).status).toBe(409)
+  expect(readdirSync(join(f.home, thread, 'attachments'))).toEqual([])
+  expect(f.provider.requests).toHaveLength(0)
+})
+
+test('a queued follow-up does not start a new turn after the project directory changes', async () => {
+  const gate = Promise.withResolvers<void>()
+  using f = fixture([{ text: 'first', wait: gate.promise }, { text: 'second' }])
+  await using api = service(f)
+  const thread = await api.create({ cwd: f.cwd })
+  const path = `sessions/${thread.id}`
+  expect((await api.request(`${path}/messages`, 'POST', { text: 'first' })).status).toBe(202)
+  for (let i = 0; i < 200 && !f.provider.requests.length; i++) await Bun.sleep(5)
+  expect(f.provider.requests).toHaveLength(1)
+  const queued = await api.request(`${path}/messages`, 'POST', { text: 'second', mode: 'queue' })
+  expect(queued.status).toBe(202)
+  renameSync(f.cwd, join(f.root, 'moved'))
+  mkdirSync(f.cwd)
+  gate.resolve()
+  let open = sessionOpenSchema.parse(await (await api.request(path)).json())
+  for (let i = 0; i < 200 && open.state.busy; i++) {
+    await Bun.sleep(5)
+    open = sessionOpenSchema.parse(await (await api.request(path)).json())
+  }
+  expect(open.state).toMatchObject({
+    turn: 1,
+    busy: false,
+    lastError: 'The project directory is missing or has changed.',
+    followups: [{ text: 'second' }],
+  })
+  expect(f.provider.requests).toHaveLength(1)
+})
+
+test('legacy sessions under Bots are isolated while missing project folders stay readable', async () => {
+  using f = fixture()
+  const bots = join(f.home, 'bots', 'Notes')
+  mkdirSync(bots, { recursive: true })
+  const isolated = await SessionStore.create(f.home, { cwd: f.cwd, model: f.input.model, approvalMode: 'ask' })
+  isolated.release()
+  writeFileSync(
+    join(isolated.dir, 'session.json'),
+    JSON.stringify({ ...isolated.meta, cwd: bots, projectId: undefined }),
+  )
+  const gone = join(f.root, 'gone')
+  mkdirSync(gone)
+  const readable = await SessionStore.create(f.home, { cwd: gone, model: f.input.model, approvalMode: 'ask' })
+  readable.release()
+  writeFileSync(join(readable.dir, 'session.json'), JSON.stringify({ ...readable.meta, projectId: undefined }))
+  renameSync(gone, join(f.root, 'moved-away'))
+  unlinkSync(join(f.home, 'projects.json'))
+  await using api = service(f)
+  const projects = await api.projects()
+  expect(projects).toHaveLength(1)
+  expect(projects[0]).toMatchObject({ cwd: gone, dirId: null })
+  expect((await api.list()).sessions.map((session) => session.id)).toEqual([readable.meta.id])
+  expect((await api.request(`sessions/${isolated.meta.id}`)).status).toBe(409)
+  expect((await api.request(`sessions/${isolated.meta.id}/messages`, 'POST', { text: 'no' })).status).toBe(409)
+  expect((await api.request(`sessions/${readable.meta.id}`)).status).toBe(200)
+  expect((await api.request(`sessions/${readable.meta.id}/messages`, 'POST', { text: 'no' })).status).toBe(409)
+  expect(f.provider.requests).toHaveLength(0)
+})
+
+test('a cached thread whose project ID points to another folder is rejected like a reloaded one', async () => {
+  using f = fixture()
+  const other = join(f.root, 'other')
+  mkdirSync(other)
+  let id = ''
+  {
+    await using api = service(f)
+    const thread = await api.create({ cwd: f.cwd })
+    id = thread.id
+    const file = join(f.home, 'projects.json')
+    const [project] = projectListSchema.shape.projects.parse(JSON.parse(readFileSync(file, 'utf8')))
+    if (!project) throw new Error('Missing project.')
+    writeFileSync(file, JSON.stringify([{ ...project, cwd: other }]), { mode: 0o600 })
+    expect((await api.list()).sessions).toEqual([])
+    expect((await api.request(`sessions/${id}`)).status).toBe(409)
+    expect((await api.request(`sessions/${id}/messages`, 'POST', { text: 'no' })).status).toBe(409)
+  }
+  await using reopened = service(f)
+  expect((await reopened.list()).sessions).toEqual([])
+  expect((await reopened.request(`sessions/${id}`)).status).toBe(409)
+  expect((await reopened.request(`sessions/${id}/messages`, 'POST', { text: 'no' })).status).toBe(409)
+  expect(f.provider.requests).toHaveLength(0)
 })
 
 test('thread metadata broadcasts through state and cannot change during a turn', async () => {

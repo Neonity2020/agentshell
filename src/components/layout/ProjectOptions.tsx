@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../../lib/api'
 import { Language, useMessages } from '../../lib/i18n'
 import { type Notice, noticeText } from '../../lib/messages'
@@ -22,9 +22,18 @@ export function ProjectOptions({ cwd, projects, select, allowName }: Props) {
   const [name, setName] = useState('')
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState<Notice>('')
+  const alive = useRef(true)
+  const attempt = useRef(0)
   const paths = new Map(projects.map((project) => [project.cwd, project]))
   const choices = [...paths.keys()]
   if (lastFolder && !paths.has(lastFolder)) choices.push(lastFolder)
+
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
 
   useEffect(() => {
     const desktop = window.agentShell
@@ -44,17 +53,21 @@ export function ProjectOptions({ cwd, projects, select, allowName }: Props) {
 
   async function choose(path: string) {
     if (saving) return
-    if (!pathParam.safeParse(path).success) return setFailure(t.invalidProjectPath)
+    if (!pathParam.safeParse(path).success) return setFailure({ key: 'invalidProjectPath' })
     const label = name.trim() || undefined
-    if (label && !projectNameSchema.safeParse(label).success) return setFailure(p.invalid)
+    if (label && !projectNameSchema.safeParse(label).success) return setFailure({ key: 'invalidProjectName' })
+    const request = ++attempt.current
     setFailure('')
     setSaving(true)
     try {
-      select(paths.get(path) ?? (await register(path, label)))
+      const project = paths.get(path) ?? (await register(path, label))
+      if (!alive.current || request !== attempt.current) return
+      select(project)
     } catch (error) {
+      if (!alive.current || request !== attempt.current) return
       setFailure(errorMessage(error))
     } finally {
-      setSaving(false)
+      if (alive.current && request === attempt.current) setSaving(false)
     }
   }
 
@@ -62,9 +75,9 @@ export function ProjectOptions({ cwd, projects, select, allowName }: Props) {
     if (saving) return
     try {
       const path = await window.agentShell?.pickFolder()
-      if (path) await choose(path)
+      if (path && alive.current) await choose(path)
     } catch {
-      setFailure(t.pickerError)
+      if (alive.current) setFailure({ key: 'pickerError' })
     }
   }
 

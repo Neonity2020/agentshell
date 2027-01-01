@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
 import { sessionMetaSchema } from '../../src/shared/protocol'
@@ -14,11 +14,22 @@ export async function checkProjects(page: Page, f: ReturnType<typeof fixture>) {
   const picker = page.getByLabel('Choose workspace')
   const message = page.getByRole('textbox', { name: 'Message' })
   const dialog = page.getByRole('dialog')
+  const projectPath = dialog.getByLabel('Project path')
   const name = dialog.getByLabel('Project name')
   const sidebar = page.getByRole('navigation', { name: 'Sessions', exact: true })
   const link = sidebar.getByRole('link', { name: 'First thread' })
   const manage = button('Manage project · Studio')
   const before = f.provider.requests.length
+  await button('New project').click()
+  await projectPath.fill('   ')
+  await projectPath.press('Enter')
+  await dialog.getByRole('alert').waitFor()
+  await projectPath.fill(join(f.root, 'missing-project'))
+  await projectPath.press('Enter')
+  await dialog.getByText('Expected a working directory.').waitFor()
+  assert(!existsSync(join(f.root, 'missing-project')) && !existsSync(join(f.home, 'bots', 'Default')))
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
   await button('New project').click()
   await dialog.getByLabel('Project path').fill(cwd)
   await name.fill('Drafts')
@@ -55,6 +66,29 @@ export async function checkProjects(page: Page, f: ReturnType<typeof fixture>) {
   await search.press('Enter')
   await link.waitFor()
   await message.fill('Keep this draft')
+  const threadPath = new URL(page.url()).pathname
+  const cancelled = join(f.root, 'cancelled project')
+  mkdirSync(cancelled)
+  const release = Promise.withResolvers<void>()
+  await page.route('**/api/projects', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await release.promise
+    await route.continue()
+  })
+  await button('New project').click()
+  await projectPath.fill(cancelled)
+  const posted = page.waitForRequest(
+    (request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/projects',
+  )
+  await dialog.getByRole('button', { name: 'Use path' }).click()
+  await posted
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  release.resolve()
+  await button('cancelled project, 0 threads').waitFor()
+  await page.unroute('**/api/projects')
+  assert.equal(new URL(page.url()).pathname, threadPath)
+  assert.equal(await message.inputValue(), 'Keep this draft')
   await button('Manage thread · First thread').click()
   await button('Archive thread').click()
   await button('Studio, 0 threads').waitFor()

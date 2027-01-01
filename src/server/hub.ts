@@ -136,6 +136,7 @@ export class Hub {
     } else {
       try {
         session.store.check(true)
+        session.store.verifyProject()
       } catch (err) {
         // Only the first request should see the stale cursor. The next open must reload from disk.
         this.sessions.delete(id)

@@ -83,7 +83,13 @@ function WorkspacePicker({ target: { project, bot }, select, bots, projects }: P
           </button>
         ))}
         <small>{t.projects}</small>
-        <ProjectOptions cwd={cwd} projects={projects} select={(project) => choose({ project })} />
+        <ProjectOptions
+          cwd={cwd}
+          projects={projects}
+          select={(project) => {
+            if (picker.current?.open) choose({ project })
+          }}
+        />
       </div>
     </details>
   )

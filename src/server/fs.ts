@@ -79,7 +79,7 @@ export function writeJsonAtomicSync(path: string, value: unknown) {
 }
 
 const owner = z.object({ pid: z.int().positive(), startedAt: z.number() })
-const busy = () => new ApiError('session_busy', 'Another process owns this session.')
+export const lockBusy = (resource = 'session') => new ApiError('session_busy', `Another process owns this ${resource}.`)
 
 // Windows can briefly refuse a rename while another reader or scanner holds the destination.
 function replaceSync(from: string, to: string) {
@@ -98,7 +98,7 @@ function replaceSync(from: string, to: string) {
   }
 }
 
-export function acquireLock(path: string) {
+export function acquireLock(path: string, resource = 'session') {
   const lock = JSON.stringify({ pid: process.pid, startedAt: Date.now() })
   const create = () => writeFileSync(path, lock, { mode: 0o600, flag: 'wx' })
   try {
@@ -110,20 +110,20 @@ export function acquireLock(path: string) {
     try {
       writeFileSync(guard, lock, { mode: 0o600, flag: 'wx' })
     } catch {
-      throw busy()
+      throw lockBusy(resource)
     }
     try {
       const { pid } = owner.parse(JSON.parse(readFileSync(path, 'utf8')))
       try {
         process.kill(pid, 0)
-        throw busy()
+        throw lockBusy(resource)
       } catch (cause) {
-        if (!(cause instanceof Error && 'code' in cause && cause.code === 'ESRCH')) throw busy()
+        if (!(cause instanceof Error && 'code' in cause && cause.code === 'ESRCH')) throw lockBusy(resource)
       }
       unlinkSync(path)
       create()
     } catch {
-      throw busy()
+      throw lockBusy(resource)
     } finally {
       unlinkSync(guard)
     }

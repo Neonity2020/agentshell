@@ -272,6 +272,12 @@ const projectSchema = z.strictObject({
   id: projectIdSchema,
   name: projectNameSchema,
   cwd: pathParam,
+  // Cross-restart directory identity; optional only for catalogs from older versions, null when unverifiable.
+  dirId: z
+    .string()
+    .regex(/^\d+:\d+$/)
+    .nullable()
+    .optional(),
   createdAt: z.int().nonnegative(),
   updatedAt: z.int().nonnegative(),
 })

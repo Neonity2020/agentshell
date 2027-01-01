@@ -11,7 +11,7 @@ import {
   type Stats,
   unlinkSync,
 } from 'node:fs'
-import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, sep } from 'node:path'
 import { z } from 'zod'
 import { addUsage, closeOpenToolCalls } from '../agent/loop'
@@ -36,9 +36,9 @@ import {
   type Usage,
 } from '../shared/protocol'
 import { createRedactor } from './auth'
-import { acquireLock, releaseLock, writeFileAtomic, writeJsonAtomicSync } from './fs'
+import { acquireLock, lockBusy, releaseLock, writeFileAtomic, writeJsonAtomicSync } from './fs'
 import { ApiError } from './http'
-import { getProject, linkProjects, readProjects, registerProject, withProjects } from './projects'
+import { getProject, linkProjects, projectDirMatches, readProjects, registerProject, withProjects } from './projects'
 
 function sessionId(now: Date) {
   const two = (n: number) => String(n).padStart(2, '0')
@@ -61,7 +61,6 @@ const metadata = z.object({
 })
 export type StoredState = z.infer<typeof metadata>
 const changed = () => new ApiError('history_changed', 'The session changed on disk. Reopen it.')
-const busy = () => new ApiError('session_busy', 'Another process owns this session.')
 function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, 'utf8'))
 }
@@ -186,7 +185,6 @@ export class SessionStore {
     const path = projectId ? getProject(readProjects(home), projectId).cwd : cwd
     const target = await workspace(home, path, bot)
     if (projectId && target.cwd !== path) throw new ApiError('conflict', 'The project directory has changed.')
-    await mkdir(dir, { mode: 0o700 })
     const meta: SessionMeta = {
       ...options,
       ...target,
@@ -195,35 +193,42 @@ export class SessionStore {
       createdAt: now.getTime(),
       updatedAt: now.getTime(),
     }
-    await Promise.all([
-      mkdir(join(dir, 'outputs'), { mode: 0o700 }),
-      mkdir(join(dir, 'attachments'), { mode: 0o700 }),
-      mkdir(join(dir, '.state'), { mode: 0o700 }),
-      writeFileAtomic(join(dir, 'transcript.json'), '[]'),
-      writeFileAtomic(join(dir, 'journal.jsonl'), ''),
-    ])
-    const store = new SessionStore(home, dir, meta, redact, {
-      turn: 0,
-      seq: 0,
-      status: 'done',
-      lastContextTokens: 0,
-      totalCostUsd: 0,
-    })
-    store.lock = acquireLock(store.lockPath)
+    await mkdir(dir, { mode: 0o700 })
+    let store: SessionStore | undefined
     try {
-      if (meta.bot) store.saveState(store.state)
+      const setup = await Promise.allSettled([
+        mkdir(join(dir, 'outputs'), { mode: 0o700 }),
+        mkdir(join(dir, 'attachments'), { mode: 0o700 }),
+        mkdir(join(dir, '.state'), { mode: 0o700 }),
+        writeFileAtomic(join(dir, 'transcript.json'), '[]'),
+        writeFileAtomic(join(dir, 'journal.jsonl'), ''),
+      ])
+      const failed = setup.find((result) => result.status === 'rejected')
+      if (failed) throw failed.reason
+      store = new SessionStore(home, dir, meta, redact, {
+        turn: 0,
+        seq: 0,
+        status: 'done',
+        lastContextTokens: 0,
+        totalCostUsd: 0,
+      })
+      store.lock = acquireLock(store.lockPath)
+      const session = store
+      if (meta.bot) session.saveState(session.state)
       else
         withProjects(home, (projects) => {
           const project = projectId
             ? getProject(projects, projectId)
             : registerProject(home, projects, meta.cwd).project
           if (project.cwd !== meta.cwd) throw changed()
+          if (!projectDirMatches(project)) throw new ApiError('conflict', 'The project directory has changed.')
           meta.projectId = project.id
-          store.saveState(store.state)
+          session.saveState(session.state)
         })
       return store
     } catch (err) {
-      store.release()
+      store?.release()
+      if (!existsSync(join(dir, 'session.json'))) await rm(dir, { recursive: true, force: true, maxRetries: 3 })
       throw err
     }
   }
@@ -334,7 +339,7 @@ export class SessionStore {
   }
 
   private requireWriter() {
-    if (!this.lock) throw busy()
+    if (!this.lock) throw lockBusy()
     if (!existsSync(this.lockPath) || readFileSync(this.lockPath, 'utf8') !== this.lock) throw changed()
   }
 
@@ -401,16 +406,25 @@ export class SessionStore {
     this.savedCount = this.transcript.length
   }
 
-  checkThread() {
+  checkThreadError() {
     const { projectId, archived, cwd } = this.meta
-    if (!projectId) return
-    if (archived) throw new ApiError('conflict', 'Restore this thread before sending a message.')
-    try {
-      if (lstatSync(cwd).isDirectory() && realpathSync.native(cwd) === cwd) return
-    } catch {
-      // Missing folders must not prevent opening the thread's history.
-    }
-    throw new ApiError('conflict', 'The project directory is missing or has changed.')
+    if (!projectId) return null
+    if (archived) return 'Restore this thread before sending a message.'
+    const project = readProjects(this.home).find((p) => p.id === projectId && p.cwd === cwd)
+    if (!project || !projectDirMatches(project)) return 'The project directory is missing or has changed.'
+    return null
+  }
+
+  checkThread() {
+    const error = this.checkThreadError()
+    if (error) throw new ApiError('conflict', error)
+  }
+
+  verifyProject() {
+    if (this.meta.bot) return
+    const { projectId, cwd } = this.meta
+    const project = readProjects(this.home).find((p) => p.id === projectId)
+    if (!project || project.cwd !== cwd) throw changed()
   }
 
   validateMessage(text: string, images: string[]) {

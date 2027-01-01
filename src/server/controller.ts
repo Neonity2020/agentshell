@@ -241,7 +241,6 @@ export class SessionController {
     this.active.abort()
     this.changed()
   }
-
   approve(callId: string, decision: 'allow' | 'deny', remember = false) {
     if (this.approval?.callId !== callId || !this.decision || this.stopping)
       throw new ApiError('not_found', 'No pending approval for this tool call.')
@@ -249,7 +248,6 @@ export class SessionController {
     this.decision.resolve(decision === 'allow')
     this.decision = undefined
   }
-
   unqueue(queueId: string): SessionState {
     this.ensureOpen()
     const i = this.pending.findIndex((entry) => entry.queueId === queueId)
@@ -261,7 +259,6 @@ export class SessionController {
     this.emit({ type: 'unqueued', queueId, state, at: Date.now() })
     return state
   }
-
   send(text: string, images: QueuedEntry['images'] = [], mode: 'steer' | 'queue' = 'steer'): SendResult {
     this.ensureOpen()
     if (this.undoing) throw new ApiError('session_busy', 'Undo in progress.')
@@ -282,7 +279,6 @@ export class SessionController {
     this.settled = this.dispatch({ text, images }, this.settled)
     return { queued: false }
   }
-
   private takeSteers() {
     if (!this.steers.size) return []
     const selected = this.pending.filter((entry) => this.steers.has(entry.queueId))
@@ -303,13 +299,17 @@ export class SessionController {
         const status = await this.run(next, active.signal)
         if (this.active !== active) return status
         await setImmediate()
-        const following = this.pending.shift()
-        if (!following) {
+        const following = this.pending[0]
+        const error = following ? this.store.checkThreadError() : null
+        if (!following || error) {
+          this.lastError = error ?? this.lastError
+          if (error) this.broadcast({ type: 'error', message: error, at: Date.now() })
           this.active = undefined
           this.phase = 'idle'
           this.changed()
           return status
         }
+        this.pending.shift()
         this.steers.delete(following.queueId)
         this.projectQueue()
         next = following

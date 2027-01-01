@@ -59,7 +59,7 @@ export function ProjectManager({
 
   function rename() {
     const name = projectNameSchema.safeParse(value)
-    if (!name.success) return setError(p.invalid)
+    if (!name.success) return setError({ key: 'invalidProjectName' })
     void save(
       thread
         ? updateThread(thread.id, { title: name.data })

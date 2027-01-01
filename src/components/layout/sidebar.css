@@ -19,13 +19,13 @@
   gap: 0;
 }
 .project-heading button {
-  padding: 7px 5px;
+  padding: calc(var(--gap) - 1px) calc(var(--gap) / 2 + 1px);
 }
 .project-heading button:where(:first-child) {
   min-width: 0;
   flex: 1;
-  gap: 6px;
-  padding-left: 9px;
+  gap: calc(var(--gap) * 0.75);
+  padding-left: calc(var(--gap) + 1px);
 }
 .project > button,
 .project-heading > button:where(:first-child) {
