@@ -112,7 +112,7 @@
 | 项 | 选型 | 版本 / 约束 |
 |---|---|---|
 | 运行时 & 包管理 | **Bun** | >= 1.5（`Bun.spawn`、`Bun.file`、`Bun.Glob`、`Bun.write`、`bun:test`） |
-| 语言 | TypeScript | strict，`noUncheckedIndexedAccess`，`noImplicitOverride` |
+| 语言 | TypeScript | strict，`noUncheckedIndexedAccess`，`noImplicitOverride`；`tsc --noEmit` 覆盖 `src`、`tests`、`scripts`、`evals`、`desktop`，桌面主进程不留在类型检查之外 |
 | 前端 | React 19 + **TanStack Router**（纯客户端 SPA） | `@tanstack/react-router` ^1.172 + `@tanstack/router-plugin` 文件路由；Vite 8 只做构建和开发服务器 |
 | 服务端 | **`Bun.serve`**（`src/server/`），不依赖 Web 框架 | 一个 Bun 进程掌管监听；`src/server/router.ts` 是自带的小型路径路由；SSE 直接返回带 `ReadableStream` 的 `Response` |
 | 数据请求缓存 | TanStack Query | 仅用于会话列表 / 设置等非流式数据；对话流不走 Query |
@@ -160,7 +160,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "desktop": "bun run build && electron desktop/main.js",
+    "desktop": "bun run build && electron desktop/main.ts",
     "package:win": "bun run build && bun run scripts/package-windows.ts",
     "package:mac": "bun run build && bun run scripts/package-macos.ts",
     "smoke:desktop": "bun run build && bun run tests/ui/desktop.ts",
@@ -312,7 +312,7 @@ agentshell/
 │   ├── server/projects.test.ts   # 项目持久化、迁移和线程管理
 │   ├── ui/providers.ts           # 浏览器冒烟测试中的第三方模型设置流程
 │   ├── agent/  server/  lib/  ui/
-├── desktop/                       # main.js + preload.js + update.ts + install.ts + 图标和签名权限
+├── desktop/                       # main.ts + preload.js + update.ts + install.ts + 图标和签名权限
 └── evals/                         # M6：run.ts + tasks.ts（固定任务与断言）
 ```
 
@@ -1144,7 +1144,9 @@ interface Checkpoint { turn: number; commit: string; at: number }
 
 TanStack Router 的文件路由，纯客户端（`createBrowserHistory`）：`src/routes/__root.tsx`、`index.tsx`、`s.$sessionId.tsx`、`settings.tsx`、`settings.persona.tsx`；路由树由 `@tanstack/router-plugin` 生成到 `src/routeTree.gen.ts`。API 不在这里——见 `src/server/routes/`。
 
-桌面模式通过 `bun run desktop` 启动，Electron 仅作开发依赖。主进程强制单实例锁（二次启动恢复并聚焦现有窗口），
+桌面模式通过 `bun run desktop` 启动，Electron 仅作开发依赖。主进程源码是 `desktop/main.ts`，开发态由 Electron 45 内置的
+Node 24 擦除类型后直接运行（只用可擦除语法，`import type` 区分类型导入）；打包时仍由 `Bun.build` 输出
+`resources/app/main.js`。主进程强制单实例锁（二次启动恢复并聚焦现有窗口），
 启动 `bun src/server/main.ts --background`，校验 READY 后加载页面。
 窗口行为对齐 Freehand：关闭窗口（`×` / `Cmd/Ctrl+W`）仅隐藏到 Dock/系统托盘以保持后台任务运行，
 点击 Dock 图标（`activate`）或托盘菜单可恢复窗口。普通退出（`Cmd/Ctrl+Q` / 菜单 `Quit AgentShell`）不终止后台服务；

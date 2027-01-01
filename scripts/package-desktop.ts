@@ -54,7 +54,7 @@ export async function buildResources(resources: string) {
 
   const appDir = join(resources, 'app')
   const mainBuild = await Bun.build({
-    entrypoints: [join(root, 'desktop', 'main.js')],
+    entrypoints: [join(root, 'desktop', 'main.ts')],
     outdir: appDir,
     target: 'node',
     format: 'esm',

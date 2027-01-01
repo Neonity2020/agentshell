@@ -20,7 +20,7 @@
 
 ### 0.1 打包后的资源布局
 
-桌面主进程 `desktop/main.js` 在 `app.isPackaged === true` 时只认 `process.resourcesPath`，不再读仓库目录、`node_modules` 或全局 Bun：
+桌面主进程 `desktop/main.ts` 在 `app.isPackaged === true` 时只认 `process.resourcesPath`，不再读仓库目录、`node_modules` 或全局 Bun：
 
 ```
 <安装位置>/resources/                 macOS: AgentShell.app/Contents/Resources/
@@ -40,7 +40,7 @@
     └── bun.exe / bun                 Bun 运行时（Windows 带 .exe，macOS 无后缀且 chmod +x）
 ```
 
-对应 `desktop/main.js` 中的路径：
+对应 `desktop/main.ts` 中的路径：
 
 - `entry = resources/server/main.js`
 - `staticDir = resources/web`，启动服务时强制注入 `AGENTSHELL_STATIC_DIR`，不信任外部值
@@ -103,7 +103,7 @@ zip 用系统自带 `C:\Windows\System32\tar.exe -a -c -f ...` 生成（bsdtar �
 4. 把 `dist/` 复制到 `resources/web/`。
 5. `Bun.build` 打包两个入口：
    - `src/server/main.ts` → `resources/server/main.js`，`target: 'bun'`
-   - `desktop/main.js` → `resources/app/main.js`，`target: 'node'`、`format: 'esm'`、`external: ['electron']`
+   - `desktop/main.ts` → `resources/app/main.js`，`target: 'node'`、`format: 'esm'`、`external: ['electron']`
 6. 写 `resources/app/package.json`（`type: module, main: main.js`），复制 `preload.js → preload.cjs`、`icon.png`。
 7. `png-to-ico` 生成 `icon.ico`；`rcedit` 写入 exe 图标、FileVersion/ProductVersion、ProductName、FileDescription 等资源管理器可见信息。
 8. 复制当前 Bun 可执行文件（`process.execPath`）到 `resources/runtime/bun.exe`。

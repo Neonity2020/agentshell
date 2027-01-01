@@ -12,17 +12,41 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { promisify } from 'node:util'
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, nativeImage, screen, shell, Tray } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  type BrowserWindowConstructorOptions,
+  dialog,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+  ipcMain,
+  Menu,
+  type MenuItemConstructorOptions,
+  type MessageBoxOptions,
+  Notification,
+  nativeImage,
+  screen,
+  shell,
+  Tray,
+} from 'electron'
 import { z } from 'zod'
 import { localeNames, messages } from '../src/lib/messages.ts'
 import { parseReady } from '../src/server/ready.ts'
-import { localeSchema, MAX_BODY, pingSchema, sessionIdSchema, sessionListSchema } from '../src/shared/protocol.ts'
+import {
+  type Locale,
+  localeSchema,
+  MAX_BODY,
+  pingSchema,
+  sessionIdSchema,
+  sessionListSchema,
+} from '../src/shared/protocol.ts'
 import {
   checkForUpdate,
   confirmAndInstallUpdate,
   downloadUpdate,
   isUpdateEnabled,
   UPDATE_INTERVAL_MS,
+  type VerifiedUpdate,
 } from './update.ts'
 
 const isMac = process.platform === 'darwin'
@@ -42,7 +66,7 @@ const webPreferences = { nodeIntegration: false, contextIsolation: true, sandbox
 const defaultBounds = { width: 1280, height: 840 }
 
 // A replacement daemon can choose a different port, which changes the renderer's storage origin.
-const drafts = new Map()
+const drafts = new Map<string, string>()
 const draftId = z.union([z.literal('new'), sessionIdSchema])
 const draftText = z.string().max(MAX_BODY)
 const folderSchema = z.string().refine((value) => !value.includes('\0'))
@@ -58,25 +82,71 @@ const desktopStateSchema = z.strictObject({
   locale: localeSchema.optional().catch(undefined),
   lastFolder: folderSchema.min(1).optional(),
 })
+type DesktopState = z.infer<typeof desktopStateSchema>
+type Bounds = { x?: number; y?: number; width: number; height: number }
 
-let win
-let tray
-let server
+interface Server {
+  url: string
+  port: number
+  pid: number
+  version: string
+  origin: string
+  token: string | null
+}
+
+type Timer = ReturnType<typeof setTimeout>
+// Roles whose label comes from the localized native menu texts.
+type MenuRole =
+  | 'about'
+  | 'services'
+  | 'hide'
+  | 'hideOthers'
+  | 'unhide'
+  | 'undo'
+  | 'redo'
+  | 'cut'
+  | 'copy'
+  | 'paste'
+  | 'pasteAndMatchStyle'
+  | 'delete'
+  | 'selectAll'
+  | 'showSubstitutions'
+  | 'toggleSmartQuotes'
+  | 'toggleSmartDashes'
+  | 'toggleTextReplacement'
+  | 'startSpeaking'
+  | 'stopSpeaking'
+  | 'reload'
+  | 'forceReload'
+  | 'resetZoom'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'minimize'
+  | 'zoom'
+
+let win: BrowserWindow | undefined
+let tray: Tray | undefined
+let server: Server | undefined
 let failures = 0
 let quitting = false
-let boundsTimer
-let healthTimer
+let boundsTimer: Timer | undefined
+let healthTimer: Timer | undefined
 let checking = false
-let updateTimer
-let updateWork
-let pendingUpdate
-let dismissedVersion
+let updateTimer: Timer | undefined
+let updateWork: Promise<void> | undefined
+let pendingUpdate: VerifiedUpdate | undefined
+let dismissedVersion: string | undefined
 let upgrading = false
-let desktopState = {}
+let desktopState: DesktopState = {}
 
 const statePath = () => join(app.getPath('userData'), 'desktop-state.json')
 
-function loadState() {
+/** A signal proves a process is alive; errno is the only way to tell a dead one apart. */
+function errno(error: unknown) {
+  return error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
+}
+
+function loadState(): DesktopState {
   try {
     const raw = JSON.parse(readFileSync(statePath(), 'utf8'))
     const parsed = desktopStateSchema.safeParse(raw)
@@ -99,7 +169,7 @@ function saveState() {
   }
 }
 
-function visibleBounds(bounds) {
+function visibleBounds(bounds: z.infer<typeof boundsSchema> | undefined): Bounds {
   if (!bounds) return defaultBounds
   const visible = screen.getAllDisplays().some(({ workArea }) => {
     const overlapX = Math.min(bounds.x + bounds.width, workArea.x + workArea.width) - Math.max(bounds.x, workArea.x)
@@ -124,13 +194,13 @@ function scheduleBoundsSave() {
   boundsTimer = setTimeout(persistBounds, 250)
 }
 
-function existingFolder(path) {
+function existingFolder(path: string | undefined) {
   if (!path) return undefined
   try {
     const cwd = realpathSync(path)
     const home = realpathSync(process.env.AGENTSHELL_HOME ?? join(homedir(), '.agentshell'))
     const bots = join(home, 'bots')
-    const fold = (value) => (isWindows ? value.toLowerCase() : value)
+    const fold = (value: string) => (isWindows ? value.toLowerCase() : value)
     const target = fold(cwd)
     const botsRoot = fold(bots)
     if (target === botsRoot || target.startsWith(botsRoot + sep)) return undefined
@@ -147,37 +217,37 @@ function showWindow() {
   win.focus()
 }
 
-function sendCommand(command) {
+function sendCommand(command: string) {
   if (!win || win.isDestroyed()) return
   showWindow()
   const current = URL.parse(win.webContents.getURL())
   if (current?.origin === server?.origin) win.webContents.send('command', command)
 }
 
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-async function processAlive(pid) {
+async function processAlive(pid: number) {
   try {
     process.kill(pid, 0)
     return true
   } catch (error) {
-    return error.code !== 'ESRCH'
+    return errno(error) !== 'ESRCH'
   }
 }
 
-async function stopServerProcess(pid) {
+async function stopServerProcess(pid: number | undefined) {
   if (!pid) return
   if (isWindows) {
     // Windows has no SIGTERM delivery to detached console-less processes; kill the whole tree so tool children die too.
     const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
-    await new Promise((resolve) => {
+    await new Promise<void>((resolve) => {
       execFile(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve())
     })
   } else {
     try {
       process.kill(pid, 'SIGTERM')
     } catch (error) {
-      if (error.code === 'ESRCH') return
+      if (errno(error) === 'ESRCH') return
     }
   }
   const deadline = Date.now() + 3000
@@ -188,11 +258,11 @@ async function stopServerProcess(pid) {
   try {
     process.kill(pid, 'SIGKILL')
   } catch (error) {
-    if (error.code !== 'ESRCH') console.warn('Could not stop the local server.')
+    if (errno(error) !== 'ESRCH') console.warn('Could not stop the local server.')
   }
 }
 
-async function connect() {
+async function connect(window: BrowserWindow) {
   const { stdout } = await promisify(execFile)(bunExecutable, [entry, '--background'], {
     cwd: packaged ? process.resourcesPath : root,
     env: { ...process.env, AGENTSHELL_STATIC_DIR: staticDir },
@@ -204,19 +274,20 @@ async function connect() {
   const ready = parseReady(stdout.trim())
   if (!ready) throw new Error('Invalid server announcement.')
   const url = new URL(ready.url)
-  const previous = URL.parse(win.webContents.getURL())
+  const previous = URL.parse(window.webContents.getURL())
   if (previous && previous.origin === server?.origin) url.pathname = previous.pathname
   server = { ...ready, origin: url.origin, token: url.searchParams.get('token') }
-  await win.loadURL(url.href)
+  await window.loadURL(url.href)
   failures = 0
 }
 
 async function restartServer() {
-  if (checking) return
+  if (checking || !win) return
+  const window = win
   checking = true
   try {
     await stopServerProcess(server?.pid)
-    await connect()
+    await connect(window)
     showWindow()
   } finally {
     checking = false
@@ -230,44 +301,46 @@ async function quitCompletely() {
 }
 
 async function checkHealth() {
-  if (checking) return
+  if (checking || !win || !server) return
+  const window = win
+  const active = server
   checking = true
   try {
     try {
-      const ping = await fetch(`${server.origin}/api/ping`, { signal: AbortSignal.timeout(5000), redirect: 'error' })
+      const ping = await fetch(`${active.origin}/api/ping`, { signal: AbortSignal.timeout(5000), redirect: 'error' })
       if (!ping.ok) throw new Error('Ping failed.')
       const { version } = pingSchema.parse(await ping.json())
       // Another instance can take the same port and version with a new token.
-      process.kill(server.pid, 0)
+      process.kill(active.pid, 0)
       failures = 0
-      if (version === server.version) return
+      if (version === active.version) return
     } catch {
       if (++failures < 2) return
     }
     try {
-      process.kill(server.pid, 0)
-      const list = await fetch(`${server.origin}/api/sessions?limit=${Number.MAX_SAFE_INTEGER}`, {
+      process.kill(active.pid, 0)
+      const list = await fetch(`${active.origin}/api/sessions?limit=${Number.MAX_SAFE_INTEGER}`, {
         signal: AbortSignal.timeout(5000),
         redirect: 'error',
-        headers: { authorization: `Bearer ${server.token}` },
+        headers: { authorization: `Bearer ${active.token}` },
       })
       if (!list.ok || sessionListSchema.parse(await list.json()).sessions.some((s) => s.busy)) return
     } catch (error) {
       // A dead process has no work to interrupt. Leave an unresponsive live instance alone.
-      if (error.code !== 'ESRCH') return
+      if (errno(error) !== 'ESRCH') return
     }
-    await connect()
+    await connect(window)
   } finally {
     checking = false
   }
 }
 
-function updateDialog(options) {
+function updateDialog(options: MessageBoxOptions) {
   if (!win || win.isDestroyed()) return dialog.showMessageBox(options)
   return dialog.showMessageBox(win, options)
 }
 
-async function showUpdateMessage(options) {
+async function showUpdateMessage(options: MessageBoxOptions) {
   try {
     await updateDialog(options)
   } catch {
@@ -277,21 +350,22 @@ async function showUpdateMessage(options) {
 
 async function serverIdle() {
   if (!server) return false
+  const active = server
   try {
-    process.kill(server.pid, 0)
+    process.kill(active.pid, 0)
   } catch (error) {
-    return error.code === 'ESRCH'
+    return errno(error) === 'ESRCH'
   }
   try {
-    const ping = await fetch(`${server.origin}/api/ping`, {
+    const ping = await fetch(`${active.origin}/api/ping`, {
       signal: AbortSignal.timeout(5000),
       redirect: 'error',
     })
-    if (!ping.ok || pingSchema.parse(await ping.json()).version !== server.version) return false
-    const list = await fetch(`${server.origin}/api/sessions?limit=${Number.MAX_SAFE_INTEGER}`, {
+    if (!ping.ok || pingSchema.parse(await ping.json()).version !== active.version) return false
+    const list = await fetch(`${active.origin}/api/sessions?limit=${Number.MAX_SAFE_INTEGER}`, {
       signal: AbortSignal.timeout(5000),
       redirect: 'error',
-      headers: { authorization: `Bearer ${server.token}` },
+      headers: { authorization: `Bearer ${active.token}` },
     })
     if (!list.ok) return false
     return !sessionListSchema.parse(await list.json()).sessions.some((session) => session.busy)
@@ -300,8 +374,8 @@ async function serverIdle() {
   }
 }
 
-function startInstaller(args) {
-  return new Promise((resolve, reject) => {
+function startInstaller(args: string[]) {
+  return new Promise<void>((resolve, reject) => {
     const runtime = join(process.resourcesPath, 'runtime', isWindows ? 'bun.exe' : 'bun')
     const script = join(process.resourcesPath, 'server', 'install.js')
     if (!existsSync(runtime) || !existsSync(script)) {
@@ -322,9 +396,9 @@ function startInstaller(args) {
   })
 }
 
-async function offerAndInstall(update) {
+async function offerAndInstall(update: VerifiedUpdate) {
   const t = messages[currentLocale()].native.update
-  let result
+  let result: Awaited<ReturnType<typeof confirmAndInstallUpdate>>
   try {
     result = await confirmAndInstallUpdate({
       update,
@@ -378,7 +452,7 @@ async function offerAndInstall(update) {
   app.quit()
 }
 
-async function checkForUpdates({ manual = false } = {}) {
+async function checkForUpdates({ manual = false }: { manual?: boolean } = {}) {
   if (!isUpdateEnabled({ packaged, platform: process.platform, arch: process.arch, env: process.env })) return
   if (updateWork) return updateWork
   updateWork = (async () => {
@@ -432,16 +506,17 @@ async function checkForUpdates({ manual = false } = {}) {
   return updateWork
 }
 
-function trusted(event) {
+function trusted(event: IpcMainEvent | IpcMainInvokeEvent) {
+  if (!win || win.isDestroyed()) return false
   const frame = event.senderFrame
   return frame && !frame.detached && frame === win.webContents.mainFrame && frame.origin === server?.origin
 }
 
-function currentLocale() {
+function currentLocale(): Locale {
   return desktopState.locale ?? (/^zh(?:-|$)/i.test(app.getLocale()) ? 'zh-CN' : 'en')
 }
 
-function setLocale(locale) {
+function setLocale(locale: Locale) {
   desktopState.locale = locale
   saveState()
   buildMenu()
@@ -452,11 +527,11 @@ function setLocale(locale) {
 function buildMenu() {
   const locale = currentLocale()
   const { native: t, newBotChat } = messages[locale]
-  const action = (role) => ({ role, label: t[role] })
+  const action = (role: MenuRole): MenuItemConstructorOptions => ({ role, label: t[role] })
   const restart = () => void restartServer().catch(() => console.warn('Could not restart AgentShell.'))
   const quitAll = () => void quitCompletely()
   const checkUpdates = () => void checkForUpdates({ manual: true })
-  const template = [
+  const template: MenuItemConstructorOptions[] = [
     ...(isMac
       ? [
           {
@@ -464,15 +539,15 @@ function buildMenu() {
             submenu: [
               action('about'),
               { label: t.update.check, click: checkUpdates },
-              { type: 'separator' },
+              { type: 'separator' as const },
               { label: t.settings, accelerator: 'CmdOrCtrl+,', click: () => sendCommand('settings') },
-              { type: 'separator' },
+              { type: 'separator' as const },
               action('services'),
-              { type: 'separator' },
+              { type: 'separator' as const },
               action('hide'),
               action('hideOthers'),
               action('unhide'),
-              { type: 'separator' },
+              { type: 'separator' as const },
               { label: t.quit, accelerator: 'CmdOrCtrl+Q', click: () => app.quit() },
               { label: t.quitAll, accelerator: 'CmdOrCtrl+Shift+Q', click: quitAll },
             ],
@@ -490,7 +565,7 @@ function buildMenu() {
         ...(!isMac
           ? [
               { label: t.settings, accelerator: 'CmdOrCtrl+,', click: () => sendCommand('settings') },
-              { type: 'separator' },
+              { type: 'separator' as const },
             ]
           : []),
         { label: t.closeWindow, accelerator: 'CmdOrCtrl+W', click: () => win?.hide() },
@@ -513,16 +588,16 @@ function buildMenu() {
         action('paste'),
         ...(isMac ? [action('pasteAndMatchStyle')] : []),
         action('delete'),
-        ...(!isMac ? [{ type: 'separator' }] : []),
+        ...(!isMac ? [{ type: 'separator' as const }] : []),
         action('selectAll'),
         ...(isMac
           ? [
-              { type: 'separator' },
+              { type: 'separator' as const },
               {
                 label: t.substitutions,
                 submenu: [
                   action('showSubstitutions'),
-                  { type: 'separator' },
+                  { type: 'separator' as const },
                   action('toggleSmartQuotes'),
                   action('toggleSmartDashes'),
                   action('toggleTextReplacement'),
@@ -543,7 +618,7 @@ function buildMenu() {
         {
           label: messages[locale].language,
           submenu: localeSchema.options.map((value) => ({
-            type: 'radio',
+            type: 'radio' as const,
             label: localeNames[value],
             checked: value === locale,
             click: () => setLocale(value),
@@ -607,27 +682,28 @@ function buildMenu() {
 }
 
 function registerIpc() {
-  ipcMain.on('get-locale', (event) => {
+  ipcMain.on('get-locale', (event: IpcMainEvent) => {
     if (trusted(event)) event.sender.send('locale', currentLocale())
   })
-  ipcMain.on('set-locale', (event, raw) => {
+  ipcMain.on('set-locale', (event: IpcMainEvent, raw: unknown) => {
     if (!trusted(event)) return
     const locale = localeSchema.safeParse(raw).data
     if (locale) setLocale(locale)
   })
-  ipcMain.handle('pick-folder', async (event) => {
-    if (!trusted(event)) return
-    const result = await dialog.showOpenDialog(win, {
+  ipcMain.handle('pick-folder', async (event: IpcMainInvokeEvent) => {
+    const window = win
+    if (!trusted(event) || !window) return
+    const result = await dialog.showOpenDialog(window, {
       title: messages[currentLocale()].native.openFolder,
       properties: isMac ? ['openDirectory', 'createDirectory'] : ['openDirectory'],
     })
     if (!result.canceled) return result.filePaths[0]
   })
-  ipcMain.handle('last-folder', (event) => {
+  ipcMain.handle('last-folder', (event: IpcMainInvokeEvent) => {
     if (!trusted(event)) return
     return existingFolder(desktopState.lastFolder)
   })
-  ipcMain.on('remember-folder', (event, raw) => {
+  ipcMain.on('remember-folder', (event: IpcMainEvent, raw: unknown) => {
     if (!trusted(event)) return
     const parsed = folderSchema.safeParse(raw)
     if (!parsed.success) return
@@ -641,17 +717,21 @@ function registerIpc() {
     }
     saveState()
   })
-  ipcMain.handle('read-draft', (event, id) => {
-    if (trusted(event) && draftId.safeParse(id).success) return drafts.get(id)
+  ipcMain.handle('read-draft', (event: IpcMainInvokeEvent, id: unknown) => {
+    const key = draftId.safeParse(id)
+    if (trusted(event) && key.success) return drafts.get(key.data)
   })
-  ipcMain.on('save-draft', (event, id, text, expected) => {
-    if (!trusted(event) || !draftId.safeParse(id).success || !draftText.safeParse(text).success) return
-    if (expected !== undefined && drafts.get(id) !== expected) return
-    if (text) drafts.set(id, text)
-    else drafts.delete(id)
+  ipcMain.on('save-draft', (event: IpcMainEvent, id: unknown, text: unknown, expected: unknown) => {
+    if (!trusted(event)) return
+    const key = draftId.safeParse(id)
+    const value = draftText.safeParse(text)
+    if (!key.success || !value.success) return
+    if (expected !== undefined && drafts.get(key.data) !== expected) return
+    if (value.data) drafts.set(key.data, value.data)
+    else drafts.delete(key.data)
   })
-  ipcMain.on('notify', (event, value) => {
-    if (!trusted(event) || win.isFocused() || !Notification.isSupported()) return
+  ipcMain.on('notify', (event: IpcMainEvent, value: unknown) => {
+    if (!trusted(event) || !win || win.isFocused() || !Notification.isSupported()) return
     const kind = z.enum(['approval', 'done', 'error']).safeParse(value).data
     if (!kind) return
     const body = messages[currentLocale()].native.notification
@@ -659,16 +739,19 @@ function registerIpc() {
     notification.on('click', showWindow)
     notification.show()
   })
-  ipcMain.on('attention', (event) => {
-    if (trusted(event) && !win.isFocused()) win.flashFrame(true)
+  ipcMain.on('attention', (event: IpcMainEvent) => {
+    if (trusted(event) && win && !win.isFocused()) win.flashFrame(true)
   })
 }
 
 async function openWindow() {
   desktopState = loadState()
-  if (isMac) app.dock.setIcon(icon)
+  if (isMac) app.dock?.setIcon(icon)
   const bounds = visibleBounds(desktopState.bounds)
-  win = new BrowserWindow({
+  const chrome: BrowserWindowConstructorOptions = isMac
+    ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 } }
+    : {}
+  const window = new BrowserWindow({
     title: 'AgentShell',
     ...bounds,
     minWidth: 760,
@@ -676,36 +759,38 @@ async function openWindow() {
     backgroundColor: '#141517',
     icon,
     show: false,
-    ...(isMac ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 } } : {}),
+    ...chrome,
     webPreferences: { ...webPreferences, preload },
   })
-  if (desktopState.bounds?.maximized) win.maximize()
-  win.on('resize', scheduleBoundsSave)
-  win.on('move', scheduleBoundsSave)
-  win.on('maximize', scheduleBoundsSave)
-  win.on('unmaximize', scheduleBoundsSave)
-  win.on('close', (event) => {
+  win = window
+  if (desktopState.bounds?.maximized) window.maximize()
+  window.on('resize', scheduleBoundsSave)
+  window.on('move', scheduleBoundsSave)
+  window.on('maximize', scheduleBoundsSave)
+  window.on('unmaximize', scheduleBoundsSave)
+  window.on('close', (event) => {
     clearTimeout(boundsTimer)
     persistBounds()
     if (!quitting) {
       event.preventDefault()
-      win.hide()
+      window.hide()
     }
   })
-  win.webContents.on('will-navigate', (event) => event.preventDefault())
-  win.webContents.on('will-redirect', (event) => event.preventDefault())
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  window.webContents.on('will-navigate', (event) => event.preventDefault())
+  window.webContents.on('will-redirect', (event) => event.preventDefault())
+  window.webContents.setWindowOpenHandler(({ url }) => {
     const link = URL.parse(url)
-    if (link?.origin === server.origin && /^\/api\/sessions\/[\da-f-]+\/file$/.test(link.pathname))
+    const origin = server?.origin
+    if (origin && link?.origin === origin && /^\/api\/sessions\/[\da-f-]+\/file$/.test(link.pathname))
       return { action: 'allow', overrideBrowserWindowOptions: { webPreferences } }
-    if (link && link.origin !== server.origin && ['http:', 'https:'].includes(link.protocol))
+    if (origin && link && link.origin !== origin && ['http:', 'https:'].includes(link.protocol))
       void shell.openExternal(link.href).catch(() => console.warn('Could not open the external link.'))
     return { action: 'deny' }
   })
-  win.on('focus', () => win.flashFrame(false))
+  window.on('focus', () => window.flashFrame(false))
   buildMenu()
-  await connect()
-  win.show()
+  await connect(window)
+  window.show()
   clearInterval(healthTimer)
   healthTimer = setInterval(() => {
     checkHealth().catch(() => console.warn('Could not reconnect to AgentShell.'))

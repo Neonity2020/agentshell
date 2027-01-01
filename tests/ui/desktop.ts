@@ -23,7 +23,7 @@ mkdirSync(userData)
 writeFileSync(desktopStateFile, JSON.stringify({ locale: 'unsupported', lastFolder: f.root }), { mode: 0o600 })
 const launch = () =>
   _electron.launch({
-    args: ['desktop/main.js', `--user-data-dir=${userData}`],
+    args: ['desktop/main.ts', `--user-data-dir=${userData}`],
     env: {
       ...process.env,
       PATH: process.env.PATH ?? '',
