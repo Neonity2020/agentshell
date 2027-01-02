@@ -1,6 +1,10 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.27 · 状态：turn 费用上限（预算守卫）
+> 版本：v1.28 · 状态：长期记忆
+>
+> **v1.28**：新增跨会话长期记忆：`memory` 工具把笔记按 `global`、`bot`、`project` 三个作用域写入
+> `$AGENTSHELL_HOME/memory/` 的 Markdown 文件；每轮开始时把非空作用域以 `<memory>` 块追加在 context 的
+> `</agents-md>` 之后，没有笔记时不出现。六个内置工具、事件 type 与接口路径不变。见 §6.1、§7.5、§8.3。
 >
 > **v1.27**：`runTurn` 新增宿主钩子 `deps.shouldStop(stats)`，每个 step 的模型调用前询问一次，返回非空原因就以
 > `error` 结束本 turn，并先发一条 `error` 事件（`code: 'stopped'`）。`config.json` 的 `maxCostUsd` 由此生效：
