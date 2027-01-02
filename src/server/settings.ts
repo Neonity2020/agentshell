@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import {
@@ -70,6 +71,30 @@ function providerOrigin(name: string, config: ProviderConfig | undefined): strin
   } catch {
     return undefined
   }
+}
+
+function realpathOrNull(path: string) {
+  try {
+    return realpathSync(path)
+  } catch {
+    return null
+  }
+}
+
+// Settings name workspaces by path, but a linked or differently written path must still select the intended policy.
+function shellAccessFor(
+  configured: Record<string, 'workspace' | 'disabled' | 'full'> | undefined,
+  cwd: string,
+): 'workspace' | 'disabled' | 'full' {
+  if (!configured) return 'workspace'
+  const direct = configured[cwd]
+  if (direct) return direct
+  const canonical = realpathOrNull(cwd)
+  if (!canonical) return 'workspace'
+  for (const [path, access] of Object.entries(configured)) {
+    if (realpathOrNull(path) === canonical) return access
+  }
+  return 'workspace'
 }
 
 const personasSchema = z
@@ -341,7 +366,7 @@ export class SettingsStore {
       pricing: this.config.pricing,
       maxCostUsd: this.config.maxCostUsd,
       runLimits: this.config.runLimits,
-      shellAccess: this.config.workspaceShell?.[store.meta.cwd] ?? ('workspace' as const),
+      shellAccess: shellAccessFor(this.config.workspaceShell, store.meta.cwd),
     }
   }
 }

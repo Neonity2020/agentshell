@@ -1571,7 +1571,7 @@ M4 右侧面板按需打开。点击本地文件链接或输入路径预览文�
 
 文件工具的读写路径限定在工作区；当前会话的 outputs/ 与 attachments/ 只读，AgentShell 私有 home（当前 Bot 工作区除外）不可通过文件工具访问。
 
-`config.json` 的可选 `workspaceShell` 为以规范化绝对工作区路径为键的字典，值为 `workspace`（默认）、`disabled` 或 `full`。默认模式在 Linux 使用系统 bubblewrap（/usr/bin/bwrap），在 macOS 使用 sandbox-exec；仅工作区及隔离临时目录可写，系统运行时目录只读，网络关闭，环境变量采用白名单。不可用或启动失败即拒绝，不降级；Windows 默认拒绝 shell（没有已实现的 OS 沙箱）。`full` 是用户明确配置的可信工作区逃生口，仍保留审批并以当前用户权限执行，不提供 OS 隔离；`disabled` 无条件拒绝 shell。MCP 扩展属于独立信任边界，不由 shell 沙箱包裹。
+`config.json` 的可选 `workspaceShell` 为以绝对工作区路径为键的字典（相对路径与非法值使配置校验失败），值为 `workspace`（默认）、`disabled` 或 `full`；匹配时先比字符串再比真实路径，符号链接别名同样命中，未命中一律按 `workspace`。默认模式在 Linux 使用系统 bubblewrap（/usr/bin/bwrap），在 macOS 使用 sandbox-exec；仅工作区及隔离临时目录可写，系统运行时目录只读，网络关闭，环境变量采用白名单。不可用或启动失败即拒绝，不降级；Windows 默认拒绝 shell（没有已实现的 OS 沙箱）。`full` 是用户明确配置的可信工作区逃生口，仍保留审批并以当前用户权限执行，不提供 OS 隔离；`disabled` 无条件拒绝 shell。MCP 扩展属于独立信任边界，不由 shell 沙箱包裹。
 
 macOS 工作区沙箱允许动态加载器读取根目录 `/` 本身（`file-read-data` 精确匹配），该规则不授予子路径读取权限。
 审批和设置提示应区分默认沙箱与显式 `full` 模式。自动审批不改变工作区的 shell 权限。

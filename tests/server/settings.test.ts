@@ -294,3 +294,31 @@ test('saved keys must be removed before changing a built-in provider host or its
     }
   }
 })
+
+test('workspaceShell selects a policy by real workspace path and rejects malformed entries', async () => {
+  using f = fixture()
+  symlinkSync(f.root, join(f.root, 'alias'))
+  const settings = (config: unknown) => {
+    writeFileSync(join(f.home, 'config.json'), JSON.stringify(config))
+    return new SettingsStore(f.home, f.provider)
+  }
+  const store = await SessionStore.create(
+    f.home,
+    { cwd: f.cwd, model: { provider: 'fake', id: 'scripted' }, approvalMode: 'ask' },
+    settings({}).redact,
+  )
+  try {
+    const linked = join(f.root, 'alias', 'work')
+    expect(settings({ workspaceShell: { [linked]: 'disabled' } }).options(store).shellAccess).toBe('disabled')
+    expect(settings({ workspaceShell: { [f.cwd]: 'full' } }).options(store).shellAccess).toBe('full')
+    expect(settings({ workspaceShell: { [join(f.root, 'other')]: 'full' } }).options(store).shellAccess).toBe(
+      'workspace',
+    )
+    expect(settings({}).options(store).shellAccess).toBe('workspace')
+    for (const invalid of [{ 'relative/dir': 'full' }, { [f.cwd]: 'trusted' }, { [f.cwd]: 1 }]) {
+      expect(() => settings({ workspaceShell: invalid })).toThrow(ConfigError)
+    }
+  } finally {
+    store.release()
+  }
+})
