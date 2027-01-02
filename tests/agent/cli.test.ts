@@ -270,6 +270,24 @@ test('REPL reuses its session and read registry across two turns', async () => {
   expect(transcriptSchema.parse(JSON.parse(readFileSync(join(dir, 'transcript.json'), 'utf8')))).toHaveLength(8)
 }, 30_000)
 
+test('CLI applies config runLimits and exits 1 with a paired transcript at a governed stop', async () => {
+  using f = fixture()
+  writeFileSync(join(f.home, 'config.json'), JSON.stringify({ runLimits: { maxRepeatedToolCalls: 1 } }))
+  const call = { name: 'glob', input: { pattern: '*.txt' } }
+  const [code, out, err] = await cli(f, ['-p', 'task'], [{ toolCalls: [call, call, write] }], '', 'auto')
+  expect(code).toBe(1)
+  expect(out).toBe('')
+  expect(err).toContain('maxRepeatedToolCalls=1')
+  expect(existsSync(join(f.cwd, 'result'))).toBe(false)
+  const dir = sessionDir(f.home)
+  const transcript = transcriptSchema.parse(JSON.parse(readFileSync(join(dir, 'transcript.json'), 'utf8')))
+  expect(transcript.at(-1)?.parts).toMatchObject([
+    { status: 'ok' },
+    { status: 'interrupted' },
+    { status: 'interrupted' },
+  ])
+}, 30_000)
+
 test('bad CLI settings and model errors exit 1 without stdout', async () => {
   using f = fixture()
   expect((await cli(f, ['-p', 'hi', '--model', 'oops'], []))[0]).toBe(1)
@@ -396,3 +414,33 @@ test('CLI uses private auth.json for an offline provider and keeps credentials o
     }
   }
 }, 30_000)
+
+if (process.platform !== 'win32')
+  test('CLI deadline cancels a running shell and reports a governed error instead of SIGINT', async () => {
+    using f = fixture()
+    writeFileSync(
+      join(f.home, 'config.json'),
+      JSON.stringify({
+        workspaceShell: { [f.cwd]: 'full' },
+        runLimits: { maxDurationSec: 1 },
+      }),
+    )
+    const [code, out, err] = await cli(
+      f,
+      ['-p', 'task'],
+      [
+        {
+          toolCalls: [
+            { name: 'bash', input: { command: 'sleep 8; echo unexpected > never.txt', description: 'Wait' } },
+          ],
+        },
+      ],
+      '',
+      'auto',
+    )
+    expect(code).toBe(1)
+    expect(out).toBe('')
+    expect(err).toContain('[tool] Wait')
+    expect(err).toContain('maxDurationSec=1')
+    expect(existsSync(join(f.cwd, 'never.txt'))).toBe(false)
+  }, 30_000)

@@ -112,15 +112,16 @@ test('a failed or empty summary leaves history untouched and proceeds without ex
   }
 })
 
-test('interrupt during a pending summary cancels the turn before another model call', async () => {
+test('interrupt during a pending summary preserves reported usage without another model call', async () => {
   const gate = Promise.withResolvers<void>()
-  using f = fixture([{ wait: gate.promise }])
+  const usage = { inputTokens: 50, outputTokens: 3 }
+  using f = fixture([{ usage, wait: gate.promise }])
   f.input.transcript.push(user, reply, user, reply)
   f.input.deps.contextWindow = 1
   const running = f.run()
   while (!f.provider.requests.length) await Bun.sleep(1)
   f.abort.abort()
-  expect(await running).toMatchObject({ status: 'interrupted' })
+  expect(await running).toMatchObject({ status: 'interrupted', usage })
   gate.resolve()
   expect(f.provider.requests).toHaveLength(1)
   expect(f.input.transcript).toHaveLength(5)

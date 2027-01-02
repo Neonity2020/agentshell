@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { type ModelStreamEvent, ProviderError } from '../../src/agent/types'
 import { createRedactor } from '../../src/server/auth'
 import { RING_MAX, SessionController } from '../../src/server/controller'
+import { SettingsStore } from '../../src/server/settings'
 import { SessionStore } from '../../src/server/store'
 import { transcriptSchema, type WireEvent } from '../../src/shared/protocol'
 import { fixture } from '../agent/fixture'
@@ -81,7 +82,9 @@ test('an error leaves undelivered requests queued instead of retrying them', asy
 })
 
 test('a turn longer than 50 tool steps finishes as one done turn and a late steer starts the next', async () => {
-  const steps = Array.from({ length: 55 }, () => ({ toolCalls }))
+  const steps = Array.from({ length: 55 }, (_, i) => ({
+    toolCalls: [{ name: 'glob', input: { pattern: `file-${i}*.txt` } }],
+  }))
   using f = fixture([...steps, { text: 'finished' }, { text: 'again' }])
   let modelCalls = 0
   const { session, events } = await controller(f, (e) => {
@@ -125,6 +128,97 @@ test('maxCostUsd stops the turn before the next model call and the next turn sta
     session.send('second')
     expect(await session.settled).toBe('done')
     expect(f.provider.requests).toHaveLength(2)
+  } finally {
+    await session.destroy()
+  }
+})
+
+test('a pending steer can trigger compaction without being consumed when a failed summary exhausts the budget', async () => {
+  const usage = { inputTokens: 1000, outputTokens: 0 }
+  using f = fixture([
+    { text: 'a' },
+    { text: 'b' },
+    { toolCalls },
+    { usage, error: new Error('summary failed') },
+    { text: 'unexpected main call' },
+  ])
+  const store = await SessionStore.create(f.home, { model: f.input.model, cwd: f.cwd, approvalMode: 'ask' })
+  const steer = 'x'.repeat(3200)
+  const session = new SessionController(store, {
+    provider: f.provider,
+    contextWindow: 1000,
+    maxCostUsd: 0.05,
+    pricing: { 'fake/scripted': { inputPerM: 60 } },
+    onEvent(event) {
+      if (event.type === 'tool_start') session.send(steer)
+    },
+  })
+  try {
+    for (const text of ['first', 'second']) {
+      session.send(text)
+      expect(await session.settled).toBe('done')
+    }
+    session.send('third')
+    expect(await session.settled).toBe('error')
+    expect(f.provider.requests).toHaveLength(4)
+    expect(session.followups.map((e) => e.text)).toEqual([steer])
+    expect(JSON.stringify(store.transcript)).not.toContain(steer)
+    expect(session.state().usage.costUsd).toBeCloseTo(0.06, 10)
+    expect(session.state().lastError).toContain('maxCostUsd')
+    expect(
+      store
+        .records()
+        .filter((r) => r.kind === 'model_call')
+        .at(-1),
+    ).toMatchObject({
+      purpose: 'compaction',
+      status: 'error',
+      ...usage,
+    })
+  } finally {
+    await session.destroy()
+  }
+})
+
+test('configured failure limit persists stopped error, leaves queued work and resets on next turn', async () => {
+  using f = fixture([{ toolCalls }, { toolCalls }, { text: 'done' }])
+  writeFileSync(join(f.home, 'config.json'), JSON.stringify({ runLimits: { maxFailures: 1 } }))
+  const settings = new SettingsStore(f.home, f.provider)
+  const store = await SessionStore.create(f.home, { model: f.input.model, cwd: f.cwd, approvalMode: 'ask' })
+  let queued = false
+  const session = new SessionController(store, {
+    ...settings.options(store),
+    onEvent(event) {
+      if (event.type === 'tool_start' && !queued) {
+        queued = true
+        session.send('keep steer')
+        session.send('keep followup', [], 'queue')
+      }
+    },
+  })
+  try {
+    expect(settings.options(store).runLimits).toEqual({ maxFailures: 1 })
+    expect('runLimits' in settings.view()).toBe(false)
+    session.send('first')
+    expect(await session.settled).toBe('error')
+    expect(session.busy).toBe(false)
+    expect(session.followups.map((e) => e.text)).toEqual(['keep steer', 'keep followup'])
+    expect(f.provider.requests).toHaveLength(1)
+    expect(store.records()).toContainEqual(expect.objectContaining({ kind: 'error', code: 'stopped' }))
+    for (const entry of session.followups) session.unqueue(entry.queueId)
+    // The same failed read can be tried in a new turn and will independently reach its own allowance.
+    session.send('try again')
+    expect(await session.settled).toBe('error')
+    expect(f.provider.requests).toHaveLength(2)
+    session.send('new turn')
+    expect(await session.settled).toBe('done')
+    expect(f.provider.requests).toHaveLength(3)
+    expect(
+      session
+        .open()
+        .history.filter((e) => e.type === 'turn_end')
+        .map((e) => e.status),
+    ).toEqual(['error', 'error', 'done'])
   } finally {
     await session.destroy()
   }
@@ -450,3 +544,32 @@ test('controller journals per-call costUsd across turns and compaction and persi
     await session.destroy()
   }
 })
+
+test('governed timeout during approval releases the workspace and retains pending messages', async () => {
+  using f = fixture([{ toolCalls: [{ name: 'write', input: { path: 'never', content: 'no' } }] }, { text: 'done' }])
+  const store = await SessionStore.create(f.home, { model: f.input.model, cwd: f.cwd, approvalMode: 'ask' })
+  const session = new SessionController(store, {
+    provider: f.provider,
+    contextWindow: 200000,
+    runLimits: { maxDurationSec: 1 },
+    onEvent(event) {
+      if (event.type === 'approval_request') session.send('pending')
+    },
+  })
+  try {
+    session.send('first')
+    expect(await session.settled).toBe('error')
+    expect(session.busy).toBe(false)
+    expect(session.followups.map((e) => e.text)).toEqual(['pending'])
+    expect(session.state().phase).toBe('idle')
+    expect(store.records()).toContainEqual(expect.objectContaining({ kind: 'error', code: 'stopped' }))
+    expect(
+      transcriptSchema.parse(JSON.parse(readFileSync(join(store.dir, 'transcript.json'), 'utf8'))).at(-1)?.parts,
+    ).toMatchObject([{ status: 'interrupted', output: expect.stringContaining('maxDurationSec=1') }])
+    for (const entry of session.followups) session.unqueue(entry.queueId)
+    session.send('second')
+    expect(await session.settled).toBe('done')
+  } finally {
+    await session.destroy()
+  }
+}, 10000)

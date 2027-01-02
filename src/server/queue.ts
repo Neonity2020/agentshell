@@ -54,10 +54,14 @@ export class TurnQueue {
     return entry
   }
 
+  peekSteers() {
+    return this.steers.size ? this.entries.filter((entry) => this.steers.has(entry.queueId)) : []
+  }
+
   /** Steers for the next step; follow-ups stay queued and lose nothing. */
   takeSteers() {
     if (!this.steers.size) return []
-    const selected = this.entries.filter((entry) => this.steers.has(entry.queueId))
+    const selected = this.peekSteers()
     this.entries.splice(0, this.entries.length, ...this.waiting)
     this.steers.clear()
     return selected

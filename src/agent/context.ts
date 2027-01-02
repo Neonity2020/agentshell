@@ -40,7 +40,12 @@ export function compactionCut(transcript: Message[], _turnStart: number): number
   return null
 }
 
-export async function compact(provider: Provider, messages: Message[], signal: AbortSignal) {
+export async function compact(
+  provider: Provider,
+  messages: Message[],
+  signal: AbortSignal,
+  onUsage?: (usage: Usage) => void,
+) {
   let text = ''
   let usage: Usage = { inputTokens: 0, outputTokens: 0 }
   const stream = provider.stream({
@@ -55,7 +60,11 @@ export async function compact(provider: Provider, messages: Message[], signal: A
   })
   for await (const event of stream) {
     signal.throwIfAborted()
-    if (event.type === 'usage') usage = event.usage
+    // A provider can report billable usage before the stream fails or the turn expires.
+    if (event.type === 'usage') {
+      usage = event.usage
+      onUsage?.(usage)
+    }
     if (event.type === 'text_delta') text += event.text
     if (event.type === 'tool_call') break
     if (event.type === 'done') {

@@ -14,6 +14,7 @@ import type {
   ToolResultStatus,
   Usage,
 } from '../shared/protocol'
+import type { RunLimits } from './governance'
 import type { ShellAccess } from './sandbox'
 
 export type {
@@ -63,7 +64,10 @@ export interface ToolContext {
   readRegistry: Map<string, string>
   signal: AbortSignal
   emit: (e: LoopEvent) => void
-  requestApproval(req: Pick<ApprovalRequest, 'callId' | 'name' | 'input' | 'description'>): Promise<boolean>
+  requestApproval(
+    req: Pick<ApprovalRequest, 'callId' | 'name' | 'input' | 'description'>,
+    signal?: AbortSignal,
+  ): Promise<boolean>
 }
 export interface ToolJsonSchema {
   type: 'function'
@@ -119,6 +123,7 @@ export interface RunTurnInput {
   tools: ToolDef[]
   approvalMode: ApprovalMode
   signal: AbortSignal
+  peekSteers?: () => QueuedEntry[]
   takeSteers: () => QueuedEntry[]
   requestApproval: ToolContext['requestApproval']
   deps: {
@@ -136,6 +141,7 @@ export interface RunTurnInput {
     memory?: MemoryScope
     persona?: BotPersona | Error
     extensions?: () => Extensions
+    runLimits?: RunLimits
     retryMax?: number
     sleep?: (ms: number, signal: AbortSignal) => Promise<void>
     persist?: () => Promise<void>

@@ -44,6 +44,7 @@ interface ControllerOptions {
   getWebSearch?: () => ToolDef | undefined
   pricing?: PricingTable
   maxCostUsd?: number
+  runLimits?: RunTurnInput['deps']['runLimits']
   shellAccess?: RunTurnInput['deps']['shellAccess']
   requestApproval?: RunTurnInput['requestApproval']
   onEvent?: (event: WireEvent) => void
@@ -418,11 +419,13 @@ export class SessionController {
       approvalMode,
       signal,
       requestApproval: options.requestApproval ?? (() => approvalPromise ?? Promise.resolve(false)),
+      peekSteers: () => this.queue.peekSteers(),
       takeSteers: () => this.takeSteers(),
       deps: {
         home: store.home,
         shellAccess: options.shellAccess,
         drainToolsOnAbort: true,
+        runLimits: options.runLimits,
         memory: memoryScope,
         persona,
         extensions: () => readExtensions(store.home),

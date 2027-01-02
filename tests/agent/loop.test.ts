@@ -139,6 +139,7 @@ test('contiguous read-only calls run four at a time and never cross a writing ca
 test('the loop has no step cap and keeps running tool steps until the model stops calling tools', async () => {
   const steps = Array.from({ length: 60 }, () => ({ toolCalls: [read] }))
   using f = fixture([{ toolCalls: [write] }, ...steps, { text: 'Done' }])
+  f.input.deps.runLimits = { maxRepeatedToolCalls: null }
   expect(await f.run()).toMatchObject({ type: 'turn_end', status: 'done', commands: 61, failures: 0 })
   expect(f.provider.requests).toHaveLength(62)
   expect(f.events.filter((e) => e.type === 'tool_end').map((e) => e.status)).toEqual(Array(61).fill('ok'))
