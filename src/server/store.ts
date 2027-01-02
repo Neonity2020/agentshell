@@ -91,7 +91,10 @@ export async function workspace(home: string, cwd?: string, name?: string) {
     if (path === root || path.startsWith(root + sep)) throw new ApiError('bad_request', 'Select the bot by name.')
     const privateHome = dirname(root)
     if (path === privateHome || path.startsWith(privateHome + sep))
-      throw new ApiError('bad_request', 'AgentShell private state cannot be a project workspace.')
+      throw new ApiError(
+        'bad_request',
+        'A project cannot live inside the AgentShell private home directory. Choose a directory outside it.',
+      )
     return { cwd: path, bot: undefined }
   }
   const bot = botNameSchema.parse(name ?? DEFAULT_BOT)

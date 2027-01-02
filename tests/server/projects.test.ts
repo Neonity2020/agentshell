@@ -172,6 +172,13 @@ test('project validation rejects ambiguous workspaces, invalid updates, Bots and
     expect((await api.request('projects', 'POST', body)).status).toBe(400)
   for (const body of [{ projectId, bot: 'Notes' }, { projectId, cwd: f.cwd }, { projectId: '../' }])
     expect((await api.request('sessions', 'POST', body)).status).toBe(400)
+  const privateDir = join(f.home, 'notes')
+  mkdirSync(privateDir)
+  const privateHome = await api.request('projects', 'POST', { cwd: privateDir })
+  expect(privateHome.status).toBe(400)
+  expect(await privateHome.json()).toMatchObject({
+    error: { code: 'bad_request', message: expect.stringContaining('private home') },
+  })
   for (const body of [{ name: ' ' }, { name: 'bad\nname' }, { name: 'x'.repeat(121) }, { name: 'ok', cwd: f.root }])
     expect((await api.request(`projects/${projectId}`, 'PATCH', body)).status).toBe(400)
   for (const body of [{}, { archived: 'yes' }, { title: ' ' }, { projectId }, { cwd: f.root }])
