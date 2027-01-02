@@ -665,6 +665,7 @@ interface RunTurnInput {
   tools: ToolDef[]
   approvalMode: 'ask' | 'auto'
   signal: AbortSignal
+  peekSteers?: () => QueuedEntry[]         // 仅估算即将加入上下文的消息，不出队
   takeSteers: () => QueuedEntry[]           // 取走待插入的 steer（§9.2；带图片引用；可为空）
   requestApproval: (req, signal?: AbortSignal) => Promise<boolean>
   deps: {
@@ -682,7 +683,7 @@ interface RunTurnInput {
   }
 }
 
-/** 每次检查时本 turn 的快照：第一次模型调用前 `steps` 为 0，`usage` 只含本 turn 已完成的调用（含压缩摘要）。 */
+/** 第一次模型调用前 `steps` 为 0；`usage` 累计本 turn 各次请求已上报的用量，含失败尝试及压缩摘要。 */
 export interface TurnStats {
   steps: number; commands: number; failures: number; usage: Usage
 }
@@ -699,12 +700,13 @@ export interface TurnStats {
 2. loop（不设步数上限；只在模型不再调用工具、中断、error 或 shouldStop 要求停止时离开）:
    每次迭代开始：if deps.shouldStop?.({steps, commands, failures, usage}) 返回非空字符串 reason:
         yield {type:'error', code:'stopped', message: reason} → 转到 END（status = error）
-   a. for m of takeSteers(): 追加用户消息（text + images）；
-        yield {type:'user', text: m.text, images: m.images.length, queued:false, queueId: m.queueId, at: m.at}
-   b. if estimatedTokens(transcript) > COMPACT_THRESHOLD * contextWindow:
+   a. if estimatedTokens(transcript + peekSteers()) > COMPACT_THRESHOLD * contextWindow:
         cut = compactionCut(transcript, turnStart)   // §7.4：只在合法切点切；返回 null 则本次不压缩
         if cut !== null: transcript = [summaryUser(compact(transcript[:cut])), ...transcript[cut:]]
                         yield {type:'compaction', beforeTokens, afterTokens}
+                        摘要成功或失败都先检查治理与费用，再取出 steer
+   b. for m of takeSteers(): 追加用户消息（text + images）；
+        yield {type:'user', text: m.text, images: m.images.length, queued:false, queueId: m.queueId, at: m.at}
    c. yield {type:'model_call', turn}
       stream = provider.stream({ system, messages: transcript, tools, signal, cacheHints })
       for ev of stream:
@@ -760,7 +762,8 @@ END（唯一出口，所有路径都经过）:
 
 **`shouldStop` 的边界**：宿主钩子在每个 step 前、失败重试及摘要后下一次模型调用前检查费用等策略；
 只在模型调用之间停止，无法预知当前请求的最终费用（§7.4）。一个 turn 的停止不影响下一轮。
-检查发生在取走 steer 之前，未消费的 steer 按 §7.3 的 error 规则留队。
+主请求与摘要流即使随后报错或中断，也只计入该次请求最后一次已上报的用量，不推算未报告的费用。
+摘要期间 steer 仍在队列中，计入上下文估算但不参与摘要。检查通过才取走 steer，未消费的消息按 §7.3 留队。
 
 ### 7.3 中断（interrupt）
 

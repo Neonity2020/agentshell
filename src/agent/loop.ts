@@ -146,6 +146,7 @@ async function* modelStep(
         else if (stream.return) await abortable(stream.return(), signal)
       }
     } catch (err) {
+      addUsage(total, usage)
       deps.onModelCall?.(usage, signal.aborted ? 'aborted' : 'error', now() - started)
       if (parts.length) {
         transcript.push({ role: 'assistant', parts, at: started })
@@ -368,10 +369,13 @@ async function* runGovernedTurn(input: RunTurnInput, governance: RunGovernance):
   let stopReason: string | undefined
   let commands = 0
   let failures = 0
-  function user(text: string, images: RunTurnInput['images'], at: number, queueId?: string): LoopEvent {
+  function userMessage(text: string, images: RunTurnInput['images'], at: number): Message {
     const parts: Part[] = text ? [{ type: 'text', text }] : []
     for (const image of images ?? []) parts.push({ type: 'image', ...image })
-    transcript.push({ role: 'user', parts, at })
+    return { role: 'user', parts, at }
+  }
+  function user(text: string, images: RunTurnInput['images'], at: number, queueId?: string): LoopEvent {
+    transcript.push(userMessage(text, images, at))
     return { type: 'user', text, images: images?.length, at, n: deps.turn ?? 1, queueId, queued: false }
   }
   try {
@@ -412,9 +416,11 @@ async function* runGovernedTurn(input: RunTurnInput, governance: RunGovernance):
       // Check before spending or consuming another steer.
       checkModel()
       if (step > 1) await deps.beforeModel?.()
-      for (const steer of input.takeSteers()) yield user(steer.text, steer.images, steer.at, steer.queueId)
-      await deps.persist?.()
-      const beforeTokens = Math.max(lastUsed, estimateTokens(transcript))
+      else await deps.persist?.()
+      signal.throwIfAborted()
+      // A steer can trigger compaction, but the summary may exhaust the budget before the main request.
+      const pending = input.peekSteers?.().map((m) => userMessage(m.text, m.images, m.at)) ?? []
+      const beforeTokens = Math.max(lastUsed, estimateTokens(transcript) + estimateTokens(pending))
       const threshold = (deps.compactionThreshold ?? 0.7) * deps.contextWindow
       if (!compactionFailed && beforeTokens > threshold && original) {
         const turnStart = transcript.indexOf(original)
@@ -423,11 +429,13 @@ async function* runGovernedTurn(input: RunTurnInput, governance: RunGovernance):
           const prefix = transcript.slice(0, cut)
           signal.throwIfAborted()
           const started = now()
+          let summaryUsage: Usage = { inputTokens: 0, outputTokens: 0 }
           const result = await abortable(
-            compact(deps.compactionProvider ?? input.provider, prefix, signal),
+            compact(deps.compactionProvider ?? input.provider, prefix, signal, (reported) => {
+              summaryUsage = reported
+            }),
             signal,
           ).catch(() => null)
-          const summaryUsage = result?.usage ?? { inputTokens: 0, outputTokens: 0 }
           addUsage(usage, summaryUsage)
           deps.onModelCall?.(
             summaryUsage,
@@ -438,6 +446,7 @@ async function* runGovernedTurn(input: RunTurnInput, governance: RunGovernance):
           )
           signal.throwIfAborted()
           await deps.beforeModel?.()
+          signal.throwIfAborted()
           if (!result?.summary) {
             governance.failure()
             compactionFailed = true
@@ -459,6 +468,9 @@ async function* runGovernedTurn(input: RunTurnInput, governance: RunGovernance):
           checkModel()
         }
       }
+      const steers = input.takeSteers()
+      for (const steer of steers) yield user(steer.text, steer.images, steer.at, steer.queueId)
+      if (steers.length) await deps.persist?.()
       const { calls, usedTokens } = yield* modelStep(input, request, usage, governance, checkModel)
       lastUsed = usedTokens
       signal.throwIfAborted()

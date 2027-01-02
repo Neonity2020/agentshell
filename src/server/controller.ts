@@ -419,6 +419,7 @@ export class SessionController {
       approvalMode,
       signal,
       requestApproval: options.requestApproval ?? (() => approvalPromise ?? Promise.resolve(false)),
+      peekSteers: () => this.queue.peekSteers(),
       takeSteers: () => this.takeSteers(),
       deps: {
         home: store.home,

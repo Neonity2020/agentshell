@@ -98,15 +98,13 @@ test('provider failures consume the failure allowance before any retry', async (
 })
 
 test('host cost guard is rechecked after a failed model attempt and before retry', async () => {
-  using f = fixture([{ error: new ProviderError('busy', { retryable: true }) }, { text: 'unreachable' }])
-  let billed = false
-  f.input.deps.onModelCall = () => {
-    billed = true
-  }
-  f.input.deps.shouldStop = () => (billed ? 'cost budget' : undefined)
+  const usage = { inputTokens: 1000, outputTokens: 5, cachedTokens: 100 }
+  using f = fixture([{ usage, error: new ProviderError('busy', { retryable: true }) }, { text: 'unreachable' }])
+  f.input.deps.shouldStop = (stats) => (stats.usage.inputTokens >= 1000 ? 'cost budget' : undefined)
   await f.run()
   stopped(f, 'cost budget')
   expect(f.provider.requests).toHaveLength(1)
+  expect(f.events.at(-1)).toMatchObject({ usage })
 })
 
 test('summary failure consumes the failure allowance; summary spend is checked before the main call', async () => {
@@ -119,6 +117,8 @@ test('summary failure consumes the failure allowance; summary spend is checked b
       )
     }
     const summary = scriptedProvider([fail ? { error: new Error('summary failed') } : { text: 'summary' }])
+    const queued = [{ queueId: 'pending', at: 12, text: 'keep this', images: [] }]
+    f.input.takeSteers = () => queued.splice(0)
     f.input.deps.compactionProvider = summary
     f.input.deps.lastContextTokens = 150000
     f.input.deps.runLimits = { maxFailures: 1 }
@@ -131,6 +131,8 @@ test('summary failure consumes the failure allowance; summary spend is checked b
     stopped(f, fail ? 'maxFailures=1' : 'cost budget')
     expect(summary.requests).toHaveLength(1)
     expect(f.provider.requests).toHaveLength(0)
+    expect(queued).toHaveLength(1)
+    expect(f.events.filter((e) => e.type === 'user')).toHaveLength(1)
   }
 })
 

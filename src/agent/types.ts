@@ -123,6 +123,7 @@ export interface RunTurnInput {
   tools: ToolDef[]
   approvalMode: ApprovalMode
   signal: AbortSignal
+  peekSteers?: () => QueuedEntry[]
   takeSteers: () => QueuedEntry[]
   requestApproval: ToolContext['requestApproval']
   deps: {

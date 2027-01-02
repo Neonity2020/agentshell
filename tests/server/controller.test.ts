@@ -133,6 +133,53 @@ test('maxCostUsd stops the turn before the next model call and the next turn sta
   }
 })
 
+test('a pending steer can trigger compaction without being consumed when a failed summary exhausts the budget', async () => {
+  const usage = { inputTokens: 1000, outputTokens: 0 }
+  using f = fixture([
+    { text: 'a' },
+    { text: 'b' },
+    { toolCalls },
+    { usage, error: new Error('summary failed') },
+    { text: 'unexpected main call' },
+  ])
+  const store = await SessionStore.create(f.home, { model: f.input.model, cwd: f.cwd, approvalMode: 'ask' })
+  const steer = 'x'.repeat(3200)
+  const session = new SessionController(store, {
+    provider: f.provider,
+    contextWindow: 1000,
+    maxCostUsd: 0.05,
+    pricing: { 'fake/scripted': { inputPerM: 60 } },
+    onEvent(event) {
+      if (event.type === 'tool_start') session.send(steer)
+    },
+  })
+  try {
+    for (const text of ['first', 'second']) {
+      session.send(text)
+      expect(await session.settled).toBe('done')
+    }
+    session.send('third')
+    expect(await session.settled).toBe('error')
+    expect(f.provider.requests).toHaveLength(4)
+    expect(session.followups.map((e) => e.text)).toEqual([steer])
+    expect(JSON.stringify(store.transcript)).not.toContain(steer)
+    expect(session.state().usage.costUsd).toBeCloseTo(0.06, 10)
+    expect(session.state().lastError).toContain('maxCostUsd')
+    expect(
+      store
+        .records()
+        .filter((r) => r.kind === 'model_call')
+        .at(-1),
+    ).toMatchObject({
+      purpose: 'compaction',
+      status: 'error',
+      ...usage,
+    })
+  } finally {
+    await session.destroy()
+  }
+})
+
 test('configured failure limit persists stopped error, leaves queued work and resets on next turn', async () => {
   using f = fixture([{ toolCalls }, { toolCalls }, { text: 'done' }])
   writeFileSync(join(f.home, 'config.json'), JSON.stringify({ runLimits: { maxFailures: 1 } }))
