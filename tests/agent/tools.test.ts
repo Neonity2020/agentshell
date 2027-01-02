@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { toolPath } from '../../src/agent/tools/files'
 import { TOOLS, toolJsonSchemas } from '../../src/agent/tools/registry'
+import type { ToolContext } from '../../src/agent/types'
 import { fixture } from './fixture'
 
 const path = 'a.txt'
@@ -207,4 +209,29 @@ test('reused or unsuitable call IDs never overwrite an output', async () => {
   expect(new Set(outputs).size).toBe(3)
   for (const output of outputs) expect(output).toMatch(/^outputs\/[\w-]+\.txt$/)
   expect(existsSync(join(f.sessionDir, 'test.txt'))).toBe(false)
+})
+
+test('file tools resolve a symlinked home and refuse a session directory swapped for a link', async () => {
+  using f = fixture()
+  writeFileSync(join(f.cwd, path), 'content')
+  const alias = join(f.root, 'alias')
+  symlinkSync(f.root, alias)
+  const ctx: ToolContext = {
+    callId: 'call-1',
+    sessionId: 'example',
+    cwd: f.cwd,
+    // A symlinked AGENTSHELL_HOME leaves the recorded session path non-canonical; file tools must still work.
+    sessionDir: join(alias, 'home', 'sessions', 'example'),
+    readRegistry: new Map(),
+    signal: f.abort.signal,
+    emit: () => {},
+    requestApproval: async () => false,
+  }
+  expect(await toolPath(ctx, path)).toBe(join(f.cwd, path))
+  expect(await toolPath(ctx, 'new.txt', true)).toBe(join(f.cwd, 'new.txt'))
+  const swapped = join(alias, 'home', 'sessions', 'swapped')
+  mkdirSync(join(f.root, 'elsewhere'))
+  mkdirSync(dirname(swapped), { recursive: true })
+  symlinkSync(join(f.root, 'elsewhere'), swapped)
+  await expect(toolPath({ ...ctx, sessionDir: swapped }, path)).rejects.toThrow('changed on disk')
 })

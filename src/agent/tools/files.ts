@@ -36,10 +36,12 @@ export async function toolPath(ctx: ToolContext, raw: string, create = false): P
     return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)
   }
   const cwd = await realpath(ctx.cwd)
+  // A home reached through a symlink makes ctx.sessionDir non-canonical by design; the recorded layout must still
+  // name the same directory, which is what catches a session directory swapped for a link.
+  const home = await realpath(dirname(dirname(ctx.sessionDir)))
   const session = await realpath(ctx.sessionDir)
-  if (!samePath(cwd, ctx.cwd) || !samePath(session, ctx.sessionDir))
+  if (!samePath(session, join(home, 'sessions', basename(ctx.sessionDir))) || !samePath(cwd, ctx.cwd))
     throw new Error('Workspace or session changed on disk')
-  const home = await realpath(dirname(dirname(session)))
   const bot = inside(join(home, 'bots'), cwd) && dirname(cwd) === join(home, 'bots')
   if (inside(cwd, target) && (!inside(home, target) || bot) && !inside(target, home)) return target
   if (!create && ['outputs', 'attachments'].some((name) => inside(join(session, name), target))) return target
