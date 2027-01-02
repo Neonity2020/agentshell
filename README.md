@@ -1,5 +1,9 @@
 # AgentShell
 
+[![CI](https://github.com/Neonity2020/agentshell/actions/workflows/ci.yml/badge.svg)](https://github.com/Neonity2020/agentshell/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Neonity2020/agentshell)](https://github.com/Neonity2020/agentshell/releases/latest)
+[![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 AgentShell is a local-first coding agent workbench written in TypeScript. It combines a framework-free agent loop and toolset, a loopback Bun HTTP/SSE session server with pure-file persistence and git checkpoints, a React + TanStack Router web UI, an optional Electron desktop shell, and a CLI sharing the same engine.
 
 For full contracts, wire protocols, and milestone history, see [Spec.md](./Spec.md).
@@ -291,3 +295,7 @@ bun run smoke:desktop:mac # Packaged macOS client smoke test (run after `bun run
 ```
 
 All tests use temporary `AGENTSHELL_HOME` directories and offline scripted providers; they never access the network, real models, or `~/.agentshell`.
+
+## License
+
+This project is licensed under the [MIT License](./LICENSE).
