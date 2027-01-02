@@ -22,13 +22,7 @@ import {
   type Usage,
 } from './types'
 
-export const MAX_STEPS = 50
-
-export function closeOpenToolCalls(
-  transcript: Message[],
-  status: 'interrupted' | 'step_limit',
-  reason: string,
-): ToolResultPart[] {
+export function closeOpenToolCalls(transcript: Message[], status: 'interrupted', reason: string): ToolResultPart[] {
   const last = transcript.at(-1)
   const assistant = last?.role === 'assistant' ? last : transcript.at(-2)
   if (assistant?.role !== 'assistant') return []
@@ -368,7 +362,7 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
           : undefined
       return { system, messages, tools: schemas, signal, cacheHints }
     }
-    for (let step = 1; step <= deps.maxSteps; step++) {
+    for (let step = 1; ; step++) {
       signal.throwIfAborted()
       if (step > 1) await deps.beforeModel?.()
       for (const steer of input.takeSteers()) yield user(steer.text, steer.images, steer.at, steer.queueId)
@@ -420,10 +414,6 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
       lastUsed = usedTokens
       signal.throwIfAborted()
       if (!calls.length) break
-      if (step === deps.maxSteps) {
-        status = 'max_steps'
-        break
-      }
       const results: Message = { role: 'user', parts: [], at: now() }
       transcript.push(results)
       for (let i = 0; i < calls.length; ) {
@@ -451,9 +441,7 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
       yield { type: 'error', message: error, at: now() }
     }
   }
-  const limited = status === 'max_steps'
-  const reason = limited ? 'Step limit reached (MAX_STEPS); this tool was not run.' : 'Tool call interrupted.'
-  for (const result of closeOpenToolCalls(transcript, limited ? 'step_limit' : 'interrupted', reason)) {
+  for (const result of closeOpenToolCalls(transcript, 'interrupted', 'Tool call interrupted.')) {
     commands++
     failures++
     yield toolEnd(result, result, now())

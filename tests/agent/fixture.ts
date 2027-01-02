@@ -44,7 +44,6 @@ export function fixture(steps: Parameters<typeof scriptedProvider>[0] = []) {
       outputDir: join(sessionDir, 'outputs'),
       home,
       contextWindow: 200000,
-      maxSteps: 50,
       readRegistry: new Map(),
       persist: async () => {
         transcriptSchema.parse(input.transcript)

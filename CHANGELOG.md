@@ -168,3 +168,10 @@ Intel Mac 和 Windows 打包步骤尚待对应平台实测。
 本地通过 lint、类型检查、构建和 296 项测试（新增 `tests/ui/update-button.test.tsx` 覆盖无桥接/无更新隐藏、语言切换、异常载荷、点击安装与取消订阅）。
 macOS arm64 打包产物通过打包冒烟；离线注入假 Release 与假对话框验证了主进程广播、侧栏按钮显示、点击后弹出重启确认，以及选择「稍后」后按钮保留。
 
+## v1.26 — 取消引擎步数上限（2027-01-02）
+- [x] `runTurn` 不再有 `MAX_STEPS`（原 50 步）：模型持续调用工具就一直执行，直到它不再调用工具（`done`）、用户中断（`interrupted`）或出错（`error`）；`RunTurnInput.deps.maxSteps` 与 `closeOpenToolCalls` 的 `step_limit` 分支一并移除（§7.2、§15）。
+- [x] `turn_end.status` 的 `max_steps` 与 tool_result 的 `step_limit` 仍留在协议与界面文案里，只为回放旧会话与旧 journal；引擎不再产生。工具名、事件 type 与接口路径不变。
+- [x] 测试改为断言无上限：`tests/agent/loop.test.ts` 连续 60 步工具调用后以 `done` 结束，`tests/server/controller.test.ts` 用 55 步的 turn 验证单轮完成且迟到的 steer 在 `done` 之后起新 turn。
+
+本地通过 lint、类型检查与 303 项测试。
+

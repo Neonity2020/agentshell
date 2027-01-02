@@ -113,7 +113,6 @@ export interface RunTurnInput {
     compactionThreshold?: number
     compactionProvider?: Provider
     outputDir: string
-    maxSteps: number
     now: () => number
     turn?: number
     readRegistry?: Map<string, string>

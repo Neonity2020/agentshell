@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { MAX_STEPS } from '../../src/agent/loop'
 import { type ModelStreamEvent, ProviderError } from '../../src/agent/types'
 import { createRedactor } from '../../src/server/auth'
 import { RING_MAX, SessionController } from '../../src/server/controller'
@@ -81,14 +80,18 @@ test('an error leaves undelivered requests queued instead of retrying them', asy
   expect(f.provider.requests).toHaveLength(1)
 })
 
-test('an undelivered steer starts a new turn after max_steps', async () => {
-  using f = fixture([...Array(MAX_STEPS).fill({ toolCalls }), { text: 'finished' }])
+test('a turn longer than 50 tool steps finishes as one done turn and a late steer starts the next', async () => {
+  const steps = Array.from({ length: 55 }, () => ({ toolCalls }))
+  using f = fixture([...steps, { text: 'finished' }, { text: 'again' }])
+  let modelCalls = 0
   const { session, events } = await controller(f, (e) => {
-    if (e.type === 'tool_end' && e.status === 'step_limit') session.send('continue')
+    if (e.type === 'model_call' && ++modelCalls === 56) session.send('continue')
   })
   session.send('first')
   expect(await session.settled).toBe('done')
-  expect(events.filter((e) => e.type === 'turn_end').map((e) => e.status)).toEqual(['max_steps', 'done'])
+  expect(await session.settled).toBe('done')
+  expect(events.filter((e) => e.type === 'turn_end').map((e) => e.status)).toEqual(['done', 'done'])
+  expect(events.filter((e) => e.type === 'model_call').map((e) => e.turn)).toEqual([...Array(56).fill(1), 2])
   expect(f.provider.requests.at(-1)?.messages.at(-1)?.parts).toEqual([{ type: 'text', text: 'continue' }])
 })
 

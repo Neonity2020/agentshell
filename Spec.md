@@ -1,6 +1,10 @@
 # AgentShell — 技术规格书（Spec.md）
 
-> 版本：v1.25 · 状态：侧栏更新入口
+> 版本：v1.26 · 状态：取消引擎步数上限
+>
+> **v1.26**：取消引擎的步数上限：`runTurn` 不再有 `MAX_STEPS`，只在模型不再调用工具（`done`）、中断或
+> `error` 时结束；`RunTurnInput.deps` 移除 `maxSteps`。`turn_end.status` 的 `max_steps` 与 tool_result 的
+> `step_limit` 保留在协议里以兼容旧会话与历史回放，引擎不再产生。见 §6.3、§7.2、§14.2、§15。
 >
 > **v1.25**：桌面端下载并校验更新后，侧栏页脚右下角显示「更新到 X.Y.Z」/「Update to X.Y.Z」按钮，
 > 点击经主进程复用原有的重启确认与忙碌/不可写保护；没有可用更新、Web 模式或更新被禁用时不显示。
@@ -460,7 +464,7 @@ export type Part =
 规则：
 
 - 一条 `assistant` 消息 = 该次模型调用的全部 `reasoning` + `text` + `tool_call` parts；`tool_result` 放在紧随其后的 `user` 消息里（Anthropic 风格），provider 适配器负责转成各家格式（OpenAI 变成 `role:"tool"` 消息）。
-- **配对不变式**：每个 `tool_call` part，在紧随其后的 `user` 消息里恰有一个同 `callId` 的 `tool_result`，顺序与 `tool_call` 一致；**任何时刻落盘的 transcript 都满足它**。没有真正执行的工具调用也必须有结果（`isError: true`，`status` 说明原因）：用户拒绝 `denied`、用户中断 `interrupted`、参数无效 `invalid_input`、步数上限 `step_limit`、崩溃后恢复 `interrupted`。引擎用一个函数 `closeOpenToolCalls(transcript, status, reason)` 完成这件事；中断、步数上限、崩溃恢复三条路径都走它（§7.2、§7.3、§7.6），并有测试断言"任何出口落盘的 transcript 无悬空 tool_call"。
+- **配对不变式**：每个 `tool_call` part，在紧随其后的 `user` 消息里恰有一个同 `callId` 的 `tool_result`，顺序与 `tool_call` 一致；**任何时刻落盘的 transcript 都满足它**。没有真正执行的工具调用也必须有结果（`isError: true`，`status` 说明原因）：用户拒绝 `denied`、用户中断 `interrupted`、参数无效 `invalid_input`、崩溃后恢复 `interrupted`（旧会话里的 `step_limit` 仍然可读，但引擎不再产生）。引擎用一个函数 `closeOpenToolCalls(transcript, status, reason)` 完成这件事；中断与崩溃恢复两条路径都走它（§7.2、§7.3、§7.6），并有测试断言"任何出口落盘的 transcript 无悬空 tool_call"。
 - **`providerData` 是引擎看不透的东西**：thinking 签名（Anthropic）、encrypted reasoning（OpenAI Responses）、thought signature（Gemini，挂在 tool_call 上）都靠它回传，缺了模型会拒绝请求（Anthropic 的规则：*"The final assistant turn of the request has to start with a thinking block"*）。引擎只做两件事——**原样保存、原样交给 provider**——绝不解释、过滤或改写；适配器把它原样放进 AI SDK 的 `providerOptions`（AI SDK 只读本 provider 的命名空间，切换模型后旧命名空间自然被忽略）。`providerData` 只存在于 `transcript.json`：不进 journal、不上 wire，UI 不需要它。
 - `transcript.json` 是**模型记忆的完整快照**。每次模型调用前后都要落盘（调用前写"干净"版本，失败时能回滚到 `.state/` 里上一份良好的副本）。
 - 模型调用前，若 transcript 在磁盘上被外部改动过（比对 mtime/hash），以磁盘为准重新加载（保留该能力；v1 不做模型自编辑 transcript 的专门 UI）。
@@ -558,7 +562,8 @@ export interface ModelRequest {
   cacheHints?: { system?: boolean; tools?: boolean; messagesAt?: number[] }
 }
 
-/** 一个 tool_call 的结局。ok/error 来自真正的执行；其余是引擎合成的结果（§6.3 配对不变式）。 */
+/** 一个 tool_call 的结局。ok/error 来自真正的执行；其余是引擎合成的结果（§6.3 配对不变式）。
+ *  `step_limit` 只为回放旧会话保留，引擎不再产生（v1.26 取消了步数上限）。 */
 export type ToolResultStatus = 'ok' | 'error' | 'denied' | 'interrupted' | 'invalid_input' | 'step_limit'
 
 export type ModelStreamEvent =
@@ -646,7 +651,7 @@ interface RunTurnInput {
   takeSteers: () => QueuedEntry[]           // 取走待插入的 steer（§9.2；带图片引用；可为空）
   requestApproval: (req) => Promise<boolean>
   deps: {
-    contextWindow: number; outputDir: string; maxSteps: number; now: () => number
+    contextWindow: number; outputDir: string; now: () => number
     turn?: number; readRegistry?: Map<string, string>; home?: string
     lastContextTokens?: number; compactionThreshold?: number; compactionProvider?: Provider
     retryMax?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void>
@@ -660,14 +665,14 @@ interface RunTurnInput {
 ```
 
 控制器注入会话级读取记录、turn 号与持久化回调。调用前检查外部修改并落盘；有工具的 assistant 消息与对应结果一起提交，
-等待审批和执行中保留上一个完整版本。中断、错误与步数用尽时先补齐结果再落盘。M2 在取得写锁后恢复未结束的 turn，完整压缩调用在 M4 接入。
+等待审批和执行中保留上一个完整版本。中断与错误时先补齐结果再落盘。M2 在取得写锁后恢复未结束的 turn，完整压缩调用在 M4 接入。
 引擎在请求首条 user 消息前加环境块，原始用户输入单独保留，journal 不重复记录环境块。
 
 **算法**
 
 ```
 1. 追加用户消息到 transcript；yield {type:'user', text, images}
-2. for step in 1..MAX_STEPS (默认 50):
+2. loop（不设步数上限；只在模型不再调用工具、中断或 error 时离开）:
    a. for m of takeSteers(): 追加用户消息（text + images）；
         yield {type:'user', text: m.text, images: m.images.length, queued:false, queueId: m.queueId, at: m.at}
    b. if estimatedTokens(transcript) > COMPACT_THRESHOLD * contextWindow:
@@ -690,10 +695,7 @@ interface RunTurnInput {
       yield {type:'block_end'}
    e. yield {type:'context', usedTokens, windowTokens}
    f. if no tool calls: 正常结束 → 转到 END
-   g. if step === MAX_STEPS: 本步的工具调用一律不执行，每个补一条
-        tool_result(isError, status:'step_limit', "Step limit reached (MAX_STEPS); this tool was not run.")
-        → 转到 END（status = max_steps）
-   h. 对 tool calls 分组执行：
+   g. 对 tool calls 分组执行：
         - readOnly 工具：并发（上限 4），结果按原顺序追加
         - 非 readOnly：串行
       每个调用：
@@ -713,6 +715,10 @@ END（唯一出口，所有路径都经过）:
 ```
 
 **并行执行规则**：同一批 tool calls 里，连续的 `readOnly` 调用可并发，遇到非 readOnly 则成为批次边界；任何情况下 transcript 里的 `tool_result` 顺序必须与 `tool_call` 顺序一致。中断时保留已完成的结果，即使同批次中更早的调用仍未完成，也只对缺失的结果补 `interrupted`。
+
+**没有步数上限**：循环没有最大步数（v1.26 起），模型持续调用工具就一直执行下去，直到它不再调用工具（`done`）、
+用户中断（`interrupted`）或出错（`error`）。`turn_end.status` 的 `max_steps` 只是协议里保留的取值，
+只为旧 journal 回放而存在，引擎不再产生；也不会再补 `step_limit` 的合成结果。停止长任务的手段是中断（§7.3）。
 
 ### 7.3 中断（interrupt）
 
@@ -1543,7 +1549,7 @@ const fake = scriptedProvider([
 | Bot 人格 | 读取与保存校验、私有文件保护、跨会话与重启、撤销与删除保留人格、不同 Bot 和项目隔离、快照与重试期间固定、排队与下一轮生效、自动摘要隔离、CLI、提示快照、编辑与取消、清空和保存失败重试 |
 | 人格设置页 | 导航与刷新、Bot 选择和隔离、草稿保护、独立保存和恢复、聊天弹窗互通、桌面中英文切换 |
 | 新建对话 | 空侧栏双入口、取消保留草稿、空白路径提示、项目和最近目录同时可选、从已有项目新建、输入焦点、目录错误不回退、切回未发送过消息的 Bot、桌面端浏览目录与中英文入口 |
-| `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；`maxSteps`：最后一步的 tool_call 不执行、补 `step_limit` 结果。**队列去向**：turn 以 `done`/`max_steps` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
+| `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；**无步数上限**：连续调用工具超过 50 步仍继续执行，直到模型不再调用工具。**队列去向**：turn 以 `done` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
 | `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |
 | `pricing` | 未配置模型返回 `0`；标准 `inputPerM` + `outputPerM` 计算；`cachedPerM` / `cacheWritePerM` 从 `inputTokens` 扣除并在缺省时回退 `inputPerM`；缓存读/写超过 `inputTokens` 时夹取不为负；部分字段配置与 schema 拒绝负数/非有限数/未知键/原型键；`resolveModelPrice` 忽略原型属性 |
 | `context` | 截断边界；`estimateTokens`；压缩触发阈值、`compaction` 记录；缓存断点位置（Anthropic 适配器）。**切点**：`compactionCut` 只返回 step 边界（assistant 消息，或不含 tool_result 的 user 消息）、保留最近 4 条、取最大合法切点、无切点返回 `null`；当前 turn 首条 user 消息被摘要时摘要里原文附上；压缩后的 transcript 仍满足配对不变式、保留段的 `providerData` 原样 |
@@ -1597,7 +1603,7 @@ const fake = scriptedProvider([
 | ring 容量 `RING_MAX` | 2000 事件 | controller |
 | SSE 心跳 `PING_MS` | 15000 | sse |
 | SSE 重连退避 | 500ms 起，×2，上限 10s | stream.ts |
-| `MAX_STEPS` | 50 | loop |
+| 步数上限 | 无（引擎不限步数，仅在 `done` / `interrupted` / `error` 结束） | loop |
 | 工具输出上限 | 30,000 字符（头 20,000 + 尾 9,500 + 提示行） | context.ts |
 | `read` 默认/最大行数 | 2000 / 2000 | tools/read |
 | `glob` 结果上限 | 200 | tools/glob |

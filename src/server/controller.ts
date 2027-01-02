@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
-import { MAX_STEPS, runTurn } from '../agent/loop'
+import { runTurn } from '../agent/loop'
 import { calculateCostUsd, type PricingTable } from '../agent/pricing'
 import { Snapshots } from '../agent/snapshot'
 import { TOOLS } from '../agent/tools/registry'
@@ -387,7 +387,6 @@ export class SessionController {
         readRegistry: this.readRegistry,
         allowedTools: store.allowedTools,
         outputDir: join(store.dir, 'outputs'),
-        maxSteps: MAX_STEPS,
         now: Date.now,
         persist: () => store.persist(),
         beforeModel: () => store.reload(),

@@ -136,12 +136,13 @@ test('contiguous read-only calls run four at a time and never cross a writing ca
   ])
 })
 
-test('maxSteps does not execute the last step and fills all missing results', async () => {
-  using f = fixture([{ toolCalls: [write, read] }])
-  f.input.deps.maxSteps = 1
-  expect(await f.run()).toMatchObject({ status: 'max_steps', commands: 2, failures: 2 })
-  expect(f.events.filter((e) => e.type === 'tool_end').map((e) => e.status)).toEqual(['step_limit', 'step_limit'])
-  expect(existsSync(join(f.cwd, 'a.txt'))).toBe(false)
+test('the loop has no step cap and keeps running tool steps until the model stops calling tools', async () => {
+  const steps = Array.from({ length: 60 }, () => ({ toolCalls: [read] }))
+  using f = fixture([{ toolCalls: [write] }, ...steps, { text: 'Done' }])
+  expect(await f.run()).toMatchObject({ type: 'turn_end', status: 'done', commands: 61, failures: 0 })
+  expect(f.provider.requests).toHaveLength(62)
+  expect(f.events.filter((e) => e.type === 'tool_end').map((e) => e.status)).toEqual(Array(61).fill('ok'))
+  expect(f.events.filter((e) => e.type === 'turn_end').map((e) => e.status)).toEqual(['done'])
 })
 
 test('interrupting parallel reads preserves finished results on either side of a pending call', async () => {

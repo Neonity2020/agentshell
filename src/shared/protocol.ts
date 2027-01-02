@@ -288,6 +288,7 @@ export type Usage = z.infer<typeof usageSchema>
 
 const providerData = z.record(z.string(), z.record(z.string(), z.unknown()))
 export type ProviderData = z.infer<typeof providerData>
+// `step_limit` and `max_steps` stay in the schema so journals written before the step cap was removed still replay.
 const resultStatus = z.enum(['ok', 'error', 'denied', 'interrupted', 'invalid_input', 'step_limit'])
 export type ToolResultStatus = z.infer<typeof resultStatus>
 const call = { callId: z.string().min(1), name: z.string().min(1), providerData: providerData.optional() }
@@ -508,6 +509,7 @@ export interface SessionOpen {
   seq: number
   history: WireEvent[]
 }
+// Keep `max_steps` (and `step_limit` above): §9.3 event type, plus old journals must still validate on replay.
 export const turnStatus = z.enum(['done', 'error', 'interrupted', 'max_steps'])
 export type TurnEndStatus = z.infer<typeof turnStatus>
 const record = z.object({ ts: z.number(), turn: z.int().nonnegative() })
