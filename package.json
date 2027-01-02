@@ -2,6 +2,7 @@
   "name": "agentshell",
   "version": "1.27.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "A local-first coding agent workbench: a TypeScript agent engine, a local Bun server, and a web UI.",
   "scripts": {
