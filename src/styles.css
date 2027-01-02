@@ -113,6 +113,7 @@ small {
   overflow: hidden;
 }
 .sidebar {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 0 0 min(244px, 28vw);
@@ -120,6 +121,33 @@ small {
   background: var(--rail);
   border-right: 1px solid var(--border);
   padding: 0 14px var(--pad);
+}
+.sidebar-resizer {
+  position: absolute;
+  inset-block: 0;
+  right: -3px;
+  width: 6px;
+  margin: 0;
+  border: 0;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+}
+.sidebar-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0 2px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+.sidebar-resizer:hover::after,
+.sidebar-resizer:focus-visible::after,
+.sidebar-resizer[data-dragging="true"]::after {
+  background: var(--accent);
+}
+body.resizing-sidebar {
+  cursor: col-resize;
+  user-select: none;
 }
 .brand {
   font-weight: 650;

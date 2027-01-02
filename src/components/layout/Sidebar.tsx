@@ -5,10 +5,12 @@ import { Language, useMessages } from '../../lib/i18n'
 import type { Notice } from '../../lib/messages'
 import { projectMessages } from '../../lib/project-messages'
 import { notifyProjectSelected, useDesktopCommand, useRegisterProject, useSessions } from '../../lib/session'
+import { clampSidebarWidth, parseSidebarWidth, SIDEBAR_WIDTH_KEY, sidebarWidthBounds } from '../../lib/sidebar-width'
 import { okSchema, type Project, type SessionSummary } from '../../shared/protocol'
 import { Icon } from './Icon'
 import { ProjectManager, type Selection } from './ProjectManager'
 import { ProjectOptions } from './ProjectOptions'
+import { SidebarResizer } from './SidebarResizer'
 import { Toasts } from './Status'
 import { UpdateButton } from './UpdateButton'
 import './sidebar.css'
@@ -72,6 +74,30 @@ export function Sidebar({ open }: { open: boolean }) {
   const active = data.find((session) => session.id === sessionId)
   const activeGroup = active?.projectId ? `project:${active.projectId}` : active?.bot
   const [expanded, setExpanded] = useState(new Map<string, boolean>())
+  const [preferredWidth, setPreferredWidth] = useState<number | null>(() =>
+    parseSidebarWidth(localStorage.getItem(SIDEBAR_WIDTH_KEY)),
+  )
+  const [viewport, setViewport] = useState(() => window.innerWidth)
+  const bounds = sidebarWidthBounds(viewport)
+  const sidebarWidth = preferredWidth === null ? bounds.default : clampSidebarWidth(preferredWidth, viewport)
+
+  useEffect(() => {
+    const update = () => setViewport(window.innerWidth)
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [])
+
+  function resizeSidebar(width: number) {
+    const next = clampSidebarWidth(width, viewport)
+    setPreferredWidth(next)
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(next))
+  }
+
+  function resetSidebarWidth() {
+    setPreferredWidth(null)
+    localStorage.removeItem(SIDEBAR_WIDTH_KEY)
+  }
+
   const collections = Map.groupBy(data, ({ bot }) => bot)
   const projects = list?.projects ?? []
   const threads = Map.groupBy(collections.get(undefined) ?? [], ({ projectId }) => projectId)
@@ -210,7 +236,11 @@ export function Sidebar({ open }: { open: boolean }) {
   return (
     <>
       {open && (
-        <aside className="sidebar" id="sidebar">
+        <aside
+          className="sidebar"
+          id="sidebar"
+          style={preferredWidth === null ? undefined : { flexBasis: `${sidebarWidth}px` }}
+        >
           <Link to="/" className="brand">
             <span className="brand-icon">
               <Icon name="mark" size={19} />
@@ -318,6 +348,15 @@ export function Sidebar({ open }: { open: boolean }) {
             </button>
             <UpdateButton />
           </div>
+          <SidebarResizer
+            width={sidebarWidth}
+            min={bounds.min}
+            max={bounds.max}
+            fallback={bounds.default}
+            label={t.resizeSidebar}
+            onResize={resizeSidebar}
+            onReset={resetSidebarWidth}
+          />
         </aside>
       )}
       <dialog ref={dialog} className="sidebar-dialog" aria-label={heading} onClose={() => setModal(undefined)}>

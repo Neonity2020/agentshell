@@ -1418,6 +1418,7 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 | 组件 | 行为 |
 |---|---|
 | `AppShell` | 左：`Sidebar`（新建、搜索、Bot 合集和项目）；中：`<Transcript>` + `<Composer>`；顶部 `Header`（标题、模型、`ContextMeter`、连接状态） |
+| `SidebarResizer` | 侧栏右边界手柄（`role="separator"`，带 `aria-valuenow/min/max`）：按住拖动调宽，双击重置；聚焦后 `←`/`→` 每次 16px（`Shift` 48px）、`Home` 重置；宽度保存在 `localStorage`（`agentshell.sidebar-width`），无记录时用响应式默认宽度 |
 | `Transcript` | 渲染 `items`；`role="log"` `aria-live="polite"`；自动滚动逻辑（§11.5） |
 | `UserMessage` | 气泡，右对齐；显示 `queued` 标记；图片缩略图 |
 | `AssistantMessage` | Markdown（GFM）；代码块带复制 + 换行切换；流式中显示光标 |
@@ -1446,6 +1447,8 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 后台任务全部结束后停止轮询。打开会话时展开所属合集并高亮当前会话。
 折叠不影响正在进行的任务和搜索。新会话创建成功后立即刷新列表，不依赖首条消息发送成功。
 删除单条会话后更新数量，空合集隐藏，保留 Bot 文件和选择器入口。
+
+**侧栏宽度**：左边界固定，拖动右边界调整宽度；默认宽度与现有响应式一致（`min(244px, 28vw)`，`≤760px` 时 `min(220px, 42vw)`）。可调范围是当前视口默认宽度的 75%–150%，右边界最多向右扩展 50%；窗口缩放时已保存的宽度按新视口夹取。
 
 **键盘**：`Enter` / `Mod+Enter` / `Shift+Enter`（见上）；`Esc` 优先关闭弹层、右侧面板，再停止当前 turn。
 `Mod+K` 按标题、Bot 名、项目名或目录过滤未归档会话。选中结果时，已打开的侧栏滚动到对应会话，重复选中当前会话也一样。
@@ -1551,7 +1554,7 @@ const fake = scriptedProvider([
 | `lib/reducer` | 见 §11.3 |
 | `lib/pacer` | 见 §11.4（纯逻辑部分） |
 | `lib/stream` | SSE 解析：半帧、跨 chunk UTF-8、多行 data、心跳注释、重连退避（注入 timer）、snapshot 重置 |
-| UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner` |
+| UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner`；`SidebarResizer` 拖动与键盘调宽、边界夹取、双击重置 |
 | UI hooks（`src/lib/session.ts`） | 在注册了 DOM 的测试里挂载 hooks，`fetch` 全部由离线替身接管：新建对话把首条消息发出并在 `live` 时清空草稿；`hello` 后的 `text`/`approval_request`/`compaction`/`turn_end` 进入界面；发送失败进 toast、`interrupted` 的 `giveBack` 回到草稿、桌面桥收到 `notify`/`attention`；`deleted` 设置提示且 `reconnect()` 重开连接；工作空间选择与焦点、桌面命令回调、桌面草稿读写、`POST /api/projects`、PATCH 线程、设置与列表查询 |
 | 双语文案 | 五份文案目录（`messages`、`extensionMessages`、`personaMessages`、`projectMessages`、`providerMessages`）逐键比较 en 与 zh-CN：键、类型与函数参数个数一致，没有空串，只有白名单里的词允许两种语言同形 |
 | 后台服务 | 临时 home 启动、并发复用、首页不可用时跳过复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁、旧版本服务被新版本接管后自行退出并释放会话锁。另在进程内直接验证 `daemon.ts`：有效记录复用（不启动子进程）、版本/死 PID/短 token/损坏记录/ping 不一致/非 HTML 首页各自回落到启动新服务、子进程不报 READY 或报别家 PID 时失败、启动锁被占时等待持有者、空闲计时在活动时重置并可由 `resume()` 重新开始、版本接管只在空闲且 ping 与记录一致时触发 |
