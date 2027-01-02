@@ -172,6 +172,7 @@ macOS arm64 打包产物通过打包冒烟；离线注入假 Release 与假对�
 - [x] `runTurn` 不再有 `MAX_STEPS`（原 50 步）：模型持续调用工具就一直执行，直到它不再调用工具（`done`）、用户中断（`interrupted`）或出错（`error`）；`RunTurnInput.deps.maxSteps` 与 `closeOpenToolCalls` 的 `step_limit` 分支一并移除（§7.2、§15）。
 - [x] `turn_end.status` 的 `max_steps` 与 tool_result 的 `step_limit` 仍留在协议与界面文案里，只为回放旧会话与旧 journal；引擎不再产生。工具名、事件 type 与接口路径不变。
 - [x] 测试改为断言无上限：`tests/agent/loop.test.ts` 连续 60 步工具调用后以 `done` 结束，`tests/server/controller.test.ts` 用 55 步的 turn 验证单轮完成且迟到的 steer 在 `done` 之后起新 turn。
+- 发布：与 v1.27 一同发布为 `v1.27.0`（见下）。
 
 本地通过 lint、类型检查与 303 项测试。
 
@@ -180,6 +181,7 @@ macOS arm64 打包产物通过打包冒烟；离线注入假 Release 与假对�
 - [x] `config.json` 的可选 `maxCostUsd` 由此生效：它是**单个 turn** 的费用上限（含压缩摘要调用），达到或超过就在下一次模型调用前停下，下一个 turn 从 0 重新计数；只从配置文件读取，不经设置接口回显，缺省不设（§7.4、§9.6）。
 - [x] 引擎仍不设步数上限，`turn_end.status` 的取值、工具名、事件 type 与接口路径均不变。
 - 测试：`loop.test.ts` 断言 `shouldStop` 停在第二次模型调用前、错误码与统计快照；`controller.test.ts` 断言 `maxCostUsd` 停在本 turn 且下一个 turn 重新计数；`config.test.ts` 断言 `maxCostUsd` 只接受正有限数。
+- 发布：`package.json` 的 `version` 升为 `1.27.0`，GitHub Release `v1.27.0` 提供 `AgentShell-1.27.0-mac-arm64.zip` 与 `.dmg`（本地 ad-hoc 签名，未公证）；同时带上尚未发布的 v1.26（取消引擎步数上限）。
 
 本地通过 lint、类型检查与 306 项测试。
 
