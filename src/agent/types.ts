@@ -138,6 +138,8 @@ export interface RunTurnInput {
     home?: string
     shellAccess?: ShellAccess
     drainToolsOnAbort?: boolean
+    /** How long an aborted turn waits for cancelled tools before it gives up on them. */
+    drainTimeoutMs?: number
     memory?: MemoryScope
     persona?: BotPersona | Error
     extensions?: () => Extensions

@@ -68,6 +68,26 @@ function errorText(err: unknown) {
   return err instanceof Error ? err.message : 'Unexpected error'
 }
 
+// A tool that ignores cancellation must not hold the workspace lease forever, so the wait is bounded.
+const DRAIN_TIMEOUT_MS = 30_000
+
+async function drains(pending: Promise<void>[], ms: number) {
+  if (!pending.length) return true
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms)
+  })
+  const done = Promise.all(pending).then(
+    () => true,
+    () => true,
+  )
+  try {
+    return await Promise.race([done, timeout])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 export function addUsage(total: Usage, usage: Usage) {
   total.inputTokens += usage.inputTokens
   total.outputTokens += usage.outputTokens
@@ -330,7 +350,13 @@ async function* runBatch(
   } catch (err) {
     if (!signal.aborted) throw err
     // The host must not release a workspace lease while a cancelled mutation is still unwinding.
-    if (input.deps.drainToolsOnAbort) await Promise.all(pending)
+    if (input.deps.drainToolsOnAbort && !(await drains(pending, input.deps.drainTimeoutMs ?? DRAIN_TIMEOUT_MS)))
+      yield {
+        type: 'error',
+        code: 'drain_timeout',
+        at: now(),
+        message: 'A cancelled tool did not stop in time. Its workspace may still be in use.',
+      }
   }
   for (const call of calls) {
     const result = results.get(call)

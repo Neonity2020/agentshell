@@ -1571,7 +1571,7 @@ M4 右侧面板按需打开。点击本地文件链接或输入路径预览文�
 macOS 工作区沙箱允许动态加载器读取根目录 `/` 本身（`file-read-data` 精确匹配），该规则不授予子路径读取权限。
 审批和设置提示应区分默认沙箱与显式 `full` 模式。自动审批不改变工作区的 shell 权限。
 
-工作区共享控制：同一 AgentShell home 下，规范化路径相同或父子重叠的目录同一时刻只允许一个线程执行 turn 或 Undo，CLI 和 HTTP 共用持久锁；其他线程收到 409 session_busy。锁持有至工具结束及落盘，进程终止后可清理。每轮运行前更新工作区最近 checkpoint 所有者，其他重叠线程的旧 Undo 失效（409 conflict），跨重启同样生效；升级前没有所有权记录的 checkpoint 默认禁止撤销，下一轮重新建立基线。不能保证外部编辑器、不同 AgentShell home、显式 full 命令或故意脱离 shell 进程组的后台进程的行为。
+工作区共享控制：同一 AgentShell home 下，规范化路径相同或父子重叠的目录同一时刻只允许一个线程执行 turn 或 Undo，CLI 和 HTTP 共用持久锁；其他线程收到 409 session_busy。锁持有至工具结束及落盘，进程终止后可清理。中断的 turn 先等已取消的工具收尾再释放租约；等待上限 30 秒（`deps.drainTimeoutMs` 可覆盖），超时则在 journal 记一条 `error`（`code: 'drain_timeout'`）后结束 turn，不静默假定工具已停。每轮运行前更新工作区最近 checkpoint 所有者，其他重叠线程的旧 Undo 失效（409 conflict），跨重启同样生效；升级前没有所有权记录的 checkpoint 默认禁止撤销，下一轮重新建立基线。不能保证外部编辑器、不同 AgentShell home、显式 full 命令或故意脱离 shell 进程组的后台进程的行为。
 `memory` 工具不接收路径参数，只写主机拼出的 `$AGENTSHELL_HOME/memory/` 下那三个固定文件，因此它不需要、也不获得沙箱外的任意访问。
 
 ### 12.3 其它
@@ -1632,7 +1632,7 @@ const fake = scriptedProvider([
 | `pricing` | 未配置模型返回 `0`；标准 `inputPerM` + `outputPerM` 计算；`cachedPerM` / `cacheWritePerM` 从 `inputTokens` 扣除并在缺省时回退 `inputPerM`；缓存读/写超过 `inputTokens` 时夹取不为负；部分字段配置与 schema 拒绝负数/非有限数/未知键/原型键；`resolveModelPrice` 忽略原型属性；`maxCostUsd` 只接受正数（`config.json` 校验拒绝 0、负数与非数值） |
 | `context` | 截断边界；`estimateTokens`；压缩触发阈值、`compaction` 记录；缓存断点位置（Anthropic 适配器）。**切点**：`compactionCut` 只返回 step 边界（assistant 消息，或不含 tool_result 的 user 消息）、保留最近 4 条、取最大合法切点、无切点返回 `null`；当前 turn 首条 user 消息被摘要时摘要里原文附上；压缩后的 transcript 仍满足配对不变式、保留段的 `providerData` 原样 |
 | `store/replay` | journal 追加/截断尾行容错；`journalToEvents` 与实时事件同构（同一 turn 实时收集 vs 回放，`deepEqual`）；`open()` 形状；原子写；锁 |
-| `controller` | seq 严格递增；`hello` 不占 seq、不进 ring；ring 覆盖内 `after` 补发不重不漏，与实时段以 helloSeq 首尾相接；ring 外 / `after > helloSeq` → `snapshot`，且 `snapshot.seq === hello.seq`；登记订阅者与读取补发来源在同一锁内（并发注入测试）；`send` idle/steer/queue；turn 结束时队列的三种去向（`interrupted` → `giveBack` 并清空；`done` → 派发；`error` → 留队）；`interrupt` 幂等；`approve` 未知 callId 404；`unqueued`/`returned`；`maxCostUsd` 达到上限时以 `error` + `code:'stopped'` 停在本 turn 的下一次模型调用之前并写进 journal，下一条消息的新 turn 重新计数 |
+| `loop/controller` | 中断的 turn 等已取消工具收尾后再结束（工具忽略中断时按上限超时并记 `error`/`code:'drain_timeout'`）；seq 严格递增；`hello` 不占 seq、不进 ring；ring 覆盖内 `after` 补发不重不漏，与实时段以 helloSeq 首尾相接；ring 外 / `after > helloSeq` → `snapshot`，且 `snapshot.seq === hello.seq`；登记订阅者与读取补发来源在同一锁内（并发注入测试）；`send` idle/steer/queue；turn 结束时队列的三种去向（`interrupted` → `giveBack` 并清空；`done` → 派发；`error` → 留队）；`interrupt` 幂等；`approve` 未知 callId 404；`unqueued`/`returned`；`maxCostUsd` 达到上限时以 `error` + `code:'stopped'` 停在本 turn 的下一次模型调用之前并写进 journal，下一条消息的新 turn 重新计数 |
 | `server`（集成） | 起真实 HTTP（端口 0，临时 `AGENTSHELL_HOME`，FakeProvider）：`ping` 免鉴权；无 token → 401；错误 Host → 403；错误 Origin → 403；POST 建会话 → GET open → SSE → POST message → 收到 `hello`/`user`/`model_call`/`text`/`turn_end`；断线带 `after` 重连不丢；`history_changed` 409 路径；`file` 越界 403；ticket 过期被拒；DELETE → `deleted` 事件；`changes`/`undo` 对临时 git 仓库 |
 | `snapshot` | 首次 checkpoint；每 turn checkpoint；无变化不产生新 commit；undo 恢复修改/删除/新增；不改用户仓库（断言用户 `.git` HEAD 不变） |
 | `lib/reducer` | 见 §11.3 |

@@ -236,3 +236,47 @@ test('closing an interrupted batch preserves existing results and is idempotent'
   expect(closeOpenToolCalls(transcript, 'interrupted', 'stop')).toEqual([])
   expect(transcriptSchema.safeParse(transcript).success).toBe(true)
 })
+
+test('a cancelled turn waits for its tool to unwind, but stops waiting when the tool ignores abort', async () => {
+  const release = Promise.withResolvers<void>()
+  let unwound = false
+  const probe = (body: (signal: AbortSignal) => Promise<{ output: string }>): ToolDef => ({
+    name: 'probe',
+    description: 'probe',
+    readOnly: false,
+    schema: z.string(),
+    async execute(_input, ctx) {
+      return body(ctx.signal)
+    },
+  })
+
+  using patient = fixture([{ toolCalls: [{ name: 'probe', input: 'wait' }] }])
+  patient.input.deps.drainToolsOnAbort = true
+  patient.input.tools = [
+    probe(async (signal) => {
+      setImmediate(() => patient.abort.abort())
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+      await release.promise
+      unwound = true
+      return { output: 'unwound' }
+    }),
+  ]
+  const run = patient.run()
+  await Bun.sleep(40)
+  expect(patient.events.some((e) => e.type === 'turn_end')).toBe(false)
+  release.resolve()
+  expect(await run).toMatchObject({ type: 'turn_end', status: 'interrupted' })
+  expect(unwound).toBe(true)
+
+  using stubborn = fixture([{ toolCalls: [{ name: 'probe', input: 'hang' }] }])
+  stubborn.input.deps.drainToolsOnAbort = true
+  stubborn.input.deps.drainTimeoutMs = 40
+  stubborn.input.tools = [
+    probe(() => {
+      setImmediate(() => stubborn.abort.abort())
+      return Promise.withResolvers<never>().promise
+    }),
+  ]
+  expect(await stubborn.run()).toMatchObject({ type: 'turn_end', status: 'interrupted' })
+  expect(stubborn.events.find((e) => e.type === 'error')).toMatchObject({ code: 'drain_timeout' })
+})
