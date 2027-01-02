@@ -294,7 +294,8 @@ bun run smoke:desktop:win # Packaged Windows client smoke test (run after `bun r
 bun run smoke:desktop:mac # Packaged macOS client smoke test (run after `bun run package:mac`)
 ```
 
+All tests use temporary `AGENTSHELL_HOME` directories and offline scripted providers; they never access the network, real models, or `~/.agentshell`.
+
 ## License
 
 This project is licensed under the [MIT License](./LICENSE).
-All tests use temporary `AGENTSHELL_HOME` directories and offline scripted providers; they never access the network, real models, or `~/.agentshell`.
