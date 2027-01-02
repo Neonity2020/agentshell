@@ -163,7 +163,7 @@ export const magpieRouteQuerySchema = z.strictObject({
 })
 
 export function requiresFreshApproval(name: string) {
-  return name === 'web_search' || name.startsWith('mcp__')
+  return name === 'web_search' || name === 'memory' || name.startsWith('mcp__')
 }
 
 export const settingsSchema = z.strictObject({

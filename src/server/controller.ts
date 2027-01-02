@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { runTurn } from '../agent/loop'
+import { memoryTargets, memoryTool } from '../agent/memory'
 import { calculateCostUsd, type PricingTable } from '../agent/pricing'
 import { Snapshots } from '../agent/snapshot'
 import { TOOLS } from '../agent/tools/registry'
@@ -359,6 +360,8 @@ export class SessionController {
     this.save('running', this.seq, turn)
     const persona = options.getPersona?.()
     const search = options.getWebSearch?.()
+    const memoryScope = { bot: store.meta.bot, projectId: store.meta.projectId }
+    const memory = memoryTool(memoryTargets(store.home, memoryScope), store.redact)
     let turnCost = 0
     if (turn === 1 && !store.meta.title && entry.text) {
       store.meta.title = Array.from(store.redact(entry.text)).slice(0, 60).join('')
@@ -375,13 +378,14 @@ export class SessionController {
       images: entry.images,
       model,
       provider: options.provider,
-      tools: search ? [...TOOLS, search] : TOOLS,
+      tools: search ? [...TOOLS, memory, search] : [...TOOLS, memory],
       approvalMode,
       signal,
       requestApproval: options.requestApproval ?? (() => approvalPromise ?? Promise.resolve(false)),
       takeSteers: () => this.takeSteers(),
       deps: {
         home: store.home,
+        memory: memoryScope,
         persona,
         extensions: () => readExtensions(store.home),
         turn,

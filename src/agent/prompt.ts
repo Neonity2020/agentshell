@@ -47,7 +47,7 @@ async function instructions(path: string) {
   }
 }
 
-export async function buildContextBlock(cwd: string, home: string, now = Date.now()): Promise<string> {
+export async function buildContextBlock(cwd: string, home: string, now = Date.now(), memory?: string): Promise<string> {
   const git = findGit()
   const env = workspaceEnv(cwd, home)
   async function gitOutput(...args: string[]) {
@@ -88,5 +88,5 @@ git: ${root ? branch || 'HEAD' : 'not a git repository'}
 </context>
 <agents-md>
 ${files.filter(Boolean).join('\n')}
-</agents-md>`
+</agents-md>${memory ? `\n${memory}` : ''}`
 }

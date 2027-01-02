@@ -48,6 +48,11 @@ export interface ToolResult {
   outputPath?: string
   details?: Record<string, unknown>
 }
+/** Durable memory scopes the host has in scope for one turn (Spec §8.3). */
+export interface MemoryScope {
+  bot?: string
+  projectId?: string
+}
 export interface ToolContext {
   callId: string
   sessionId: string
@@ -124,6 +129,7 @@ export interface RunTurnInput {
     turn?: number
     readRegistry?: Map<string, string>
     home?: string
+    memory?: MemoryScope
     persona?: BotPersona | Error
     extensions?: () => Extensions
     retryMax?: number

@@ -185,3 +185,12 @@ macOS arm64 打包产物通过打包冒烟；离线注入假 Release 与假对�
 
 本地通过 lint、类型检查与 306 项测试。
 
+
+## v1.28 — 长期记忆（未发布）
+- [x] 新增 `memory` 工具与 `$AGENTSHELL_HOME/memory/` 笔记：`global`、`bots/<bot>`、`projects/<projectId>` 三个作用域，纯文本 Markdown、一行一条；路径由主机按作用域固定拼出，模型不提供路径，作用域值先过 `botNameSchema` / `projectIdSchema`（§8.3、§6.1）。
+- [x] 每轮开始时把非空作用域以 `<memory>` 块追加在 context 的 `</agents-md>` 之后；没有笔记时该块不出现，`prompt.test.ts` 快照不变（§7.5）。
+- [x] `add` 按行拆条并去重，单条 ≤ 500 字符、单作用域 ≤ 6000 字符；`remove` 只在文本完全一致时删除；写入前做凭据脱敏检查；`ask` 模式逐次审批且不能记住授权（`requiresFreshApproval`）（§8.3、§12.3）。
+- [x] 引擎只增加可选 `deps.memory`（`{ bot?, projectId? }`），控制器为每个会话追加 `memory` 工具；六个内置工具、事件 type 与接口路径不变。
+- 测试：新增 `tests/agent/memory.test.ts`（作用域映射与非法 ID、去重与精确删除、单条与总量上限、凭据拒绝、截断注入、跨作用域隔离、逐次审批）与 `tests/server/memory.test.ts`（Bot 会话写入后同一 Bot 的下一会话注入、异名 Bot 不可见）。
+
+本地通过 lint、类型检查、314 项测试与覆盖率门禁（`src/agent` 90.36%、`src/server` 96.67%）。

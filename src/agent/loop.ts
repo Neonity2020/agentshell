@@ -6,6 +6,7 @@ import type { TurnEndStatus } from '../shared/protocol'
 import { requiresFreshApproval } from '../shared/protocol'
 import { applyCompaction, compact, compactionCut, estimateTokens, OUTPUT_LIMIT, truncateToolOutput } from './context'
 import { openExtensions } from './extensions'
+import { memoryPrompt, memoryTargets } from './memory'
 import { buildContextBlock, buildSystemPrompt } from './prompt'
 import { toolJsonSchemas } from './tools/registry'
 import {
@@ -349,7 +350,8 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
     let lastUsed = deps.lastContextTokens ?? 0
     let compactionFailed = false
     const home = deps.home ?? process.env.AGENTSHELL_HOME ?? dirname(dirname(input.sessionDir))
-    const context = await buildContextBlock(cwd, home, start)
+    const memory = await memoryPrompt(memoryTargets(home, deps.memory))
+    const context = await buildContextBlock(cwd, home, start, memory)
     await using extensions = await openExtensions(deps.extensions, cwd, input.userText, signal)
     const tools = [...input.tools, ...extensions.tools]
     const system = buildSystemPrompt(cwd, deps.persona) + extensions.prompt

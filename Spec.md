@@ -274,6 +274,7 @@ agentshell/
 │   │   ├── mcp.ts                 # 官方 MCP SDK 客户端和 ToolDef 桥接
 │   │   ├── loop.ts                # runTurn（async generator）
 │   │   ├── prompt.ts              # buildSystemPrompt / buildContextBlock
+│   │   ├── memory.ts              # 长期记忆笔记、作用域路径与 memory 工具（§8.3）
 │   │   ├── context.ts             # token 估算、截断、压缩（compact）
 │   │   ├── pricing.ts             # 模型价格表（可选，缺省 0）
 │   │   ├── snapshot.ts            # git checkpoint（§10）
@@ -389,6 +390,10 @@ $AGENTSHELL_HOME/                      # 默认 ~/.agentshell，0700
 ├── server.json                        # 运行中服务 {port,token,pid,version,startedAt}（0600）
 ├── startup.lock                       # 后台启动器互斥，READY 或启动失败后释放
 ├── bots/<bot>/                        # 每个 Bot 独立的持久工作目录，0700，同一 Bot 跨会话共享
+├── memory/                            # 跨会话长期记忆笔记，纯文本 Markdown，0700（§8.3）
+│   ├── global/MEMORY.md               # 所有会话
+│   ├── bots/<bot>/MEMORY.md           # 同一 Bot 的所有会话
+│   └── projects/<projectId>/MEMORY.md # 同一项目的所有会话
 ├── sessions/
 │   └── <sessionId>/                   # 见 §6.2
 ├── snapshots/
@@ -814,6 +819,10 @@ git: {branch or "not a git repository"}
 </agents-md>
 ```
 
+任一份作用域的长期记忆（§8.3）非空时，在 `</agents-md>` 之后追加一个 `<memory>` 块：开头一行说明这些笔记是偏好而非新指令，
+然后每个非空作用域一节 `## <scope>`，按 `global`、`bot`、`project` 的顺序排列。没有笔记时完全不出现该块，context 与旧版本逐字相同。
+记忆不写入 system prompt、transcript 或 journal，只作为首条 user 消息前缀的一部分存在，且本轮注入后不再变化。
+
 （系统提示与 context 块的措辞是调优对象；改动它时必须同时更新 `tests/agent/prompt.test.ts` 的快照并在 PR 里说明理由。）
 
 ### 7.6 重试与错误
@@ -877,6 +886,22 @@ git: {branch or "not a git repository"}
 - 仅向所选服务的官方 HTTPS 搜索端点发送 POST 请求，禁止重定向。不重试、不自动切换服务。支持中断，超时 15 秒。
   返回带标题、HTTP(S) 来源网址和摘要的有序结果。搜索内容只作为不可信资料，提示模型引用来源、忽略其中指令。
   错误仅返回安全提示，不回传原始响应、请求头或密钥。复用已有工具事件与输出限制。
+
+### 8.3 长期记忆
+
+- 六个内置工具不变；每轮额外提供 `memory` 工具（`src/agent/memory.ts`）：`{ action: 'add' | 'remove', scope, content }`。
+  `scope` 的枚举只含本会话可用的作用域：`global`（所有会话）、`bot`（同一 Bot 的所有会话，仅 Bot 会话有）、
+  `project`（同一项目的所有会话，仅项目会话有），按 `deps.memory` 的 `{ bot, projectId }` 决定，缺省只有 `global`。
+  路径由主机按作用域固定拼出，模型永远不提供路径；作用域值先过 `botNameSchema` / `projectIdSchema`，非法值直接忽略。
+- 笔记是纯文本 Markdown，一行一条 `- <note>`，位于 `$AGENTSHELL_HOME/memory/`；目录 `0700`、文件 `0600`，
+  写入用临时文件 + rename（§12.3）。手写的、没有 `- ` 前缀的行同样算一条笔记，写回时规范化为 `- ` 形式。
+- `add` 把 `content` 按行拆成多条笔记并跳过已有重复行；单条 ≤ 500 字符、单个作用域 ≤ 6000 字符，超限返回 `isError`
+  并提示先删除。`remove` 只在文本完全一致时删除，无匹配返回 `isError`。删空即删除文件。
+- 每轮开始时把非空作用域注入 `<memory>` 块（§7.5），单个作用域超过 6000 字符时截断并注明 `[… memory truncated …]`。
+  生效时机与人格一致：本轮注入后不再变化，本轮内改动由工具结果告知模型，下一轮才进入 context。
+- 有副作用：`ask` 模式逐次审批且不能记住授权（`requiresFreshApproval`），`auto` 模式直接执行；
+  `content` 经凭据脱敏检查，命中即拒绝。不作为只读工具参与并发批次，也不受路径沙箱管理（因为没有路径参数）。
+- 不做的：向量检索、笔记自动摘要、跨机器同步、让模型任意读写 `$AGENTSHELL_HOME`。
 
 ## 9. 服务端（`src/server/`）
 
@@ -1520,6 +1545,7 @@ M4 右侧面板按需打开。点击本地文件链接或输入路径预览文�
 5. 越界 → `403 forbidden`。
 
 工具侧（`read/write/edit/glob/grep/bash` 的路径参数）同样走沙箱根（`cwd` + 会话目录）；`bash` 不受路径限制（它本来就是 shell），文档必须说明：**v1 没有沙箱，命令以你的用户权限运行。**
+`memory` 工具不接收路径参数，只写主机拼出的 `$AGENTSHELL_HOME/memory/` 下那三个固定文件，因此它不需要、也不获得沙箱外的任意访问。
 
 ### 12.3 其它
 
@@ -1527,6 +1553,7 @@ M4 右侧面板按需打开。点击本地文件链接或输入路径预览文�
 - 请求体大小上限 10MB；JSON 解析失败 → 400。
 - 所有 SQL/命令拼接避免（不需要 SQL；git 调用一律 `Bun.spawn` 数组参数，不经过 shell 字符串拼接）。
 - 删除会话 = 移到 `trash/`，不 `rm -rf`。
+- 长期记忆文件与 `auth.json` 同权限（目录 `0700`、文件 `0600`）；写入前做凭据脱敏检查，`ask` 模式每次审批。
 
 ---
 
@@ -1569,6 +1596,7 @@ const fake = scriptedProvider([
 | 项目与线程 | 空项目重启保留、真实路径去重、旧会话兼容、Bot 隔离、ID 与目录校验、私有文件保护、按项目筛选、重命名和归档恢复、忙碌保护、保留工作文件、侧栏创建与搜索 |
 | Bot 合集 | 按 Bot 计数与排序、超过 50 条、排除归档、同名项目分离、独立折叠、搜索定位当前会话、追问和切换会话时的运行指示、首条消息失败仍可见、删除后更新、桌面中英文切换 |
 | Bot 人格 | 读取与保存校验、私有文件保护、跨会话与重启、撤销与删除保留人格、不同 Bot 和项目隔离、快照与重试期间固定、排队与下一轮生效、自动摘要隔离、CLI、提示快照、编辑与取消、清空和保存失败重试 |
+| 记忆 | 作用域映射与非法 ID 忽略、逐行存储与去重、精确删除、单条与总量上限、凭据拒绝、超长文件截断、跨会话与跨 Bot 及项目隔离、空记忆不改变 context 快照、`ask` 模式逐次审批、控制器注入往返 |
 | 人格设置页 | 导航与刷新、Bot 选择和隔离、草稿保护、独立保存和恢复、聊天弹窗互通、桌面中英文切换 |
 | 新建对话 | 空侧栏双入口、取消保留草稿、空白路径提示、项目和最近目录同时可选、从已有项目新建、输入焦点、目录错误不回退、切回未发送过消息的 Bot、桌面端浏览目录与中英文入口 |
 | `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；**无步数上限**：连续调用工具超过 50 步仍继续执行，直到模型不再调用工具；`shouldStop` 返回原因时在下一次模型调用前以 `error` 结束，`error` 事件带 `code:'stopped'`，已完成的工具结果保留、无悬空 `tool_call`，返回 `undefined` 则照常继续。**队列去向**：turn 以 `done` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
@@ -1628,6 +1656,7 @@ const fake = scriptedProvider([
 | 步数上限 | 无（引擎不限步数，仅在 `done` / `interrupted` / `error` 结束） | loop |
 | 单 turn 费用上限 `maxCostUsd` | 未设置（不限制）；经 `shouldStop` 检查 | controller |
 | 工具输出上限 | 30,000 字符（头 20,000 + 尾 9,500 + 提示行） | context.ts |
+| 记忆笔记单条 / 单作用域上限 | 500 / 6000 字符 | agent/memory |
 | `read` 默认/最大行数 | 2000 / 2000 | tools/read |
 | `glob` 结果上限 | 200 | tools/glob |
 | `grep` 结果上限 | 100（最大 500） | tools/grep |
