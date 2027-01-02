@@ -29,6 +29,8 @@ test('workspace launch arguments isolate Linux namespaces and Mac filesystem per
   const mac = sandboxArgs(shell, '/example/work', '/example/temp', 'echo hi', 'darwin')
   expect(mac[0]).toBe('/usr/bin/sandbox-exec')
   expect(mac[2]).toContain('(deny default)')
+  expect(mac[2]).toContain('(allow file-read-data (literal "/"))')
+  expect(mac[2]).not.toContain('(subpath "/")')
   expect(mac[2]).toContain('(allow file-write* (subpath "/example/work") (subpath "/example/temp")')
   expect(mac[2]).not.toContain('(allow network')
   expect(() => sandboxArgs(shell, '/work', '/temp', 'echo hi', 'win32')).toThrow()
@@ -40,6 +42,15 @@ test('disabled shell refuses even in auto approval mode', async () => {
   await f.run()
   expect(result(f)).toMatchObject({ isError: true, output: expect.stringContaining('disabled') })
   expect(existsSync(join(f.cwd, 'denied.txt'))).toBe(false)
+})
+
+test.if(process.platform === 'darwin')('default macOS sandbox starts Bash, system tools and Bun', async () => {
+  const command = 'printf ready > "$TMPDIR/check" && /bin/cat "$TMPDIR/check" > ready.txt && bun --version'
+  using f = fixture([{ toolCalls: [bash(command)] }, { text: 'done' }])
+  delete f.input.deps.shellAccess
+  await f.run()
+  expect(result(f)).toMatchObject({ isError: false, exitCode: 0, output: expect.stringContaining(Bun.version) })
+  expect(readFileSync(join(f.cwd, 'ready.txt'), 'utf8')).toBe('ready')
 })
 
 test('workspace shell writes only within its root, or fails closed when the OS sandbox cannot launch', async () => {

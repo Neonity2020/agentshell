@@ -2,6 +2,11 @@ import type { Locale } from '../shared/protocol'
 
 export const localeNames = { en: 'English', 'zh-CN': '简体中文' } satisfies Record<Locale, string>
 
+const commandWarning = {
+  en: 'Commands run in a sandbox by default. In full mode, they run with your user permissions, without a sandbox.',
+  'zh-CN': '命令默认在沙箱中运行。full 模式下，命令以你的用户权限运行，没有沙箱隔离。',
+} satisfies Record<Locale, string>
+
 export const en = {
   language: 'Language',
   native: {
@@ -160,7 +165,7 @@ export const en = {
   autoApproval: 'Auto approval',
   askApproval: 'Ask before changes',
   busyHint: 'Enter to steer · Ctrl / ⌘ + Enter to queue · Esc to stop',
-  autoHint: 'Auto approval · Commands run with your user permissions',
+  autoHint: 'Auto approval · Workspace shell permissions still apply',
   idleHint: 'Enter to send · Shift + Enter for a new line',
   conversation: 'Conversation',
   newContent: 'New content',
@@ -190,7 +195,7 @@ export const en = {
   output: 'Output',
   approvalRequired: 'Approval required',
   allowTool: (name: string) => `Allow ${name}?`,
-  commandWarning: 'Commands run with your user permissions, without a sandbox.',
+  commandWarning: commandWarning.en,
   rememberTool: 'Always allow this tool in this session',
   allow: 'Allow',
   deny: 'Deny',
@@ -239,8 +244,7 @@ export const en = {
   toolApproval: 'Tool approval',
   ask: 'Ask before writes and commands',
   automatic: 'Allow automatically',
-  modelHelp:
-    'Enter a provider/model ID or choose a saved model. Shell commands run with your user permissions, without a sandbox.',
+  modelHelp: `Enter a provider/model ID or choose a saved model. ${commandWarning.en}`,
   context: 'Context',
   defaultWindow: 'Default window (tokens)',
   threshold: 'Compaction threshold',
@@ -475,7 +479,7 @@ const zhCN: Messages = {
   autoApproval: '自动批准',
   askApproval: '修改前询问',
   busyHint: 'Enter 补充指令 · Ctrl / ⌘ + Enter 排队 · Esc 停止',
-  autoHint: '自动批准 · 命令将以你的用户权限执行',
+  autoHint: '自动批准 · 命令仍遵循工作区权限设置',
   idleHint: 'Enter 发送 · Shift + Enter 换行',
   conversation: '对话',
   newContent: '新内容',
@@ -505,7 +509,7 @@ const zhCN: Messages = {
   output: '输出',
   approvalRequired: '需要批准',
   allowTool: (name: string) => `允许执行 ${name} 吗？`,
-  commandWarning: '命令会以你的用户权限运行，没有沙箱隔离。',
+  commandWarning: commandWarning['zh-CN'],
   rememberTool: '在此会话中始终允许使用此工具',
   allow: '允许',
   deny: '拒绝',
@@ -554,7 +558,7 @@ const zhCN: Messages = {
   toolApproval: '工具审批',
   ask: '写入文件和执行命令前询问',
   automatic: '自动允许',
-  modelHelp: '按 provider/model 格式输入模型 ID，或选择已保存的模型。Shell 命令会以你的用户权限运行，没有沙箱隔离。',
+  modelHelp: `按 provider/model 格式输入模型 ID，或选择已保存的模型。${commandWarning['zh-CN']}`,
   context: '上下文',
   defaultWindow: '默认窗口大小（token）',
   threshold: '压缩阈值',

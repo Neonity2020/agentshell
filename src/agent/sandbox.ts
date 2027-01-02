@@ -65,6 +65,8 @@ export function sandboxArgs(
       '(allow process-exec process-fork)',
       '(allow sysctl-read)',
       '(allow file-read-metadata)',
+      // dyld opens / while locating its shared cache. A subpath rule would expose the entire filesystem.
+      '(allow file-read-data (literal "/"))',
       `(allow file-read* ${readable}${runtime ? ` (literal ${JSON.stringify(runtime)})` : ''})`,
       `(allow file-write* ${writable} (literal "/dev/null"))`,
     ].join('\n')
