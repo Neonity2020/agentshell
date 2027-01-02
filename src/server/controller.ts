@@ -28,6 +28,10 @@ import { RING_MAX, Subscribers } from './subscribers'
 
 export { RING_MAX }
 
+function usd(value: number) {
+  return `$${value < 0.01 ? value.toFixed(4) : value.toFixed(2)}`
+}
+
 interface ControllerOptions {
   provider: Provider
   contextWindow: number
@@ -37,6 +41,7 @@ interface ControllerOptions {
   getPersona?: () => RunTurnInput['deps']['persona']
   getWebSearch?: () => ToolDef | undefined
   pricing?: PricingTable
+  maxCostUsd?: number
   requestApproval?: RunTurnInput['requestApproval']
   onEvent?: (event: WireEvent) => void
 }
@@ -404,6 +409,12 @@ export class SessionController {
             usedTokens,
             windowTokens: options.contextWindow,
           })
+        },
+        // Per turn on purpose: the next message gets a fresh budget, so the session never locks itself out.
+        shouldStop: () => {
+          const limit = options.maxCostUsd
+          if (limit === undefined || turnCost < limit) return
+          return `Stopped before the next model call: this turn spent ${usd(turnCost)}, reaching maxCostUsd=${usd(limit)}.`
         },
       },
     })

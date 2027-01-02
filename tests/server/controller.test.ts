@@ -95,6 +95,41 @@ test('a turn longer than 50 tool steps finishes as one done turn and a late stee
   expect(f.provider.requests.at(-1)?.messages.at(-1)?.parts).toEqual([{ type: 'text', text: 'continue' }])
 })
 
+test('maxCostUsd stops the turn before the next model call and the next turn starts with a fresh budget', async () => {
+  const model = { provider: 'fake', id: 'main' }
+  // 1000 input tokens at $60/M = $0.06 per call, so one tool step already exceeds a $0.05 limit.
+  const pricing = { 'fake/main': { inputPerM: 60, outputPerM: 0 } }
+  using f = fixture([
+    { toolCalls, usage: { inputTokens: 1000, outputTokens: 0 } },
+    { text: 'never requested' },
+    { text: 'again', usage: { inputTokens: 1000, outputTokens: 0 } },
+  ])
+  const store = await SessionStore.create(f.home, { model, cwd: f.cwd, approvalMode: 'ask' })
+  const session = new SessionController(store, {
+    provider: f.provider,
+    contextWindow: 200000,
+    pricing,
+    maxCostUsd: 0.05,
+  })
+  try {
+    session.send('first')
+    expect(await session.settled).toBe('error')
+    expect(f.provider.requests).toHaveLength(1)
+    expect(session.state().usage.costUsd).toBeCloseTo(0.06, 10)
+    expect(store.records()).toContainEqual(expect.objectContaining({ kind: 'error', code: 'stopped' }))
+    const events = session.open().history
+    expect(events.filter((e) => e.type === 'error')).toMatchObject([
+      { code: 'stopped', message: expect.stringContaining('maxCostUsd=$0.05') },
+    ])
+    expect(events.filter((e) => e.type === 'turn_end').map((e) => e.status)).toEqual(['error'])
+    session.send('second')
+    expect(await session.settled).toBe('done')
+    expect(f.provider.requests).toHaveLength(2)
+  } finally {
+    await session.destroy()
+  }
+})
+
 test('a new message sent from interrupted turn_end starts immediately and saves after the old turn', async () => {
   using f = fixture([{ text: 'partial' }, { text: 'done' }])
   const { session, store, events } = await controller(f, (e) => {

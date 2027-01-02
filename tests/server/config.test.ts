@@ -1,7 +1,16 @@
 import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pkg from '../../package.json'
-import { agentSettings, ConfigError, contextWindowFor, loadConfig, PROJECT_ROOT } from '../../src/server/config'
+import {
+  agentSettings,
+  ConfigError,
+  contextWindowFor,
+  loadConfig,
+  PROJECT_ROOT,
+  readAgentConfig,
+} from '../../src/server/config'
 import { formatReady, parseReady } from '../../src/server/ready'
 
 describe('loadConfig', () => {
@@ -54,6 +63,22 @@ test('agent defaults use DeepSeek Flash with a 1M window without polluting provi
   expect(config.providers).toEqual({})
   expect(config.models).toContainEqual({ provider: 'deepseek', id: 'deepseek-flash', contextWindow: 1_000_000 })
   expect(contextWindowFor(config, config.defaultModel)).toBe(1_000_000)
+  expect(config.maxCostUsd).toBeUndefined()
+})
+
+test('maxCostUsd comes from config.json and must be a positive finite number', () => {
+  const home = mkdtempSync(join(tmpdir(), 'agentshell-config-'))
+  const write = (value: unknown) => writeFileSync(join(home, 'config.json'), JSON.stringify({ maxCostUsd: value }))
+  try {
+    write(1.5)
+    expect(agentSettings(home).maxCostUsd).toBe(1.5)
+    for (const bad of [0, -1, '2', null, true, Number.POSITIVE_INFINITY]) {
+      write(bad)
+      expect(() => readAgentConfig(home)).toThrow(ConfigError)
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 describe('READY line', () => {

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { closeOpenToolCalls } from '../../src/agent/loop'
-import { type Message, ProviderError, type ToolDef } from '../../src/agent/types'
+import { type Message, ProviderError, type ToolDef, type TurnStats } from '../../src/agent/types'
 import { transcriptSchema } from '../../src/shared/protocol'
 import { fixture } from './fixture'
 
@@ -143,6 +143,27 @@ test('the loop has no step cap and keeps running tool steps until the model stop
   expect(f.provider.requests).toHaveLength(62)
   expect(f.events.filter((e) => e.type === 'tool_end').map((e) => e.status)).toEqual(Array(61).fill('ok'))
   expect(f.events.filter((e) => e.type === 'turn_end').map((e) => e.status)).toEqual(['done'])
+})
+
+test('shouldStop ends the turn before the next model call and reports the reason', async () => {
+  using f = fixture([
+    { toolCalls: [write], usage: { inputTokens: 10, outputTokens: 5 } },
+    { toolCalls: [read] },
+    { text: 'Done' },
+  ])
+  const seen: TurnStats[] = []
+  f.input.deps.shouldStop = (stats) => {
+    seen.push(stats)
+    return stats.commands >= 1 ? 'budget exhausted' : undefined
+  }
+  expect(await f.run()).toMatchObject({ type: 'turn_end', status: 'error', error: 'budget exhausted', commands: 1 })
+  expect(f.provider.requests).toHaveLength(1)
+  expect(f.events.filter((e) => e.type === 'error')).toMatchObject([{ code: 'stopped', message: 'budget exhausted' }])
+  expect(seen).toMatchObject([
+    { steps: 0, commands: 0, failures: 0, usage: { inputTokens: 0, outputTokens: 0 } },
+    { steps: 1, commands: 1, failures: 0, usage: { inputTokens: 10, outputTokens: 5 } },
+  ])
+  expect(f.input.transcript.map((m) => m.role)).toEqual(['user', 'assistant', 'user'])
 })
 
 test('interrupting parallel reads preserves finished results on either side of a pending call', async () => {

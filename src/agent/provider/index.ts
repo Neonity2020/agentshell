@@ -19,6 +19,7 @@ export const configSchema = z.looseObject({
   ...settingsSchema.omit({ credentials: true }).partial().shape,
   contextWindow: z.union([z.int().positive(), z.record(z.string(), z.int().positive())]).optional(),
   pricing: pricingTableSchema.optional(),
+  maxCostUsd: z.number().finite().positive().optional(),
 })
 export type AgentConfig = z.infer<typeof configSchema>
 

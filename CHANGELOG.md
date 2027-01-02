@@ -175,3 +175,11 @@ macOS arm64 打包产物通过打包冒烟；离线注入假 Release 与假对�
 
 本地通过 lint、类型检查与 303 项测试。
 
+## v1.27 — turn 费用上限（2027-01-02）
+- [x] `runTurn` 新增宿主钩子 `deps.shouldStop(stats)`：每个 step 的模型调用前询问一次，返回非空原因就以 `error` 结束本 turn，先发 `error` 事件（`code:'stopped'`，message 即原因）；检查在取走 steer 之前，未消费的 steer 按 §7.3 的 `error` 规则留队（§7.2）。
+- [x] `config.json` 的可选 `maxCostUsd` 由此生效：它是**单个 turn** 的费用上限（含压缩摘要调用），达到或超过就在下一次模型调用前停下，下一个 turn 从 0 重新计数；只从配置文件读取，不经设置接口回显，缺省不设（§7.4、§9.6）。
+- [x] 引擎仍不设步数上限，`turn_end.status` 的取值、工具名、事件 type 与接口路径均不变。
+- 测试：`loop.test.ts` 断言 `shouldStop` 停在第二次模型调用前、错误码与统计快照；`controller.test.ts` 断言 `maxCostUsd` 停在本 turn 且下一个 turn 重新计数；`config.test.ts` 断言 `maxCostUsd` 只接受正有限数。
+
+本地通过 lint、类型检查与 306 项测试。
+

@@ -66,6 +66,9 @@ function errorText(err: unknown) {
   return err instanceof Error ? err.message : 'Unexpected error'
 }
 
+// Carries the host's stop reason through the catch block so it ends the turn as `error` + code `stopped`.
+class StopError extends Error {}
+
 export function addUsage(total: Usage, usage: Usage) {
   total.inputTokens += usage.inputTokens
   total.outputTokens += usage.outputTokens
@@ -364,6 +367,9 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
     }
     for (let step = 1; ; step++) {
       signal.throwIfAborted()
+      // Before spending on another call: the host may cap cost or steps, and steers must stay unconsumed.
+      const stop = deps.shouldStop?.({ steps: step - 1, commands, failures, usage: { ...usage } })
+      if (stop) throw new StopError(stop)
       if (step > 1) await deps.beforeModel?.()
       for (const steer of input.takeSteers()) yield user(steer.text, steer.images, steer.at, steer.queueId)
       await deps.persist?.()
@@ -438,7 +444,7 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
     else {
       status = 'error'
       error = errorText(err)
-      yield { type: 'error', message: error, at: now() }
+      yield { type: 'error', message: error, code: err instanceof StopError ? 'stopped' : undefined, at: now() }
     }
   }
   for (const result of closeOpenToolCalls(transcript, 'interrupted', 'Tool call interrupted.')) {

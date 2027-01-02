@@ -94,6 +94,13 @@ export class ProviderError extends Error {
     this.name = 'ProviderError'
   }
 }
+/** Snapshot handed to `shouldStop` at each step: what this turn has done and spent so far. */
+export interface TurnStats {
+  steps: number
+  commands: number
+  failures: number
+  usage: Usage
+}
 export interface RunTurnInput {
   sessionDir: string
   cwd: string
@@ -131,5 +138,8 @@ export interface RunTurnInput {
       usedTokens?: number,
       purpose?: 'compaction',
     ) => void
+    // A non-empty reason stops the turn before the next model call. The engine stays money-agnostic:
+    // hosts turn this into a cost or step budget (Spec §7.4).
+    shouldStop?: (stats: TurnStats) => string | undefined
   }
 }

@@ -339,6 +339,7 @@ export class SettingsStore {
       compactionModel: summary,
       compactionProvider: summary && providerFor(summary),
       pricing: this.config.pricing,
+      maxCostUsd: this.config.maxCostUsd,
     }
   }
 }
