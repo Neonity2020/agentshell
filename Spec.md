@@ -391,6 +391,8 @@ $AGENTSHELL_HOME/                      # 默认 ~/.agentshell，0700
 ├── config.json                        # 全局设置（§9.6）
 ├── projects.json                      # 可选：Project[]，0600，§9.8
 ├── projects.lock                      # 登记、修改项目和关联新线程时的短时写锁
+├── workspace-locks.json               # 可选：工作区租约与最近 checkpoint 归属，0600（§12.2）
+├── workspace-locks.lock               # 读写上面那个文件时的短时写锁
 ├── extensions.json                  # 可选：MCP 服务和导入的 SKILL.md 副本，0600
 ├── auth.json                          # 可选：API key（0600）
 ├── bot-personas.json                  # 可选：按 Bot 名保存的人格设定（0600，§9.6）
@@ -1571,7 +1573,7 @@ M4 右侧面板按需打开。点击本地文件链接或输入路径预览文�
 macOS 工作区沙箱允许动态加载器读取根目录 `/` 本身（`file-read-data` 精确匹配），该规则不授予子路径读取权限。
 审批和设置提示应区分默认沙箱与显式 `full` 模式。自动审批不改变工作区的 shell 权限。
 
-工作区共享控制：同一 AgentShell home 下，规范化路径相同或父子重叠的目录同一时刻只允许一个线程执行 turn 或 Undo，CLI 和 HTTP 共用持久锁；其他线程收到 409 session_busy。锁持有至工具结束及落盘，进程终止后可清理。中断的 turn 先等已取消的工具收尾再释放租约；等待上限 30 秒（`deps.drainTimeoutMs` 可覆盖），超时则在 journal 记一条 `error`（`code: 'drain_timeout'`）后结束 turn，不静默假定工具已停。每轮运行前更新工作区最近 checkpoint 所有者，其他重叠线程的旧 Undo 失效（409 conflict），跨重启同样生效；升级前没有所有权记录的 checkpoint 默认禁止撤销，下一轮重新建立基线。不能保证外部编辑器、不同 AgentShell home、显式 full 命令或故意脱离 shell 进程组的后台进程的行为。
+工作区共享控制：同一 AgentShell home 下，规范化路径相同或父子重叠的目录同一时刻只允许一个线程执行 turn 或 Undo，CLI 和 HTTP 共用持久锁；其他线程收到 409 session_busy。租约按真实路径登记，指向同一目录的符号链接视为同一工作区；工作区目录消失或真实路径变化时拒绝新租约（409 conflict）。释放是幂等的：记录已被其他进程清理时视为已释放，失败只记日志、不影响 turn 结果。锁持有至工具结束及落盘，进程终止后可清理。中断的 turn 先等已取消的工具收尾再释放租约；等待上限 30 秒（`deps.drainTimeoutMs` 可覆盖），超时则在 journal 记一条 `error`（`code: 'drain_timeout'`）后结束 turn，不静默假定工具已停。每轮运行前更新工作区最近 checkpoint 所有者，其他重叠线程的旧 Undo 失效（409 conflict），跨重启同样生效；升级前没有所有权记录的 checkpoint 默认禁止撤销，下一轮重新建立基线。不能保证外部编辑器、不同 AgentShell home、显式 full 命令或故意脱离 shell 进程组的后台进程的行为。
 `memory` 工具不接收路径参数，只写主机拼出的 `$AGENTSHELL_HOME/memory/` 下那三个固定文件，因此它不需要、也不获得沙箱外的任意访问。
 
 ### 12.3 其它

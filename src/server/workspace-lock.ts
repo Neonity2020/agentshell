@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { z } from 'zod'
-import { acquireLock, lockBusy, readPrivateJson, releaseLock, writeJsonAtomicSync } from './fs'
+import { acquireLock, readPrivateJson, releaseLock, writeJsonAtomicSync } from './fs'
 import { ApiError } from './http'
 
 const recordSchema = z.object({
@@ -31,6 +31,10 @@ function alive(pid: number) {
   }
 }
 
+function workspaceBusy() {
+  return new ApiError('session_busy', 'Another thread or process is using this workspace. Try again when it finishes.')
+}
+
 /** One registry per home coordinates independent CLI and HTTP processes, including nested projects. */
 export class WorkspaceLock {
   private readonly home: string
@@ -40,7 +44,13 @@ export class WorkspaceLock {
     private readonly cwd: string,
   ) {
     this.home = realpathSync(home)
-    this.root = fold(cwd)
+    // Resolve once so every later comparison uses the canonical root even when cwd was reached through a link.
+    try {
+      this.root = fold(realpathSync(cwd))
+    } catch {
+      // A missing workspace keeps its lexical path and is rejected by acquire().
+      this.root = fold(cwd)
+    }
   }
 
   private get path() {
@@ -56,10 +66,11 @@ export class WorkspaceLock {
     let owner: string
     for (let attempt = 0; ; attempt++) {
       try {
-        owner = acquireLock(guard, 'workspace registry')
+        owner = acquireLock(guard)
         break
       } catch (error) {
-        if (!(error instanceof ApiError && error.code === 'session_busy') || attempt >= 100) throw error
+        if (!(error instanceof ApiError && error.code === 'session_busy')) throw error
+        if (attempt >= 100) throw workspaceBusy()
         Bun.sleepSync(10)
       }
     }
@@ -86,11 +97,19 @@ export class WorkspaceLock {
     }
   }
 
+  private currentRoot() {
+    try {
+      return fold(realpathSync(this.cwd))
+    } catch {
+      throw new ApiError('conflict', 'The workspace directory is no longer available.')
+    }
+  }
+
   acquire() {
-    if (fold(realpathSync(this.cwd)) !== this.root) throw new ApiError('conflict', 'Workspace changed on disk.')
+    if (this.currentRoot() !== this.root) throw new ApiError('conflict', 'Workspace changed on disk.')
     const active = { pid: process.pid, token: randomUUID() }
     this.transaction((records) => {
-      if (records.some((r) => r.active && overlap(r.root, this.root))) throw lockBusy('overlapping workspace')
+      if (records.some((r) => r.active && overlap(r.root, this.root))) throw workspaceBusy()
       const record = records.find((r) => r.root === this.root)
       if (record) record.active = active
       else records.push({ root: this.root, active })
@@ -110,7 +129,9 @@ export class WorkspaceLock {
         }),
       release: () =>
         this.transaction((records) => {
-          delete owned(records).active
+          // Another process may already have reaped our record; then there is nothing left to free.
+          const record = records.find((r) => r.root === this.root && r.active?.token === active.token)
+          if (record) delete record.active
         }),
     }
   }

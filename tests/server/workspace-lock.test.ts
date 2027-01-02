@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Hub } from '../../src/server/hub'
 import { WorkspaceLock } from '../../src/server/workspace-lock'
@@ -103,4 +103,44 @@ test('shared Bot threads reject overlapping sends, then stale Undo after a later
     gate.resolve()
     await hub.close()
   }
+})
+
+test('leases canonicalize symlinked roots and report a busy workspace to every caller', () => {
+  using f = fixture()
+  symlinkSync(f.root, join(f.root, 'alias'))
+  const real = new WorkspaceLock(f.home, f.cwd)
+  const linked = new WorkspaceLock(f.home, join(f.root, 'alias', 'work'))
+  const lease = real.acquire()
+  try {
+    lease.mark('thread-a', 1)
+    let busy: unknown
+    try {
+      linked.acquire()
+    } catch (error) {
+      busy = error
+    }
+    expect(busy).toMatchObject({ code: 'session_busy', message: expect.stringContaining('this workspace') })
+  } finally {
+    lease.release()
+  }
+  expect(linked.canUndo('thread-a', 1)).toBe(true)
+  // A workspace that vanished on disk is an API conflict, not a raw filesystem error.
+  let gone: unknown
+  try {
+    new WorkspaceLock(f.home, join(f.root, 'missing')).acquire()
+  } catch (error) {
+    gone = error
+  }
+  expect(gone).toMatchObject({ code: 'conflict', message: expect.stringContaining('no longer available') })
+})
+
+test('losing the registry record stops mark but never blocks release', () => {
+  using f = fixture()
+  const lock = new WorkspaceLock(f.home, f.cwd)
+  const lease = lock.acquire()
+  rmSync(join(f.home, 'workspace-locks.json'))
+  expect(() => lease.mark('thread-a', 1)).toThrow('Workspace lock was lost.')
+  expect(() => lease.release()).not.toThrow()
+  const next = lock.acquire()
+  next.release()
 })

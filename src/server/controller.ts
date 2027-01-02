@@ -51,6 +51,16 @@ interface ControllerOptions {
 }
 type Entry = Pick<QueuedEntry, 'text' | 'images'> & Partial<QueuedEntry>
 
+function releaseLease(lease: ReturnType<WorkspaceLock['acquire']>) {
+  try {
+    lease.release()
+  } catch (error) {
+    // The registry still names this process, so other threads stay locked out; an error here must not become a
+    // second turn_end or mask the turn's own result.
+    console.warn('[agentshell] Could not release the workspace lease.', error)
+  }
+}
+
 export class SessionController {
   readonly id: string
   readonly dir: string
@@ -121,7 +131,7 @@ export class SessionController {
       lease.mark(this.id, turn, true)
       await this.snapshots.checkpoint(turn, (entries) => this.store.replace('snapshots.json', entries))
     } finally {
-      lease.release()
+      releaseLease(lease)
     }
   }
   get busy() {
@@ -308,8 +318,9 @@ export class SessionController {
 
   private releaseWorkspace(lease: ReturnType<WorkspaceLock['acquire']>) {
     if (this.lease !== lease) return
-    lease.release()
+    // Clear the handle first: a failed release must not wedge this session behind the finishing-turn guard.
     this.lease = undefined
+    releaseLease(lease)
   }
 
   private async dispatch(
