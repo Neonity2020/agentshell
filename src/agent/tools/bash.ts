@@ -20,25 +20,22 @@ export const bash: ToolDef<z.infer<typeof schema>> = {
   async execute({ command, timeoutSec = 120 }, ctx) {
     const { signal } = ctx
     signal.throwIfAborted()
+    const access = ctx.shellAccess ?? 'workspace'
+    const home = dirname(dirname(ctx.sessionDir))
     const env = Object.fromEntries(
-      Object.entries(workspaceEnv(ctx.cwd, dirname(dirname(ctx.sessionDir)))).filter(
+      Object.entries(workspaceEnv(ctx.cwd, home)).filter(
         ([key]) => !/(?:TOKEN|API_KEY|PASSWORD|SECRET|TICKET)$/i.test(key),
       ),
     )
-    const scratch = await realpath(await mkdtemp(join(tmpdir(), 'agentshell-shell-')))
+    // Disabled and full access never use the isolated scratch directory, so do not create one for them.
+    const scratch =
+      access === 'workspace' ? await realpath(await mkdtemp(join(tmpdir(), 'agentshell-shell-'))) : undefined
     let shell: ReturnType<typeof workspaceShell>
     try {
       signal.throwIfAborted()
-      shell = workspaceShell(
-        command,
-        ctx.cwd,
-        dirname(dirname(ctx.sessionDir)),
-        scratch,
-        ctx.shellAccess ?? 'workspace',
-        env,
-      )
+      shell = workspaceShell(command, ctx.cwd, home, scratch ?? '', access, env)
     } catch (error) {
-      await rm(scratch, { recursive: true, force: true })
+      if (scratch) await rm(scratch, { recursive: true, force: true })
       throw error
     }
     const { proc } = shell
@@ -69,8 +66,9 @@ export const bash: ToolDef<z.infer<typeof schema>> = {
     } finally {
       clearTimeout(timer)
       signal.removeEventListener('abort', kill)
-      if (ctx.shellAccess !== 'full' || (proc.exitCode === null && !proc.signalCode)) kill()
-      await rm(scratch, { recursive: true, force: true })
+      // A sandboxed command that exits may still leave children in its process group; nothing outside needs them.
+      if (access !== 'full' || (proc.exitCode === null && !proc.signalCode)) kill()
+      if (scratch) await rm(scratch, { recursive: true, force: true })
     }
   },
 }
