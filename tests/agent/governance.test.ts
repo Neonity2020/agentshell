@@ -141,15 +141,19 @@ test.if(process.platform !== 'win32')(
   async () => {
     using f = fixture([{ text: 'unreachable' }])
     const git = join(f.root, 'slow-git')
-    writeFileSync(git, '#!/bin/sh\necho started > started\n(sleep 3; echo finished > finished)\n', { mode: 0o700 })
+    // The script outlives the turn by far, so starting it is never a race with the deadline; if the kill failed,
+    // the turn would wait for it and the test would time out instead of finishing near the deadline.
+    writeFileSync(git, '#!/bin/sh\necho started > started\n(sleep 30; echo finished > finished)\n', { mode: 0o700 })
     const previous = process.env.AGENTSHELL_GIT
     process.env.AGENTSHELL_GIT = git
     try {
-      f.input.deps.runLimits = { maxDurationSec: 1 }
+      f.input.deps.runLimits = { maxDurationSec: 3 }
+      const started = Date.now()
       await f.run()
-      stopped(f, 'maxDurationSec=1')
+      stopped(f, 'maxDurationSec=3')
       expect(existsSync(join(f.cwd, 'started'))).toBe(true)
       expect(existsSync(join(f.cwd, 'finished'))).toBe(false)
+      expect(Date.now() - started).toBeLessThan(3000 + 2500)
       expect(f.provider.requests).toHaveLength(0)
     } finally {
       if (previous === undefined) delete process.env.AGENTSHELL_GIT
