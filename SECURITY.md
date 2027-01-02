@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are provided for the latest released version (currently `v1.27.x`) and the `main` branch.
+Security fixes are provided for the latest released version (currently `v1.28.x`) and the `main` branch.
 
 ## Reporting a Vulnerability
 
@@ -26,7 +26,7 @@ AgentShell is a **local-first** coding agent workbench. It includes:
 - Local file read, write, and edit tools
 - A local Bun backend server
 
-All operations execute within the permissions of your local user account. Please take the following precautions:
+Shell commands default to OS-enforced workspace isolation on Linux/macOS, and fail closed if unsupported. Explicit per-workspace `full` mode runs with local user permissions. MCP extensions are separate trusted integrations. Workspace leases protect overlapping threads using the same AgentShell home, not external editors or other homes. Please take the following precautions:
 
 - Keep `$AGENTSHELL_HOME` (default: `~/.agentshell`, `0700` permissions) properly restricted to your user.
 - Protect credential files such as `auth.json` and avoid committing or sharing them.

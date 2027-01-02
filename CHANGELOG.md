@@ -5,6 +5,13 @@
 
 新里程碑先在这里记录交付与验证，再把其中仍然生效的约束写回 Spec 的对应章节。
 
+## Unreleased — P0 工作区权限与线程隔离
+
+- 默认工作区 shell 权限使用 Linux bubblewrap / macOS sandbox-exec；缺失或不支持时拒绝，而不是退回宿主权限。配置文件可按规范化工作区路径选择 workspace、disabled 或明确可信的 full；不改变工具名与 HTTP 路径。
+- 文件工具不可访问 AgentShell 私有状态，会话输出和附件仅可读。
+- 新增同一 home 内跨进程、重叠路径的工作区互斥；另一个线程使用工作区后，旧 checkpoint 的 Undo 被拒绝，包括重启之后。
+- 中断时宿主等待正在退出的工具完成清理再释放工作区。新增沙箱、跨进程锁、线程冲突及重启后的 Undo 回归用例。
+
 ## M0 — 脚手架与骨架（已完成，2026-12-30）
 - [x] 按 §4.3 搭骨架：Vite 8 + React 19 + TanStack Router（SPA），`biome` / `tsconfig` strict 生效。
 - [x] `bun run dev` 能打开 `/`（欢迎页占位）与 `/settings`；`bun run lint`、`bun run typecheck`、`bun test` 全绿（41 个测试）。

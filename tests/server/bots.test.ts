@@ -313,7 +313,10 @@ test('a bot inside a project does not pick up the enclosing repository or its in
   expect(Bun.spawnSync(['git', 'init', '-q'], { cwd: f.root }).exitCode).toBe(0)
   writeFileSync(join(f.root, 'AGENTS.md'), 'parent project rules')
   writeFileSync(join(f.home, 'AGENTS.md'), 'global rules')
-  writeFileSync(join(f.home, 'config.json'), JSON.stringify({ approvalMode: 'auto' }))
+  writeFileSync(
+    join(f.home, 'config.json'),
+    JSON.stringify({ approvalMode: 'auto', workspaceShell: { [join(f.home, 'bots', DEFAULT_BOT)]: 'full' } }),
+  )
   const hub = new Hub(join(f.rawRoot, 'home'), crypto.randomUUID(), f.provider)
   try {
     const { id, cwd } = await hub.create({})

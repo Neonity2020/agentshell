@@ -121,7 +121,7 @@
 ## 2. 非目标（v1 明确不做）
 
 - 多用户 / 远程访问 / 云端部署。
-- 内置沙箱（v1 的 bash 以当前用户权限运行；文档必须明说）。
+- 自行实现系统级沙箱内核；工作区模式使用系统提供的隔离机制（§12.2）。
 - 子 agent、plan mode、todo 工具、自动审批策略学习。
 - 插件市场、MCP 资源与提示模板、LSP 集成、向量记忆。
 - 移动端、桌面中英文以外的多语言支持、主题商店。
@@ -452,7 +452,7 @@ Bot 名经 trim 和 NFC 规范化，1–48 个字符，以字母或数字开头�
 Windows 上的临时目录或自定义 home 即使采用 8.3 短路径，工作目录、会话校验和 Git 边界也使用同一真实长路径。
 模型上下文、文件工具、命令、预览和 Git 快照都使用所选目录。不同 Bot 各有独立目录，同名 Bot 跨会话共享文件。
 自定义 home 位于 Git 仓库内时，Bot 的上下文和 bash 默认 Git 查找止于工作目录，避免继承外层项目的仓库和指令。
-仍加载全局 `$AGENTSHELL_HOME/AGENTS.md` 和 Bot 自己的指令。bash 仍按当前用户权限执行（§12.2）。
+仍加载全局 `$AGENTSHELL_HOME/AGENTS.md` 和 Bot 自己的指令。bash 遵循当前工作区的 shell 权限（§12.2）。
 聊天记录、上下文、附件、输出、审批和队列仍按会话隔离。删除对话只移动会话目录，保留 Bot 及其文件。
 
 ### 6.3 Transcript 与消息
@@ -812,8 +812,7 @@ Bot 对话在每轮开始、创建工作区快照之前读取一次 §9.6 的人
 <context>
 cwd: {cwd}
 os: {platform} {release} ({arch})
-shell: {SHELL} (commands run in bash -lc)
-# Windows 上 {SHELL} 为实际使用的 Git Bash 或 PowerShell/cmd，括号内写明调用方式
+shell: {工作区模式 /bin/bash；disabled；或 full 模式下实际 SHELL 与调用方式}
 date: {YYYY-MM-DD}
 git: {branch or "not a git repository"}
 </context>
@@ -843,7 +842,7 @@ git: {branch or "not a git repository"}
 
 ## 8. 工具规格（`src/agent/tools/`）
 
-所有工具：`input` 路径一律相对 `cwd`（允许绝对路径但必须通过路径沙箱 §12.2）；**任何路径都不得逃出沙箱**；输出给模型的文本使用 UTF-8、LF。
+文件工具：`input` 路径相对 `cwd`（允许通过路径沙箱的绝对路径）；bash 单独执行 §12.2 的 OS 权限策略；输出给模型的文本使用 UTF-8、LF。
 
 | 工具 | readOnly | 参数（zod） | 行为与上限 |
 |---|---|---|---|
@@ -1228,7 +1227,7 @@ interface Settings {
 ### 10.1 私有 git 仓库
 
 - 位于 home 内的工作目录仅允许当前 Bot 的 `bots/<bot>` 建立快照。快照、diff 和撤销覆盖共享工作目录，
-  撤销前需明确提示同一 Bot 其它会话的后续改动也会受到影响。
+  同一工作区另一个线程运行后，旧 checkpoint 不允许撤销（§12.2）；撤销仍可能影响本轮之后的外部手工编辑。
 - 位置：`$AGENTSHELL_HOME/snapshots/<sha1(realpath(cwd))>.git/`（bare 目录结构，但作为 `--git-dir` 使用）。
 - 初始化（幂等）：`git init --bare --quiet <dir>`；配置 `core.bare=false`；在 `<dir>/config` 写 `[core] worktree = <cwd>` 不如一律用命令行参数 `--git-dir=D --work-tree=W` 明确；设 `user.name=agentshell`、`user.email=agentshell@local`、`core.excludesFile=<dir>/ignore`（内容：`.agentshell/`、`*.tmp` 不必须）。
 - 如果 `cwd` 本身是 git 仓库：把 `<cwd>/.git/objects` 的绝对路径写入 `<dir>/objects/info/alternates`，这样已提交过的对象不重复存（`git commit` 会写新对象到 `<dir>/objects`，旧对象从 alternates 读）。
@@ -1522,7 +1521,7 @@ M5 直接粘贴或拖入 §9.4 支持的图片，发送前可移除。首条消�
 
 M4 右侧面板按需打开。点击本地文件链接或输入路径预览文本和图片，文本以纯文本展示，图片卸载时释放 blob URL。
 与 `read` 一样，`outputs/<文件名>.txt` 优先匹配本会话的工具输出，工作区同名路径可用 `./outputs/…`。
-撤销前提示会恢复本轮开始以来的所有未忽略改动，包括手动修改、其它对话的修改和新增文件，用户确认后再调用接口 13。
+撤销前提示会恢复本轮开始以来的所有未忽略改动，包括手动修改和新增文件；另一线程运行后旧 checkpoint 失效，用户确认后再调用接口 13。
 
 ---
 
@@ -1548,7 +1547,11 @@ M4 右侧面板按需打开。点击本地文件链接或输入路径预览文�
 4. 大小限制：文本 ≤ 2MB、图片 ≤ 4MB；HTML/SVG 以 `text/plain; charset=utf-8` + `X-Content-Type-Options: nosniff` 返回，绝不按 `text/html` 渲染；
 5. 越界 → `403 forbidden`。
 
-工具侧（`read/write/edit/glob/grep/bash` 的路径参数）同样走沙箱根（`cwd` + 会话目录）；`bash` 不受路径限制（它本来就是 shell），文档必须说明：**v1 没有沙箱，命令以你的用户权限运行。**
+文件工具的读写路径限定在工作区；当前会话的 outputs/ 与 attachments/ 只读，AgentShell 私有 home（当前 Bot 工作区除外）不可通过文件工具访问。
+
+`config.json` 的可选 `workspaceShell` 为以规范化绝对工作区路径为键的字典，值为 `workspace`（默认）、`disabled` 或 `full`。默认模式在 Linux 使用系统 bubblewrap（/usr/bin/bwrap），在 macOS 使用 sandbox-exec；仅工作区及隔离临时目录可写，系统运行时目录只读，网络关闭，环境变量采用白名单。不可用或启动失败即拒绝，不降级；Windows 默认拒绝 shell（没有已实现的 OS 沙箱）。`full` 是用户明确配置的可信工作区逃生口，仍保留审批并以当前用户权限执行，不提供 OS 隔离；`disabled` 无条件拒绝 shell。MCP 扩展属于独立信任边界，不由 shell 沙箱包裹。
+
+工作区共享控制：同一 AgentShell home 下，规范化路径相同或父子重叠的目录同一时刻只允许一个线程执行 turn 或 Undo，CLI 和 HTTP 共用持久锁；其他线程收到 409 session_busy。锁持有至工具结束及落盘，进程终止后可清理。每轮运行前更新工作区最近 checkpoint 所有者，其他重叠线程的旧 Undo 失效（409 conflict），跨重启同样生效；升级前没有所有权记录的 checkpoint 默认禁止撤销，下一轮重新建立基线。不能保证外部编辑器、不同 AgentShell home、显式 full 命令或故意脱离 shell 进程组的后台进程的行为。
 `memory` 工具不接收路径参数，只写主机拼出的 `$AGENTSHELL_HOME/memory/` 下那三个固定文件，因此它不需要、也不获得沙箱外的任意访问。
 
 ### 12.3 其它
@@ -1569,7 +1572,7 @@ M4 右侧面板按需打开。点击本地文件链接或输入路径预览文�
 - `bun run cli`（无 `-p`）：最小 REPL（读行 → 发消息 → 打印事件 → 等 turn 结束）。REPL 不需要花哨 TUI，但 Ctrl-C 要能中断当前 turn。
 - CLI 与 Web 共享同一套 `store.ts` / `SessionController`（无 HTTP 也要能 journal、快照）。
 - M1 每次启动新建一个会话，REPL 各轮复用它；审批默认拒绝，只有明确同意或配置 `auto` 才会执行写操作。
-  **v1 没有 bash 沙箱，命令以当前用户权限运行。** CLI 的 provider 配置和参数均经 zod 校验。
+  CLI 与 HTTP 共用工作区 shell 权限和互斥策略（§12.2）；provider 配置和参数均经 zod 校验。
 
 ---
 

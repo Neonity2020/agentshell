@@ -26,6 +26,7 @@ import { TurnQueue } from './queue'
 import { journalToEvents } from './replay'
 import { type SessionStore, type StoredState, sessionSummary } from './store'
 import { RING_MAX, Subscribers } from './subscribers'
+import { WorkspaceLock } from './workspace-lock'
 
 export { RING_MAX }
 
@@ -43,6 +44,7 @@ interface ControllerOptions {
   getWebSearch?: () => ToolDef | undefined
   pricing?: PricingTable
   maxCostUsd?: number
+  shellAccess?: RunTurnInput['deps']['shellAccess']
   requestApproval?: RunTurnInput['requestApproval']
   onEvent?: (event: WireEvent) => void
 }
@@ -53,6 +55,8 @@ export class SessionController {
   readonly dir: string
   readonly cwd: string
   private readonly snapshots: Snapshots
+  private readonly workspace: WorkspaceLock
+  private lease?: ReturnType<WorkspaceLock['acquire']>
   private readonly readRegistry = new Map<string, string>()
   private readonly queue = new TurnQueue()
   private readonly subscribers = new Subscribers()
@@ -94,12 +98,30 @@ export class SessionController {
     this.contextTokens = lastContextTokens
     this.usage = usage ?? { inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: totalCostUsd }
     this.lastError = lastError ?? null
+    this.workspace = new WorkspaceLock(store.home, this.cwd)
     this.snapshots = new Snapshots(store.home, this.cwd, this.dir, turn, store.meta.bot)
     if (status === 'running') this.phase = 'thinking'
   }
 
-  checkpoint(turn = 0) {
-    return this.snapshots.checkpoint(turn, (entries) => this.store.replace('snapshots.json', entries))
+  async checkpoint(turn = 0) {
+    if (this.lease) {
+      this.lease.mark(this.id, turn)
+      return this.snapshots.checkpoint(turn, (entries) => this.store.replace('snapshots.json', entries))
+    }
+    // Creating a conversation need not disturb a running thread or invalidate its undo.
+    let lease: ReturnType<WorkspaceLock['acquire']>
+    try {
+      lease = this.workspace.acquire()
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'session_busy') return
+      throw error
+    }
+    try {
+      lease.mark(this.id, turn, true)
+      await this.snapshots.checkpoint(turn, (entries) => this.store.replace('snapshots.json', entries))
+    } finally {
+      lease.release()
+    }
   }
   get busy() {
     return !!this.active
@@ -116,7 +138,7 @@ export class SessionController {
       ...this.store.meta,
       busy: this.busy || this.phase !== 'idle',
       stopping: this.stopping,
-      undoAvailable: this.snapshots.commit !== null,
+      undoAvailable: this.snapshots.commit !== null && this.workspace.canUndo(this.id, this.turn),
       compactionFailed: this.compactionFailed,
       turn: this.turn,
       phase: this.phase,
@@ -264,6 +286,7 @@ export class SessionController {
       text,
       images.map((image) => image.path),
     )
+    if (this.lease && !this.busy) throw new ApiError('session_busy', 'Workspace is finishing a turn. Retry shortly.')
     if (this.busy) {
       const entry = { text, images, queueId: randomUUID(), at: Date.now() }
       this.queue.push(entry, mode === 'steer')
@@ -272,7 +295,8 @@ export class SessionController {
       this.changed()
       return { queued: true, queueId: entry.queueId }
     }
-    this.settled = this.dispatch({ text, images }, this.settled)
+    this.lease = this.workspace.acquire()
+    this.settled = this.dispatch({ text, images }, this.settled, this.lease)
     return { queued: false }
   }
   private takeSteers() {
@@ -281,7 +305,17 @@ export class SessionController {
     return selected
   }
 
-  private async dispatch(first: Entry, previous: Promise<TurnEndStatus>): Promise<TurnEndStatus> {
+  private releaseWorkspace(lease: ReturnType<WorkspaceLock['acquire']>) {
+    if (this.lease !== lease) return
+    lease.release()
+    this.lease = undefined
+  }
+
+  private async dispatch(
+    first: Entry,
+    previous: Promise<TurnEndStatus>,
+    lease: ReturnType<WorkspaceLock['acquire']>,
+  ): Promise<TurnEndStatus> {
     const active = new AbortController()
     this.active = active
     this.phase = 'thinking'
@@ -299,6 +333,7 @@ export class SessionController {
           if (error) this.broadcast({ type: 'error', message: error, at: Date.now() })
           this.active = undefined
           this.phase = 'idle'
+          this.releaseWorkspace(lease)
           this.changed()
           return status
         }
@@ -334,6 +369,7 @@ export class SessionController {
       })
       return 'error'
     } finally {
+      this.releaseWorkspace(lease)
       if (this.active === active) {
         this.active = undefined
         this.phase = 'idle'
@@ -385,6 +421,8 @@ export class SessionController {
       takeSteers: () => this.takeSteers(),
       deps: {
         home: store.home,
+        shellAccess: options.shellAccess,
+        drainToolsOnAbort: true,
         memory: memoryScope,
         persona,
         extensions: () => readExtensions(store.home),
@@ -537,10 +575,16 @@ export class SessionController {
           }
           this.projectQueue()
           store.append(turn, at, 'turn_end', { status, durationMs, commands, failures, usage, error: event.error })
-          if (status === 'interrupted' || status === 'error' || !this.queue.length) this.active = undefined
+          const finished = status !== 'done' || !this.queue.length
+          if (finished) this.active = undefined
           this.phase = this.busy ? 'thinking' : 'idle'
           this.changed()
-          this.emit(event)
+          if (finished && this.lease) {
+            // A turn_end listener may send a new request immediately. Save first, unlock, then publish.
+            this.save(status, this.seq + 1)
+            this.releaseWorkspace(this.lease)
+            this.broadcast(event)
+          } else this.emit(event)
           return status
         }
       }
@@ -569,13 +613,18 @@ export class SessionController {
     this.ensureOpen()
     if (this.busy || this.undoing) throw new ApiError('session_busy', 'Session is busy.')
     if (!this.snapshots.commit) throw new ApiError('conflict', 'No checkpoint available.')
-    this.undoing = this.snapshots.undo()
+    this.store.checkThread()
+    const lease = this.workspace.acquire()
     try {
+      if (!this.workspace.canUndo(this.id, this.turn))
+        throw new ApiError('conflict', 'Another thread has used this workspace. Undo is no longer safe.')
+      this.undoing = this.snapshots.undo()
       const result = await this.undoing
       this.readRegistry.clear()
       this.publishChanges(this.turn, { commit: this.snapshots.commit, files: [] })
       return result
     } finally {
+      lease.release()
       this.undoing = undefined
     }
   }

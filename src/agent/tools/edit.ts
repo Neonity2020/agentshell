@@ -15,7 +15,7 @@ export const edit: ToolDef<z.infer<typeof schema>> = {
   schema,
   readOnly: false,
   async execute({ path, oldText, newText, replaceAll }, ctx) {
-    const file = await toolPath(ctx, path)
+    const file = await toolPath(ctx, path, true)
     const version = ctx.readRegistry.get(file)
     if (!version) throw new Error(changed)
     const current = await readVersion(file)

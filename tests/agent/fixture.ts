@@ -43,6 +43,7 @@ export function fixture(steps: Parameters<typeof scriptedProvider>[0] = []) {
       now: Date.now,
       outputDir: join(sessionDir, 'outputs'),
       home,
+      shellAccess: 'full', // Scripted shell fixtures are trusted; sandbox behavior is tested separately.
       contextWindow: 200000,
       readRegistry: new Map(),
       persist: async () => {

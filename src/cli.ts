@@ -122,7 +122,7 @@ export async function runCli(argv: string[], provider?: Provider): Promise<numbe
     process.on('SIGINT', interrupt)
     rl?.on('SIGINT', interrupt)
     rl?.on('close', () => approval?.abort())
-    log(`[session] ${store.meta.id} · bash runs as your user without a sandbox · ${approvalMode}`)
+    log(`[session] ${store.meta.id} · shell access: ${settingsStore.options(store).shellAccess} · ${approvalMode}`)
     const session = controller
     async function send(text: string) {
       answer = ''

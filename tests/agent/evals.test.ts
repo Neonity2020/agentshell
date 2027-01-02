@@ -14,7 +14,7 @@ test('offline evals report all ten tasks even after setup and assertion failures
     const args = fail ? ['-e', failures] : ['evals/run.ts']
     const proc = Bun.spawn([process.execPath, ...args], {
       cwd: join(import.meta.dir, '../..'),
-      env: { PATH: process.env.PATH, AGENTSHELL_HOME: f.home },
+      env: { PATH: process.env.PATH, AGENTSHELL_HOME: f.home, AGENTSHELL_SHELL: process.env.AGENTSHELL_SHELL },
       stdout: 'pipe',
       stderr: 'pipe',
     })

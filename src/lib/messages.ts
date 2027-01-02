@@ -213,7 +213,7 @@ export const en = {
   openOriginal: 'Open original',
   loadingFile: 'Loading file…',
   confirmUndo:
-    'Restore the entire workspace? This discards edits from other chats and manual edits and removes new, non-ignored files.',
+    'Restore the entire workspace? This discards manual edits since the checkpoint and removes new, non-ignored files. Undo is rejected if another thread has since used this workspace.',
   restored: (restored: number, removed: number) => `Restored ${restored} · Removed ${removed}`,
   changedFiles: (n: number) => `${n} changed ${n === 1 ? 'file' : 'files'}`,
   restoring: 'Restoring…',
@@ -527,7 +527,8 @@ const zhCN: Messages = {
   refresh: '刷新',
   openOriginal: '打开原文件',
   loadingFile: '正在加载文件…',
-  confirmUndo: '将整个工作区恢复到上一个检查点？这会丢弃其他对话和手动产生的改动，并删除未被忽略的新文件。',
+  confirmUndo:
+    '将整个工作区恢复到上一个检查点？这会丢弃检查点之后的手动改动，并删除未被忽略的新文件。如果其他线程已使用此工作区，撤销会被拒绝。',
   restored: (restored: number, removed: number) => `已恢复 ${restored} 个文件 · 已删除 ${removed} 个文件`,
   changedFiles: (n: number) => `${n} 个文件有变更`,
   restoring: '正在恢复…',

@@ -14,6 +14,7 @@ import type {
   ToolResultStatus,
   Usage,
 } from '../shared/protocol'
+import type { ShellAccess } from './sandbox'
 
 export type {
   ApprovalMode,
@@ -58,6 +59,7 @@ export interface ToolContext {
   sessionId: string
   cwd: string
   sessionDir: string
+  shellAccess?: ShellAccess
   readRegistry: Map<string, string>
   signal: AbortSignal
   emit: (e: LoopEvent) => void
@@ -129,6 +131,8 @@ export interface RunTurnInput {
     turn?: number
     readRegistry?: Map<string, string>
     home?: string
+    shellAccess?: ShellAccess
+    drainToolsOnAbort?: boolean
     memory?: MemoryScope
     persona?: BotPersona | Error
     extensions?: () => Extensions

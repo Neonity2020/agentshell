@@ -3,6 +3,7 @@ import { readFile, realpath } from 'node:fs/promises'
 import { arch, platform, release } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import type { BotPersona } from '../shared/protocol'
+import type { ShellAccess } from './sandbox'
 import { findGit, resolveShell, samePath } from './shell'
 
 export function workspaceEnv(cwd: string, home: string) {
@@ -47,7 +48,13 @@ async function instructions(path: string) {
   }
 }
 
-export async function buildContextBlock(cwd: string, home: string, now = Date.now(), memory?: string): Promise<string> {
+export async function buildContextBlock(
+  cwd: string,
+  home: string,
+  now = Date.now(),
+  memory?: string,
+  shellAccess?: ShellAccess,
+): Promise<string> {
   const git = findGit()
   const env = workspaceEnv(cwd, home)
   async function gitOutput(...args: string[]) {
@@ -82,7 +89,7 @@ export async function buildContextBlock(cwd: string, home: string, now = Date.no
   return `<context>
 cwd: ${cwd}
 os: ${platform()} ${release()} (${arch()})
-shell: ${resolveShell().context}
+shell: ${shellAccess === 'workspace' ? '/bin/bash (workspace sandbox; unavailable on unsupported hosts)' : shellAccess === 'disabled' ? 'disabled' : resolveShell().context}
 date: ${new Date(now).toISOString().slice(0, 10)}
 git: ${root ? branch || 'HEAD' : 'not a git repository'}
 </context>

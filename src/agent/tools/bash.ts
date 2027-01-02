@@ -1,7 +1,9 @@
-import { dirname } from 'node:path'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import { workspaceEnv } from '../prompt'
-import { spawnShell } from '../shell'
+import { workspaceShell } from '../sandbox'
 import type { ToolDef } from '../types'
 
 const schema = z.strictObject({
@@ -12,7 +14,7 @@ const schema = z.strictObject({
 export const bash: ToolDef<z.infer<typeof schema>> = {
   name: 'bash',
   description:
-    'Run a shell command as the current user, without a sandbox. The environment block names the active shell. Give a short active-voice description. Never include secrets.',
+    'Run a shell command subject to the workspace shell permissions. The default workspace sandbox restricts writes and networking; unavailable sandboxes deny execution. Give a short active-voice description. Never include secrets.',
   schema,
   readOnly: false,
   async execute({ command, timeoutSec = 120 }, ctx) {
@@ -23,7 +25,22 @@ export const bash: ToolDef<z.infer<typeof schema>> = {
         ([key]) => !/(?:TOKEN|API_KEY|PASSWORD|SECRET|TICKET)$/i.test(key),
       ),
     )
-    const shell = spawnShell(command, ctx.cwd, env)
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), 'agentshell-shell-')))
+    let shell: ReturnType<typeof workspaceShell>
+    try {
+      signal.throwIfAborted()
+      shell = workspaceShell(
+        command,
+        ctx.cwd,
+        dirname(dirname(ctx.sessionDir)),
+        scratch,
+        ctx.shellAccess ?? 'workspace',
+        env,
+      )
+    } catch (error) {
+      await rm(scratch, { recursive: true, force: true })
+      throw error
+    }
     const { proc } = shell
     let timedOut = false
     const kill = () => shell.kill()
@@ -35,6 +52,7 @@ export const bash: ToolDef<z.infer<typeof schema>> = {
       Math.max(1, Math.min(600, timeoutSec)) * 1000,
     )
     signal.addEventListener('abort', kill, { once: true })
+    if (signal.aborted) kill()
     const chunks: string[] = []
     async function collect(stream: typeof proc.stdout) {
       for await (const delta of stream.pipeThrough(new TextDecoderStream())) {
@@ -51,7 +69,8 @@ export const bash: ToolDef<z.infer<typeof schema>> = {
     } finally {
       clearTimeout(timer)
       signal.removeEventListener('abort', kill)
-      if (proc.exitCode === null && !proc.signalCode) kill()
+      if (ctx.shellAccess !== 'full' || (proc.exitCode === null && !proc.signalCode)) kill()
+      await rm(scratch, { recursive: true, force: true })
     }
   },
 }

@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
+import { samePath } from '../shell'
 import type { ToolContext } from '../types'
 
 export const pathSchema = z
@@ -30,12 +31,19 @@ export async function toolPath(ctx: ToolContext, raw: string, create = false): P
     ancestor = dirname(ancestor)
   }
   const target = join(await realpath(ancestor), relative(ancestor, path))
-  for (const dir of [ctx.cwd, ctx.sessionDir]) {
-    const root = await realpath(dir)
-    const rel = relative(root, target)
-    if (rel !== '..' && !rel.startsWith(`..${sep}`)) return target
+  const inside = (root: string, path: string) => {
+    const rel = relative(root, path)
+    return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)
   }
-  throw new Error('Path outside the working directory or session directory')
+  const cwd = await realpath(ctx.cwd)
+  const session = await realpath(ctx.sessionDir)
+  if (!samePath(cwd, ctx.cwd) || !samePath(session, ctx.sessionDir))
+    throw new Error('Workspace or session changed on disk')
+  const home = await realpath(dirname(dirname(session)))
+  const bot = inside(join(home, 'bots'), cwd) && dirname(cwd) === join(home, 'bots')
+  if (inside(cwd, target) && (!inside(home, target) || bot) && !inside(target, home)) return target
+  if (!create && ['outputs', 'attachments'].some((name) => inside(join(session, name), target))) return target
+  throw new Error('Path outside the working directory or read-only session artifacts')
 }
 
 export async function readVersion(path: string) {
@@ -52,6 +60,7 @@ export async function readVersion(path: string) {
 }
 
 export async function save(ctx: ToolContext, path: string, content: string) {
+  if ((await toolPath(ctx, path, true)) !== path) throw new Error(changed)
   const previous = ctx.readRegistry.get(path)
   ctx.signal.throwIfAborted()
   if (previous === undefined) {

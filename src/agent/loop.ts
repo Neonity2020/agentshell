@@ -208,6 +208,7 @@ async function execute(
     const result = await tool.execute(value, {
       sessionId: basename(sessionDir),
       sessionDir,
+      shellAccess: deps.shellAccess,
       cwd,
       callId: call.callId,
       readRegistry,
@@ -265,6 +266,7 @@ async function* runBatch(
     wake.resolve()
   }
   const results = new Map<ToolCall, ToolResult>()
+  const pending: Promise<void>[] = []
   for (const call of calls) {
     if (signal.aborted) break
     const { name, callId } = call
@@ -304,10 +306,12 @@ async function* runBatch(
       /transcript\.json|\.state\//.test(value.command)
     yield { type: 'tool_start', ...req, editsContext: editsContext ? true : undefined, at: now() }
     if (signal.aborted) break
-    void execute({ call, tool, value }, input, readRegistry, emit).then((result) => {
-      if (!signal.aborted) results.set(call, result)
-      wake.resolve()
-    })
+    pending.push(
+      execute({ call, tool, value }, input, readRegistry, emit).then((result) => {
+        if (!signal.aborted) results.set(call, result)
+        wake.resolve()
+      }),
+    )
   }
   // A cancelled sibling must not discard a result that already finished.
   try {
@@ -318,6 +322,8 @@ async function* runBatch(
     }
   } catch (err) {
     if (!signal.aborted) throw err
+    // The host must not release a workspace lease while a cancelled mutation is still unwinding.
+    if (input.deps.drainToolsOnAbort) await Promise.all(pending)
   }
   for (const call of calls) {
     const result = results.get(call)
@@ -351,10 +357,13 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
     let compactionFailed = false
     const home = deps.home ?? process.env.AGENTSHELL_HOME ?? dirname(dirname(input.sessionDir))
     const memory = await memoryPrompt(memoryTargets(home, deps.memory))
-    const context = await buildContextBlock(cwd, home, start, memory)
+    const context = await buildContextBlock(cwd, home, start, memory, deps.shellAccess ?? 'workspace')
     await using extensions = await openExtensions(deps.extensions, cwd, input.userText, signal)
     const tools = [...input.tools, ...extensions.tools]
-    const system = buildSystemPrompt(cwd, deps.persona) + extensions.prompt
+    const shellPolicy = deps.shellAccess
+      ? `\nShell access: ${deps.shellAccess}. Workspace mode is isolated and may deny commands; disabled mode cannot run commands; full mode is explicitly trusted and is not sandboxed.\n`
+      : ''
+    const system = buildSystemPrompt(cwd, deps.persona) + shellPolicy + extensions.prompt
     const schemas = toolJsonSchemas(tools)
     function request(): ModelRequest {
       const messages = transcript.slice()

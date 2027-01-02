@@ -286,6 +286,7 @@ test('bad CLI settings and model errors exit 1 without stdout', async () => {
 if (process.platform !== 'win32')
   test('SIGINT exits 130 and leaves a paired transcript during a running tool', async () => {
     using f = fixture()
+    writeFileSync(join(f.home, 'config.json'), JSON.stringify({ workspaceShell: { [f.cwd]: 'full' } }))
     const proc = Bun.spawn([process.execPath, '-e', driver, '--', '-p', 'task', '--cwd', f.cwd], {
       cwd: join(import.meta.dir, '../..'),
       stdout: 'pipe',

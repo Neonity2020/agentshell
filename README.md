@@ -44,8 +44,7 @@ the number of unarchived chats, with the most recently active chats first. A dot
 a chat is running. Press **Ctrl/⌘ + K** to search by title, bot, project name or path, even in collapsed groups.
 
 Chats with the same bot share working files, including changes made by other chats. They have separate conversations,
-attachments, approvals and tool outputs. Undo restores the entire shared folder to the selected checkpoint, including
-later edits from other chats. Deleting a chat leaves the bot and its files in place.
+attachments, approvals and tool outputs. Only one thread may run or undo at a time in an overlapping workspace. Once another thread runs, older checkpoints cannot be undone. Deleting a chat leaves the bot and its files in place.
 
 Select **New project** to register an existing folder and optionally give it a display name. On desktop, you can
 browse for a folder or pick the last one you used. On macOS, the folder picker also lets you create a directory.
@@ -53,7 +52,7 @@ AgentShell saves the project immediately. Opening the same folder again reuses i
 
 Under **Projects**, click a name to expand or collapse its threads. Use **+** to start a new thread.
 The first message creates the thread. Threads share working files and have separate histories, approvals and attachments.
-Undo can affect edits made by other threads in the same folder.
+Undo rejects a checkpoint when another thread has since used an overlapping working directory. It can still affect manual edits.
 
 - Use **…** beside a thread to rename or archive it. The trash button moves the thread to AgentShell's trash.
 - Use **…** beside a project to rename it, restore an archived thread or remove an empty project. Removing a project
@@ -64,11 +63,11 @@ Projects live in `$AGENTSHELL_HOME/projects.json`. Existing project chats and CL
 
 You can switch workspaces below the message box until you send the first message. If the directory is invalid,
 your draft stays in place so you can correct the path. Existing chats keep their original working directories.
-Bash runs with your OS user's permissions in both kinds of workspace.
+Both workspace types use the shell access policy below; full access is an explicit opt-in.
 
 ## Requirements
 
-- **OS**: Windows 10/11, macOS or Linux. On POSIX the `bash` tool runs `bash -lc` and kills detached process groups. On Windows it prefers Git Bash (including standard Git for Windows installs that are not on `PATH`), then falls back to PowerShell, then `cmd`, and terminates the whole process group/tree on timeout or interrupt. Set `AGENTSHELL_SHELL` to force a specific shell.
+- **OS**: Windows 10/11, macOS or Linux. Restricted shell mode uses system Bash on Linux/macOS; on Windows it fails closed. In explicit full mode, POSIX uses `bash -lc`; Windows prefers Git Bash, then PowerShell, then `cmd`. `AGENTSHELL_SHELL` overrides the full-mode executable.
 - **Bun**: `>= 1.5`.
 - **git**: Optional at runtime, required for workspace checkpoints, diffs, and undo.
 - **ripgrep (`rg`)**: Optional; `grep` uses `rg --json` when available and falls back to a JS recursive search.
@@ -272,11 +271,27 @@ API keys can be provided via environment variables (which take precedence) or st
 
 ## Security & Limitations
 
-> **No bash sandbox in v1**: Commands run by the `bash` tool execute with your current OS user's permissions — via `bash -lc` on POSIX and Git Bash, or via PowerShell/cmd when Git Bash is unavailable on Windows. Keep `approvalMode` set to `ask` (default) unless you trust the task and workspace.
+**Workspace shell permissions (default: restricted).** The `bash` tool uses OS-level isolation with bubblewrap (`/usr/bin/bwrap`) on Linux and `sandbox-exec` on macOS. Commands can write only in the workspace and an isolated temporary directory, read configured system runtime directories, and cannot use the network or inherit arbitrary environment variables. If isolation is unavailable or cannot start (including Windows), the command fails closed. Native Windows sandboxing is not implemented. A workspace containing AgentShell's private state cannot be mounted.
+
+For a deliberately trusted project, edit `$AGENTSHELL_HOME/config.json` and add the **canonical absolute workspace path** to `workspaceShell`. Restart the server to apply manual configuration changes:
+
+```json
+{
+  "workspaceShell": {
+    "/absolute/path/to/project": "workspace",
+    "/absolute/path/to/trusted-project": "full",
+    "/absolute/path/to/notes": "disabled"
+  }
+}
+```
+
+`full` runs commands with the current OS user permissions, without OS isolation (legacy behavior, including networking and user-installed toolchains). Never enable it for untrusted repositories. `disabled` refuses all shell calls. Approval settings are separate; keep `approvalMode: "ask"` for trusted full-access workspaces. MCP extensions have their own trust boundary and are not sandboxed by this shell policy. The restricted shell uses system Bash and exposes the packaged Bun executable; other user-installed toolchains may not be visible. It does not fall back automatically.
+
+**Cross-thread safety.** The local server and CLI share an on-disk workspace lease registry under the same AgentShell home. Identical and nested roots cannot run concurrently or undo while another turn is active. An older thread's Undo is rejected after another overlapping thread runs, even after restart. Pre-upgrade checkpoints lack an ownership record and cannot be undone; the next turn creates a fresh checkpoint. External editors, separate AgentShell homes, explicitly unrestricted commands, and processes deliberately detached from the shell process group are outside this guarantee.
 
 - **Loopback only**: Server refuses non-loopback `AGENTSHELL_HOST` values.
 - **Auth & origin checks**: Every `/api/*` route except `GET /api/ping` requires `Authorization: Bearer <token>` (compared with `timingSafeEqual`). `Host` must be loopback with the active port; non-GET requests carrying an `Origin` header must match the server (or `AGENTSHELL_EXTRA_ORIGINS`). No CORS headers are emitted.
-- **Scoped file previews & tickets**: File tools and `GET /api/sessions/:id/file` enforce `realpath`-based root boundaries (session `cwd`, session directory, `/tmp` on POSIX or the user's temp directory on Windows for previews) and size limits (2MB text / 4MB image). HTML and SVG are served as `text/plain; charset=utf-8` with `X-Content-Type-Options: nosniff`. Scoped HMAC tickets expire after 300 seconds.
+- **Scoped file previews & tickets**: File tools are limited to the working directory and read-only session artifacts; private AgentShell state is excluded. `GET /api/sessions/:id/file` enforces `realpath`-based root boundaries (session `cwd`, session directory, `/tmp` on POSIX or the user's temp directory on Windows for previews) and size limits (2MB text / 4MB image). HTML and SVG are served as `text/plain; charset=utf-8` with `X-Content-Type-Options: nosniff`. Scoped HMAC tickets expire after 300 seconds.
 - **Private storage & redaction**: On POSIX, `auth.json`, `server.json`, and state files use mode `0600` (directories `0700`). Windows has no POSIX owner/mode bits, so private JSON files are validated as regular non-symlink files there. Configured secrets, tokens, tickets, and nested auth keys are redacted from journals, metadata, and CLI output.
 - **Git checkpoint isolation**: Checkpoints and undo operate exclusively on a private bare git directory under `$AGENTSHELL_HOME/snapshots/` and a per-session index, never mutating your repository's `.git` HEAD or index.
 
