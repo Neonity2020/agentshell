@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { sandboxArgs } from '../../src/agent/sandbox'
+import { sandboxArgs, workspaceShell } from '../../src/agent/sandbox'
 import { fixture } from './fixture'
 
 const shell = { kind: 'posix' as const, executable: '/bin/bash', args: (cmd: string) => ['-c', cmd], context: 'bash' }
@@ -12,6 +12,7 @@ test('workspace launch arguments isolate Linux namespaces and Mac filesystem per
   const linux = sandboxArgs(shell, '/example/work', '/example/temp', 'echo hi', 'linux')
   expect(linux).toContain('--unshare-all')
   expect(linux).toContain('--die-with-parent')
+  expect(linux).toContain('/etc')
   expect(sandboxArgs(shell, '/example/work', '/example/temp', 'echo hi', 'linux', '/trusted/bun')).toContain(
     '/trusted/bun',
   )
@@ -111,4 +112,52 @@ test('session internals cannot be read or modified; saved artifacts remain read-
   }
   expect(results.map((r) => !!r.isError)).toEqual([true, false, true, true])
   expect(readFileSync(artifact, 'utf8')).toBe('visible')
+})
+
+test('workspace mode hides host environment and refuses to expose AgentShell private state', async () => {
+  const marker = 'AGENTSHELL_TEST_MARKER'
+  const previous = process.env[marker]
+  process.env[marker] = 'host-value'
+  try {
+    using f = fixture([{ toolCalls: [bash('env')] }, { text: 'done' }])
+    delete f.input.deps.shellAccess
+    await f.run()
+    expect(result(f)?.output ?? '').not.toContain('host-value')
+    if (process.platform === 'darwin') expect(result(f)?.output).toContain('HOME=')
+  } finally {
+    if (previous === undefined) delete process.env[marker]
+    else process.env[marker] = previous
+  }
+  using g = fixture()
+  const scratch = join(g.root, 'scratch')
+  mkdirSync(scratch)
+  const nestedBot = join(g.home, 'bots', 'deeper', 'sub')
+  mkdirSync(nestedBot, { recursive: true })
+  expect(() => workspaceShell('true', g.root, g.home, scratch, 'workspace', {})).toThrow(/private state/)
+  expect(() => workspaceShell('true', nestedBot, g.home, scratch, 'workspace', {})).toThrow(/private state/)
+  expect(() => workspaceShell('true', g.cwd, g.home, scratch, 'disabled', {})).toThrow(/disabled/)
+})
+
+test('workspace mode cannot reach a loopback listener', async () => {
+  let hits = 0
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: () => {
+      hits++
+      return new Response('ok')
+    },
+  })
+  try {
+    const probe = `fetch('http://127.0.0.1:${server.port}/').then(() => console.log('connected'), () => console.log('blocked'))`
+    using f = fixture([{ toolCalls: [bash(`bun -e "${probe}"`)] }, { text: 'done' }])
+    delete f.input.deps.shellAccess
+    await f.run()
+    expect(hits).toBe(0)
+    expect(result(f)?.output ?? '').not.toContain('connected')
+    // On macOS the probe always runs, so the denial has to come from the sandbox rather than a missing runtime.
+    if (process.platform === 'darwin') expect(result(f)?.output).toContain('blocked')
+  } finally {
+    await server.stop(true)
+  }
 })

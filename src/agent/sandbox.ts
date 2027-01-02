@@ -32,7 +32,7 @@ export function sandboxArgs(
       '--tmpfs',
       '/tmp',
     ]
-    for (const dir of ['/usr', '/bin', '/sbin', '/lib', '/lib64']) {
+    for (const dir of ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc']) {
       if (existsSync(dir)) args.push('--ro-bind', dir, dir)
     }
     // The source is a private host directory; the sandbox gets its own writable /tmp.
