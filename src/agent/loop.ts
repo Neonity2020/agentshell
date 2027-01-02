@@ -387,7 +387,8 @@ async function* runGovernedTurn(input: RunTurnInput, governance: RunGovernance):
     let compactionFailed = false
     const home = deps.home ?? process.env.AGENTSHELL_HOME ?? dirname(dirname(input.sessionDir))
     const memory = await memoryPrompt(memoryTargets(home, deps.memory))
-    const context = await buildContextBlock(cwd, home, start, memory, deps.shellAccess ?? 'workspace')
+    const context = await buildContextBlock(cwd, home, start, memory, deps.shellAccess ?? 'workspace', signal)
+    signal.throwIfAborted()
     await using extensions = await openExtensions(deps.extensions, cwd, input.userText, signal)
     const tools = [...input.tools, ...extensions.tools]
     const shellPolicy = deps.shellAccess

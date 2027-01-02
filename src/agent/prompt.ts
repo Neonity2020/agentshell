@@ -4,7 +4,7 @@ import { arch, platform, release } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import type { BotPersona } from '../shared/protocol'
 import type { ShellAccess } from './sandbox'
-import { findGit, resolveShell, samePath } from './shell'
+import { findGit, killProcessTree, resolveShell, samePath } from './shell'
 
 export function workspaceEnv(cwd: string, home: string) {
   const parent = dirname(cwd)
@@ -39,9 +39,9 @@ Rules:
     : base
 }
 
-async function instructions(path: string) {
+async function instructions(path: string, signal?: AbortSignal) {
   try {
-    return (await readFile(path, 'utf8')).trimEnd()
+    return (await readFile(path, { encoding: 'utf8', signal })).trimEnd()
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
     throw error
@@ -54,10 +54,12 @@ export async function buildContextBlock(
   now = Date.now(),
   memory?: string,
   shellAccess?: ShellAccess,
+  signal?: AbortSignal,
 ): Promise<string> {
   const git = findGit()
   const env = workspaceEnv(cwd, home)
   async function gitOutput(...args: string[]) {
+    signal?.throwIfAborted()
     if (!git) return ''
     const proc = Bun.spawn([git, ...args], {
       cwd,
@@ -66,9 +68,18 @@ export async function buildContextBlock(
       stderr: 'ignore',
       stdin: 'ignore',
       windowsHide: true,
+      // A Git wrapper may leave a child holding stdout open after the wrapper exits.
+      detached: process.platform !== 'win32',
     })
-    const text = await new Response(proc.stdout).text()
-    return (await proc.exited) === 0 ? text.trim() : ''
+    const abort = () => killProcessTree(proc.pid)
+    signal?.addEventListener('abort', abort, { once: true })
+    try {
+      const [text, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
+      signal?.throwIfAborted()
+      return code === 0 ? text.trim() : ''
+    } finally {
+      signal?.removeEventListener('abort', abort)
+    }
   }
   const reportedRoot = await gitOutput('rev-parse', '--show-toplevel')
   // Git for Windows reports C:/... while realpath returns backslashes and canonical case.
@@ -82,9 +93,11 @@ export async function buildContextBlock(
     }
     if (!samePath(dirs[0] ?? '', root)) dirs.splice(0, dirs.length - 1)
   }
-  const files = [await instructions(join(home, 'AGENTS.md'))]
+  const files = [await instructions(join(home, 'AGENTS.md'), signal)]
   for (const dir of dirs) {
-    files.push((await instructions(join(dir, 'CLAUDE.md'))) ?? (await instructions(join(dir, 'AGENTS.md'))))
+    files.push(
+      (await instructions(join(dir, 'CLAUDE.md'), signal)) ?? (await instructions(join(dir, 'AGENTS.md'), signal)),
+    )
   }
   return `<context>
 cwd: ${cwd}

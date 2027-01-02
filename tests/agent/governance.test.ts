@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { DEFAULT_RUN_LIMITS, RunGovernance } from '../../src/agent/governance'
@@ -135,6 +135,29 @@ test('summary failure consumes the failure allowance; summary spend is checked b
     expect(f.events.filter((e) => e.type === 'user')).toHaveLength(1)
   }
 })
+
+test.if(process.platform !== 'win32')(
+  'deadline stops Git and its child during context setup',
+  async () => {
+    using f = fixture([{ text: 'unreachable' }])
+    const git = join(f.root, 'slow-git')
+    writeFileSync(git, '#!/bin/sh\necho started > started\n(sleep 3; echo finished > finished)\n', { mode: 0o700 })
+    const previous = process.env.AGENTSHELL_GIT
+    process.env.AGENTSHELL_GIT = git
+    try {
+      f.input.deps.runLimits = { maxDurationSec: 1 }
+      await f.run()
+      stopped(f, 'maxDurationSec=1')
+      expect(existsSync(join(f.cwd, 'started'))).toBe(true)
+      expect(existsSync(join(f.cwd, 'finished'))).toBe(false)
+      expect(f.provider.requests).toHaveLength(0)
+    } finally {
+      if (previous === undefined) delete process.env.AGENTSHELL_GIT
+      else process.env.AGENTSHELL_GIT = previous
+    }
+  },
+  10_000,
+)
 
 for (const phase of ['stream', 'approval', 'backoff', 'tool'] as const) {
   test(`deadline cancels ${phase} as a governed error, without cancelling the parent or starting another call`, async () => {
