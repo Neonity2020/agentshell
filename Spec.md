@@ -819,6 +819,9 @@ Rules:
 - If a tool result looks truncated, read the full output file it names before guessing.
 ```
 
+系统提示在基础规则（及人格）之后追加一行 `Shell access: {workspace|disabled|full}. …`，说明工作区当前的 shell 权限；
+调用方未提供时按 `workspace` 处理，与 `<context>` 的 `shell:` 行一致。
+
 Bot 对话在每轮开始、创建工作区快照之前读取一次 §9.6 的人格设定，排队的后续消息在实际派发时读取。
 读取失败时保留用户消息、报告错误并结束本轮，不调用模型。读取成功后把非空字段以角色、风格、偏好顺序追加到基础规则后。
 这些内容作为偏好发送给当前模型，不改变工具权限、审批或基础规则。一次回复的各步和重试沿用同一份设定，
@@ -831,7 +834,7 @@ Bot 对话在每轮开始、创建工作区快照之前读取一次 §9.6 的人
 <context>
 cwd: {cwd}
 os: {platform} {release} ({arch})
-shell: {工作区模式 /bin/bash；disabled；或 full 模式下实际 SHELL 与调用方式}
+shell: {工作区模式 /bin/bash（workspace 沙箱）；Windows 上为 disabled；或 disabled；或 full 模式下实际 SHELL 与调用方式}
 date: {YYYY-MM-DD}
 git: {branch or "not a git repository"}
 </context>

@@ -413,13 +413,12 @@ async function* runGovernedTurn(input: RunTurnInput, governance: RunGovernance):
     let compactionFailed = false
     const home = deps.home ?? process.env.AGENTSHELL_HOME ?? dirname(dirname(input.sessionDir))
     const memory = await memoryPrompt(memoryTargets(home, deps.memory))
-    const context = await buildContextBlock(cwd, home, start, memory, deps.shellAccess ?? 'workspace', signal)
+    const shellAccess = deps.shellAccess ?? 'workspace'
+    const context = await buildContextBlock(cwd, home, start, memory, shellAccess, signal)
     signal.throwIfAborted()
     await using extensions = await openExtensions(deps.extensions, cwd, input.userText, signal)
     const tools = [...input.tools, ...extensions.tools]
-    const shellPolicy = deps.shellAccess
-      ? `\nShell access: ${deps.shellAccess}. Workspace mode is isolated and may deny commands; disabled mode cannot run commands; full mode is explicitly trusted and is not sandboxed.\n`
-      : ''
+    const shellPolicy = `\nShell access: ${shellAccess}. Workspace mode is isolated and may deny commands; disabled mode cannot run commands; full mode is explicitly trusted and is not sandboxed.\n`
     const system = buildSystemPrompt(cwd, deps.persona) + shellPolicy + extensions.prompt
     const schemas = toolJsonSchemas(tools)
     function request(): ModelRequest {

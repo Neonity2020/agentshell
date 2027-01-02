@@ -280,3 +280,10 @@ test('a cancelled turn waits for its tool to unwind, but stops waiting when the 
   expect(await stubborn.run()).toMatchObject({ type: 'turn_end', status: 'interrupted' })
   expect(stubborn.events.find((e) => e.type === 'error')).toMatchObject({ code: 'drain_timeout' })
 })
+
+test('the system prompt states the effective shell policy when the caller leaves it unset', async () => {
+  using f = fixture([{ text: 'ok' }])
+  delete f.input.deps.shellAccess
+  await f.run()
+  expect(f.provider.requests[0]?.system).toContain('Shell access: workspace.')
+})

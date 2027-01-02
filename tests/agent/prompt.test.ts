@@ -49,3 +49,13 @@ test('a plain folder does not inherit files above it', async () => {
   expect(block).toContain('included')
   expect(block).not.toContain('unrelated')
 })
+
+test('the environment block names the shell policy that actually runs commands', async () => {
+  using f = fixture()
+  const shell = async (access: 'workspace' | 'disabled' | 'full' | undefined) =>
+    (await buildContextBlock(f.cwd, f.home, undefined, undefined, access)).match(/^shell: .*$/m)?.[0]
+  expect(await shell(undefined)).toBe(await shell('workspace'))
+  expect(await shell('workspace')).toMatch(process.platform === 'win32' ? /^shell: disabled/ : /\/bin\/bash/)
+  expect(await shell('disabled')).toBe('shell: disabled')
+  expect(await shell('full')).not.toBe(await shell('workspace'))
+})

@@ -53,7 +53,7 @@ export async function buildContextBlock(
   home: string,
   now = Date.now(),
   memory?: string,
-  shellAccess?: ShellAccess,
+  shellAccess: ShellAccess = 'workspace',
   signal?: AbortSignal,
 ): Promise<string> {
   const git = findGit()
@@ -102,7 +102,7 @@ export async function buildContextBlock(
   return `<context>
 cwd: ${cwd}
 os: ${platform()} ${release()} (${arch()})
-shell: ${shellAccess === 'workspace' ? '/bin/bash (workspace sandbox; unavailable on unsupported hosts)' : shellAccess === 'disabled' ? 'disabled' : resolveShell().context}
+shell: ${shellAccess === 'workspace' ? (process.platform === 'win32' ? 'disabled (no workspace sandbox on Windows)' : '/bin/bash (workspace sandbox)') : shellAccess === 'disabled' ? 'disabled' : resolveShell().context}
 date: ${new Date(now).toISOString().slice(0, 10)}
 git: ${root ? branch || 'HEAD' : 'not a git repository'}
 </context>
