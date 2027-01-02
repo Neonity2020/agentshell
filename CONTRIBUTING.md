@@ -10,7 +10,7 @@ Thank you for your interest in contributing to AgentShell! This guide covers loc
 Clone the repository and install dependencies:
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/Neonity2020/agentshell.git
 cd agentshell
 bun install
 ```
