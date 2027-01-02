@@ -1260,7 +1260,7 @@ interface Settings {
 interface Checkpoint { turn: number; commit: string; at: number }
 ```
 
-- **时机**：会话创建时 `turn: 0` 一个基线 checkpoint；每个 **turn 开始前** 如果自上一个 checkpoint 后工作区有变化，做一次新 checkpoint（`turn` = 即将开始的 turn 号）。工作区无变化则复用上一个 commit。
+- **时机**：会话创建时 `turn: 0` 一个基线 checkpoint（创建时不打断正在运行的其他线程：拿不到工作区租约，或重叠工作区已有 checkpoint 所有者时跳过，此时该会话 `undoAvailable: false`，首次 turn 开始前再建立）；每个 **turn 开始前** 如果自上一个 checkpoint 后工作区有变化，做一次新 checkpoint（`turn` = 即将开始的 turn 号）。工作区无变化则复用上一个 commit。
 - 命令序列（每次 checkpoint）：
   1. `git --git-dir=D --work-tree=W add -A`（尊重工作区 `.gitignore`；`D` 自己的目录在 home 下，不在 W 内）
   2. `git --git-dir=D --work-tree=W commit -q -m "turn N" --allow-empty`
