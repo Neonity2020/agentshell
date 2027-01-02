@@ -144,3 +144,52 @@ test('losing the registry record stops mark but never blocks release', () => {
   const next = lock.acquire()
   next.release()
 })
+
+test('creating a thread inside a busy workspace skips its baseline without disturbing the running thread', async () => {
+  const gate = Promise.withResolvers<void>()
+  using f = fixture([
+    { toolCalls: [{ name: 'write', input: { path: 'one.txt', content: 'one' } }] },
+    { text: 'first', wait: gate.promise },
+  ])
+  writeFileSync(join(f.home, 'config.json'), JSON.stringify({ approvalMode: 'auto', defaultModel: f.input.model }))
+  const hub = new Hub(f.home, crypto.randomUUID(), f.provider)
+  try {
+    const first = await hub.create({ bot: 'Shared' })
+    const running = hub.get(first.id)
+    running.send('first')
+    const late = await hub.create({ bot: 'Shared' })
+    expect(late.busy).toBe(false)
+    expect(hub.get(late.id).state().undoAvailable).toBe(false)
+    gate.resolve()
+    expect(await running.settled).toBe('done')
+    expect(running.state().undoAvailable).toBe(true)
+  } finally {
+    gate.resolve()
+    await hub.close()
+  }
+})
+
+test('a checkpoint without an ownership record cannot be undone', () => {
+  using f = fixture()
+  const lock = new WorkspaceLock(f.home, f.cwd)
+  const lease = lock.acquire()
+  try {
+    lease.mark('thread-a', 3)
+    expect(lock.canUndo('thread-a', 3)).toBe(true)
+    expect(lock.canUndo('thread-a', 2)).toBe(false)
+    expect(lock.canUndo('thread-b', 3)).toBe(false)
+  } finally {
+    lease.release()
+  }
+})
+
+test.if(process.platform !== 'linux')('workspace roots compare case-insensitively outside Linux', () => {
+  using f = fixture()
+  const upper = new WorkspaceLock(f.home, f.cwd.toUpperCase())
+  const lease = upper.acquire()
+  try {
+    expect(() => new WorkspaceLock(f.home, f.cwd).acquire()).toThrow()
+  } finally {
+    lease.release()
+  }
+})

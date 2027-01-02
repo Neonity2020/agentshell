@@ -12,6 +12,15 @@
 - 费用钩子增加失败重试和摘要之后的检查；停止沿用 `error/stopped`，保留队列、禁止自动派发、下轮重新计数。
 - 新增离线治理、配置、控制器和 CLI 回归测试，不改变事件协议或工具名。
 
+## Unreleased — 工作区权限与线程隔离的审查修正
+
+- 文件工具按真实路径判定会话目录，符号链接形式的 `AGENTSHELL_HOME` 不再误报"磁盘已变更"；会话目录被换成链接仍会被拒绝。
+- 工作区租约按真实路径登记（符号链接别名算同一工作区）；工作区消失或真实路径变化返回 409 conflict，占用时统一返回 409 session_busy 与面向用户的文案；释放幂等，释放失败只告警、不改变 turn 结果。
+- 中断的 turn 等待已取消工具收尾后再释放租约，等待上限 30 秒，超时写一条 `error`（`code:'drain_timeout'`）而不是永久占锁。
+- `workspaceShell` 配置键按真实路径匹配（符号链接别名同样命中），未命中仍回落到 `workspace`；Linux 沙箱只读挂载补上 `/etc`；`disabled`/`full` 不再创建临时 scratch 目录。
+- 系统提示始终声明生效的 shell 权限；`<context>` 的 `shell:` 在 Windows 上写为 disabled。Spec §6.1 补上 `workspace-locks.json` / `workspace-locks.lock`，并记录新建线程跳过基线 checkpoint 的条件。
+- 新增测试：符号链接 home 下的文件工具、drain 等待与超时、租约规范化与幂等释放、配置键匹配、沙箱环境变量与回环网络隔离、私有 home 作为项目目录被拒。
+
 ## Unreleased — P0 工作区权限与线程隔离
 
 - 默认工作区 shell 权限使用 Linux bubblewrap / macOS sandbox-exec；缺失或不支持时拒绝，而不是退回宿主权限。配置文件可按规范化工作区路径选择 workspace、disabled 或明确可信的 full；不改变工具名与 HTTP 路径。
