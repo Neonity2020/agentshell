@@ -53,8 +53,9 @@ test.if(process.platform === 'darwin')('default macOS sandbox starts Bash, syste
   expect(readFileSync(join(f.cwd, 'ready.txt'), 'utf8')).toBe('ready')
 })
 
-test('workspace shell writes only within its root, or fails closed when the OS sandbox cannot launch', async () => {
-  const command = 'echo inside > safe.txt; cat ../outside.txt > copy.txt 2>/dev/null; echo forbidden > ../changed.txt'
+test('workspace shell isolates host files outside the workspace or fails closed', async () => {
+  // A Linux fixture under /tmp can write to a private tmpfs at the same path. Only the host copy must stay untouched.
+  const command = 'echo inside > safe.txt; echo forbidden > ../changed.txt; cat ../outside.txt > copy.txt 2>/dev/null'
   using f = fixture([{ toolCalls: [bash(command)] }, { text: 'done' }])
   const outside = join(f.root, 'outside.txt')
   writeFileSync(outside, 'outside-sentinel')
