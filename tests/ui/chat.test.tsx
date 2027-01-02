@@ -91,6 +91,8 @@ test('ApprovalBar shows full arguments and an opt-in session permission', () => 
   const html = render(<ApprovalBar request={request} disabled={false} decide={() => {}} />)
   expect(html).toContain('Print markup')
   expect(html).toContain('&lt;html&gt;')
+  expect(html).toContain('in a sandbox by default')
+  expect(html).toContain('In full mode')
   expect(html).toContain('without a sandbox')
   expect(html).toContain('Always allow this tool in this session')
   expect(html).not.toContain('checked')
@@ -102,6 +104,8 @@ test('ApprovalBar shows full arguments and an opt-in session permission', () => 
     </Language.Provider>,
   )
   expect(chinese).toContain('允许执行 bash 吗？')
+  expect(chinese).toContain('默认在沙箱中运行')
+  expect(chinese).toContain('full 模式')
   expect(chinese).toContain('没有沙箱隔离')
   expect(chinese).toContain('Print markup')
   expect(chinese).toContain('&lt;html&gt;')

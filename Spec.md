@@ -1564,6 +1564,9 @@ M4 右侧面板按需打开。点击本地文件链接或输入路径预览文�
 
 `config.json` 的可选 `workspaceShell` 为以规范化绝对工作区路径为键的字典，值为 `workspace`（默认）、`disabled` 或 `full`。默认模式在 Linux 使用系统 bubblewrap（/usr/bin/bwrap），在 macOS 使用 sandbox-exec；仅工作区及隔离临时目录可写，系统运行时目录只读，网络关闭，环境变量采用白名单。不可用或启动失败即拒绝，不降级；Windows 默认拒绝 shell（没有已实现的 OS 沙箱）。`full` 是用户明确配置的可信工作区逃生口，仍保留审批并以当前用户权限执行，不提供 OS 隔离；`disabled` 无条件拒绝 shell。MCP 扩展属于独立信任边界，不由 shell 沙箱包裹。
 
+macOS 工作区沙箱允许动态加载器读取根目录 `/` 本身（`file-read-data` 精确匹配），该规则不授予子路径读取权限。
+审批和设置提示应区分默认沙箱与显式 `full` 模式。自动审批不改变工作区的 shell 权限。
+
 工作区共享控制：同一 AgentShell home 下，规范化路径相同或父子重叠的目录同一时刻只允许一个线程执行 turn 或 Undo，CLI 和 HTTP 共用持久锁；其他线程收到 409 session_busy。锁持有至工具结束及落盘，进程终止后可清理。每轮运行前更新工作区最近 checkpoint 所有者，其他重叠线程的旧 Undo 失效（409 conflict），跨重启同样生效；升级前没有所有权记录的 checkpoint 默认禁止撤销，下一轮重新建立基线。不能保证外部编辑器、不同 AgentShell home、显式 full 命令或故意脱离 shell 进程组的后台进程的行为。
 `memory` 工具不接收路径参数，只写主机拼出的 `$AGENTSHELL_HOME/memory/` 下那三个固定文件，因此它不需要、也不获得沙箱外的任意访问。
 
@@ -1621,6 +1624,7 @@ const fake = scriptedProvider([
 | 新建对话 | 空侧栏双入口、取消保留草稿、空白路径提示、项目和最近目录同时可选、从已有项目新建、输入焦点、目录错误不回退、切回未发送过消息的 Bot、桌面端浏览目录与中英文入口 |
 | `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；**无步数上限**：符合治理条件的连续工具调用超过 50 步仍继续执行；期限、失败、重复调用触发停止且保留配对；`shouldStop` 返回原因时在下一次模型调用前以 `error` 结束，`error` 事件带 `code:'stopped'`，已完成的工具结果保留、无悬空 `tool_call`，返回 `undefined` 则照常继续。**队列去向**：turn 以 `done` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
 | `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |
+| 工作区 shell | macOS 默认沙箱中 Bash 和子进程可启动、可读写工作区与隔离临时目录、越界读写被拒；中英文审批提示区分默认沙箱和 `full` 模式 |
 | `pricing` | 未配置模型返回 `0`；标准 `inputPerM` + `outputPerM` 计算；`cachedPerM` / `cacheWritePerM` 从 `inputTokens` 扣除并在缺省时回退 `inputPerM`；缓存读/写超过 `inputTokens` 时夹取不为负；部分字段配置与 schema 拒绝负数/非有限数/未知键/原型键；`resolveModelPrice` 忽略原型属性；`maxCostUsd` 只接受正数（`config.json` 校验拒绝 0、负数与非数值） |
 | `context` | 截断边界；`estimateTokens`；压缩触发阈值、`compaction` 记录；缓存断点位置（Anthropic 适配器）。**切点**：`compactionCut` 只返回 step 边界（assistant 消息，或不含 tool_result 的 user 消息）、保留最近 4 条、取最大合法切点、无切点返回 `null`；当前 turn 首条 user 消息被摘要时摘要里原文附上；压缩后的 transcript 仍满足配对不变式、保留段的 `providerData` 原样 |
 | `store/replay` | journal 追加/截断尾行容错；`journalToEvents` 与实时事件同构（同一 turn 实时收集 vs 回放，`deepEqual`）；`open()` 形状；原子写；锁 |
