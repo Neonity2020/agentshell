@@ -3,6 +3,7 @@ import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
 import { z } from 'zod'
 import { builtinProviders, magpieProvider, providerUrlSchema, settingsSchema } from '../../shared/protocol'
+import { runLimitsSchema } from '../governance'
 import { pricingTableSchema } from '../pricing'
 import { shellAccessSchema } from '../sandbox'
 import type { ModelRef, Provider } from '../types'
@@ -22,6 +23,7 @@ export const configSchema = z.looseObject({
   contextWindow: z.union([z.int().positive(), z.record(z.string(), z.int().positive())]).optional(),
   pricing: pricingTableSchema.optional(),
   maxCostUsd: z.number().finite().positive().optional(),
+  runLimits: runLimitsSchema.optional(),
   workspaceShell: z
     .record(z.string().refine(isAbsolute, 'Expected an absolute workspace path'), shellAccessSchema)
     .optional(),

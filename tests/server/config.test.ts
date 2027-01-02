@@ -81,6 +81,33 @@ test('maxCostUsd comes from config.json and must be a positive finite number', (
   }
 })
 
+test('runLimits is a strict object of bounded positive integers or null opt-outs', () => {
+  const home = mkdtempSync(join(tmpdir(), 'agentshell-limits-'))
+  const write = (runLimits: unknown) => writeFileSync(join(home, 'config.json'), JSON.stringify({ runLimits }))
+  try {
+    const valid = { maxDurationSec: 120, maxFailures: null, maxRepeatedToolCalls: 3 }
+    write(valid)
+    expect(agentSettings(home).runLimits).toEqual(valid)
+    for (const bad of [
+      null,
+      [],
+      { typo: 1 },
+      { maxDurationSec: 86401 },
+      { maxDurationSec: 0.5 },
+      { maxFailures: 0 },
+      { maxFailures: '5' },
+      { maxFailures: 10001 },
+      { maxRepeatedToolCalls: -1 },
+      { maxRepeatedToolCalls: 1001 },
+    ]) {
+      write(bad)
+      expect(() => readAgentConfig(home)).toThrow(ConfigError)
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 describe('READY line', () => {
   const token = crypto.randomUUID()
   const info = { origin: 'http://127.0.0.1:53123', token, port: 53123, pid: 1234, version: pkg.version }

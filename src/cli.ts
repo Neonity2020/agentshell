@@ -98,7 +98,7 @@ export async function runCli(argv: string[], provider?: Provider): Promise<numbe
     controller = new SessionController(store, {
       ...settingsStore.options(store),
       onEvent,
-      async requestApproval(req) {
+      async requestApproval(req, signal) {
         if (!terminal || !rl) {
           log(`[denied] ${req.name} requires interactive approval.`)
           return false
@@ -107,7 +107,7 @@ export async function runCli(argv: string[], provider?: Provider): Promise<numbe
         try {
           const label = req.name === 'web_search' ? (req.description ?? req.name) : req.name
           const reply = await rl.question(redact(`Allow ${label} ${JSON.stringify(req.input)}? [y/N] `), {
-            signal: approval.signal,
+            signal: signal ? AbortSignal.any([approval.signal, signal]) : approval.signal,
           })
           return /^(y|yes)$/i.test(reply.trim())
         } finally {

@@ -265,6 +265,31 @@ For custom providers, `modelId` adds a suggestion to the model picker. You can s
 
 - **Pricing**: Rates are USD per 1M tokens (`inputPerM`, `outputPerM`, `cachedPerM`, `cacheWritePerM`, all optional and validated with zod as non-negative finite numbers). Unconfigured models default to `$0.00`. `cachedPerM` and `cacheWritePerM` fall back to `inputPerM` when omitted and are subtracted from `inputTokens` (which includes cached reads and writes). Pricing is read from `config.json` only and is not echoed by `GET /api/settings`. Per-call `costUsd` is journaled on `model_call`, accumulated in session `usage.costUsd` / `.state/meta.json.totalCostUsd` (including crash recovery), and shown in the header `ContextMeter` when greater than `$0`.
 
+### Agent run governance
+
+Every turn has independent runtime safeguards, shared by the Web UI, desktop app and CLI. The default configuration
+can be overridden in `$AGENTSHELL_HOME/config.json` (restart the server after manual edits):
+
+```json
+{
+  "runLimits": {
+    "maxDurationSec": 1800,
+    "maxFailures": 10,
+    "maxRepeatedToolCalls": 6
+  }
+}
+```
+
+- **Timeout**: 30 minutes from the engine's turn entry, including streamed responses, compaction, retries, tool execution and approval waits. Expiration cancels cooperative operations; cleanup and saving may take longer.
+- **Failures**: 10 failed attempts in a turn (tool errors, denied/invalid calls, failed model attempts and summaries). The limit prevents additional tool/model calls, including within a multi-tool response.
+- **Repeated calls**: Allow six identical name/argument calls in a rolling 20-call window, then stop before a seventh. Object keys are canonicalized; cosmetic Bash descriptions are ignored. The configurable window is the larger of 20 and twice the limit. This catches alternating loops, not every semantically similar call.
+- Set any individual limit to `null` to disable it; omit fields to keep defaults. Valid positive integers are at most 86400 seconds, 10000 failures and 1000 repeats, respectively.
+- Optional `maxCostUsd` stops before the next model request, including retries or the main request after a summary, based on the configured pricing and reported usage. It is not a hard provider spending cap. There is no fixed step limit.
+
+A governed stop reports the reason as `error` / `stopped`. Completed tool results and the conversation are preserved,
+unexecuted calls are paired with interrupted results, and queued messages remain available without auto-dispatch. A new
+turn starts with fresh counters. User interruption remains distinct from a governance stop.
+
 ### Credentials (`$AGENTSHELL_HOME/auth.json`)
 
 API keys can be provided via environment variables (which take precedence) or stored privately in `$AGENTSHELL_HOME/auth.json` (mode `0600`) through the onboarding wizard on `/`, Settings, or `POST /api/settings/credentials`. Keys are write-only and never echoed back to the browser or written to journals.

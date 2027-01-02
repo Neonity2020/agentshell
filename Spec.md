@@ -2,6 +2,9 @@
 
 > 版本：v1.28 · 状态：长期记忆
 >
+> **Unreleased · P1**：每轮默认启用时间、失败次数与重复调用限制；费用钩子覆盖重试及摘要后的模型调用。
+> 停止沿用 `error/stopped`，保留配对及队列，无固定步数上限。见 §7.2、§7.4。
+>
 > **v1.28**：新增跨会话长期记忆：`memory` 工具把笔记按 `global`、`bot`、`project` 三个作用域写入
 > `$AGENTSHELL_HOME/memory/` 的 Markdown 文件；每轮开始时把非空作用域以 `<memory>` 块追加在 context 的
 > `</agents-md>` 之后，没有笔记时不出现。六个内置工具、事件 type 与接口路径不变。见 §6.1、§7.5、§8.3。
@@ -663,12 +666,12 @@ interface RunTurnInput {
   approvalMode: 'ask' | 'auto'
   signal: AbortSignal
   takeSteers: () => QueuedEntry[]           // 取走待插入的 steer（§9.2；带图片引用；可为空）
-  requestApproval: (req) => Promise<boolean>
+  requestApproval: (req, signal?: AbortSignal) => Promise<boolean>
   deps: {
     contextWindow: number; outputDir: string; now: () => number
     turn?: number; readRegistry?: Map<string, string>; home?: string
     lastContextTokens?: number; compactionThreshold?: number; compactionProvider?: Provider
-    retryMax?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+    runLimits?: RunLimits; retryMax?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void>
     persist?: () => Promise<void>; beforeModel?: () => Promise<void>
     persona?: BotPersona | Error
     allowedTools?: ReadonlySet<string>
@@ -739,15 +742,25 @@ END（唯一出口，所有路径都经过）:
 
 **并行执行规则**：同一批 tool calls 里，连续的 `readOnly` 调用可并发，遇到非 readOnly 则成为批次边界；任何情况下 transcript 里的 `tool_result` 顺序必须与 `tool_call` 顺序一致。中断时保留已完成的结果，即使同批次中更早的调用仍未完成，也只对缺失的结果补 `interrupted`。
 
-**没有步数上限**：循环没有最大步数（v1.26 起），模型持续调用工具就一直执行下去，直到它不再调用工具（`done`）、
-用户中断（`interrupted`）或出错（`error`）。`turn_end.status` 的 `max_steps` 只是协议里保留的取值，
-只为旧 journal 回放而存在，引擎不再产生；也不会再补 `step_limit` 的合成结果。停止长任务的手段是中断（§7.3）
-与宿主钩子 `shouldStop`（§7.4 的 `maxCostUsd` 就是它的一个策略）。
+**运行治理（P1）**：没有固定步数上限（旧 `max_steps` / `step_limit` 仅为回放保留）；每个 turn
+独立应用 `config.json` 的 `runLimits`，缺省启用以下三项，字段可分别设为 `null` 关闭：
 
-**`shouldStop` 的边界**：只在每个 step 的模型调用前问一次，因此停下的位置永远在两次模型调用之间——不会打断正在
-流式输出的回答，也不会留下悬空 `tool_call`（上一个 step 的工具结果已经入 transcript）。检查发生在取走 steer 之前，
-所以没被消费的 steer 仍按 §7.3 的 `error` 规则留在队列里，不自动派发。停止的 turn 用 `error` 结束（`turn_end.status`
-不新增取值，§9.3），`error` 事件的 `code` 是 `stopped`，message 就是 `shouldStop` 返回的原因。
+- `maxDurationSec`：1800 秒，正整数（最大 86400）。从引擎入口开始计时，覆盖上下文、模型流、摘要、
+  重试等待、审批与工具；到期通过组合 AbortSignal 取消在途操作并清理。等待正在退出的工具和落盘可能超过期限，
+  不会为了准时返回而释放工作区锁。用户主动中断仍为 `interrupted`。
+- `maxFailures`：10，正整数（最大 10000）。累计工具错误（含拒绝与无效参数）、模型失败尝试与失败摘要。
+  达上限就停止，不再启动新工具或模型；并行只读批次不超过剩余失败额度。协议中的 failures 仍是工具结果计数。
+- `maxRepeatedToolCalls`：6，正整数（最大 1000）。同名、相同 JSON 参数（对象键顺序无关，忽略 Bash 的
+  description）在最近 max(20, 2×上限) 次调用尝试中已出现上限次数时拒绝下一次；包括交替循环、同一批调用。
+  仅内存保存指纹，不记录参数。不同参数正常执行，窗口外的历史不计入。
+
+治理触发用既有 `error{code:'stopped'}` 和 `turn_end.status:'error'` 报告具体阈值；保留完成的工具结果，
+未执行或取消的工具补齐 `interrupted` 结果与停止原因，不消费未送达的 steer，不自动派发 follow-up。
+新 turn 清空计数和定时器。限制由 CLI、HTTP、桌面共用的引擎执行，无需 UI 或协议迁移。
+
+**`shouldStop` 的边界**：宿主钩子在每个 step 前、失败重试及摘要后下一次模型调用前检查费用等策略；
+只在模型调用之间停止，无法预知当前请求的最终费用（§7.4）。一个 turn 的停止不影响下一轮。
+检查发生在取走 steer 之前，未消费的 steer 按 §7.3 的 error 规则留队。
 
 ### 7.3 中断（interrupt）
 
@@ -771,7 +784,7 @@ END（唯一出口，所有路径都经过）:
 | **提示缓存** | `cacheHints`：Anthropic 适配器在 tools 末尾、system 末尾、最后一条消息加 `cache_control: {type:'ephemeral'}`。系统提示里**禁止**出现时间戳 / 随机数（保持前缀稳定）；环境块（含日期）放在第一条 user 消息里。 |
 | **预算 / 费用** | `src/agent/pricing.ts` 读取 `config.json` 中的 `pricing` 表（以 `"provider/model"` 为键，单价字段 `inputPerM?` / `outputPerM?` / `cachedPerM?` / `cacheWritePerM?` 均经 zod 校验为非负有限数；未配置模型缺省 `0`）。`inputTokens` 含缓存读与写，计算未缓存部分时扣除两者并夹取至非负；未设 `cachedPerM` / `cacheWritePerM` 时回退 `inputPerM`。每次 `model_call` 记录 `costUsd`，回合结束时累计到 `usage.costUsd` 与 `.state/meta.json.totalCostUsd`（重启恢复时从当前回合的 `model_call` 记录补齐且不重复计算）；`ContextMeter` 在费用大于 `0` 时展示。 |
 
-| **费用上限 `maxCostUsd`** | `config.json` 的可选正数（缺省不设，只从配置文件读取，不经设置接口回显）。它是**单个 turn** 的费用上限：控制器把 `shouldStop`（§7.2）接到本 turn 已累计的 `costUsd`（含压缩摘要调用）上；达到或超过时，在下一次模型调用前以 `error` 停止本 turn，`error` 事件的 `code` 为 `stopped`、message 给出本 turn 花费与此上限。下一个 turn 从 `0` 重新计数，所以会话不会因此被锁死；代价是上限只约束单个 turn，跨 turn 的总花费仍由 `usage.costUsd` 展示。 |
+| **费用上限 `maxCostUsd`** | `config.json` 的可选正数（缺省不设，只从配置文件读取，不经设置接口回显）。它是**单个 turn** 的费用上限：控制器把 `shouldStop`（§7.2）接到本 turn 已累计的 `costUsd`（含压缩摘要调用）上；达到或超过时（含重试前、摘要后），在下一次模型调用前以 `error` 停止本 turn，`error` 事件的 `code` 为 `stopped`、message 给出本 turn 花费与此上限。下一个 turn 从 `0` 重新计数，所以会话不会因此被锁死；代价是上限只约束单个 turn，跨 turn 的总花费仍由 `usage.costUsd` 展示。 |
 
 **压缩切点规则**（`compactionCut(transcript, turnStart): number | null`，纯函数，必须单测；`turnStart` 是当前 turn 首条 user 消息的下标）
 
@@ -1013,7 +1026,7 @@ export interface QueuedEntry { queueId: string; text: string; images: { path: st
 | `changes` | `commit: string \| null`, `files: FileChange[]` | turn 结束、快照对比完成后 | 是（`changes`） |
 | `title` | `title` | 会话标题变化 | 派生 |
 | `state` | `state: SessionState` | 设置/模型变更后的整状态推送 | 否 |
-| `error` | `message`, `code?` | 非致命错误通知；现有 `code`：`compaction_failed`（§7.4）、`stopped`（`shouldStop` 停止本 turn，§7.2） | 是（`error`） |
+| `error` | `message`, `code?` | 非致命错误通知；现有 `code`：`compaction_failed`（§7.4）、`stopped`（运行治理或 `shouldStop` 停止本 turn，§7.2） | 是（`error`） |
 | `turn_end` | `status: 'done' \| 'error' \| 'interrupted' \| 'max_steps'`, `summary?`, `error?`, `usage`, `durationMs`, `commands`, `failures`, `giveBack?: QueuedEntry[]` | turn 结束（`giveBack` 仅 `interrupted` 时：退回输入框的 steer 与 follow-up，按到达顺序） | 是（`turn_end`） |
 | `deleted` | — | 会话被删除 | 否 |
 
@@ -1139,7 +1152,7 @@ interface Settings {
   `credentials.magpie` 只报告显式的 `env` 或 `file` 来源，不回显本机隐式标识。
   `models` 还包含最近一次 Magpie 目录刷新缓存的模型（`provider: 'magpie'`，带 `contextWindow`）；
   刷新只由 §9.10 的接口触发，不在 `GET /api/settings` 或 `SettingsStore.view()` 中联网。
-  `PUT /api/settings` 不接受明文密钥和只读 `credentials` 字段；`pricing` 与 `maxCostUsd`（§7.4）仅从 `config.json` 读取并经 zod 校验，不在 `GET /api/settings` 中回显；本地向导通过 `POST /api/settings/credentials` 将 key 原子写入 `auth.json`（0600），
+  `PUT /api/settings` 不接受明文密钥和只读 `credentials` 字段；`pricing`、`maxCostUsd`（§7.4）与 `runLimits`（§7.2）仅从 `config.json` 读取并经 zod 校验，不在 `GET /api/settings` 中回显；本地向导通过 `POST /api/settings/credentials` 将 key 原子写入 `auth.json`（0600），
   仅服务端和 CLI 读取，写入后立即加入内存凭据和脱敏器，无需重启服务。环境变量优先。设置和模型变更都不能把凭据传给浏览器或写入 journal。
 
 ### 9.7 扩展管理
@@ -1606,7 +1619,7 @@ const fake = scriptedProvider([
 | 记忆 | 作用域映射与非法 ID 忽略、逐行存储与去重、精确删除、单条与总量上限、凭据拒绝、超长文件截断、跨会话与跨 Bot 及项目隔离、空记忆不改变 context 快照、`ask` 模式逐次审批、控制器注入往返 |
 | 人格设置页 | 导航与刷新、Bot 选择和隔离、草稿保护、独立保存和恢复、聊天弹窗互通、桌面中英文切换 |
 | 新建对话 | 空侧栏双入口、取消保留草稿、空白路径提示、项目和最近目录同时可选、从已有项目新建、输入焦点、目录错误不回退、切回未发送过消息的 Bot、桌面端浏览目录与中英文入口 |
-| `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；**无步数上限**：连续调用工具超过 50 步仍继续执行，直到模型不再调用工具；`shouldStop` 返回原因时在下一次模型调用前以 `error` 结束，`error` 事件带 `code:'stopped'`，已完成的工具结果保留、无悬空 `tool_call`，返回 `undefined` 则照常继续。**队列去向**：turn 以 `done` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
+| `loop` | 纯文本一回合；一次工具调用 → 结果回灌 → 再调用模型直到 `done`；工具参数无效不执行；`approvalMode:'ask'` 下 deny → `isError` 且模型收到；可重试错误 → `retry`/`retry_end` → 成功；重试用尽 → `error`；连续 readOnly 并发、结果保序；`steer` 在下一个 step 插入（带图片）、`queue` 等 turn 结束。**配对不变式**：abort 在流中 / 等待审批中 / 工具中 → `interrupted`，且落盘的 transcript 无悬空 `tool_call`；**无步数上限**：符合治理条件的连续工具调用超过 50 步仍继续执行；期限、失败、重复调用触发停止且保留配对；`shouldStop` 返回原因时在下一次模型调用前以 `error` 结束，`error` 事件带 `code:'stopped'`，已完成的工具结果保留、无悬空 `tool_call`，返回 `undefined` 则照常继续。**队列去向**：turn 以 `done` 结束时剩余 steer 转为 follow-up，以 `error` 结束时转为 follow-up 但不派发（Controller 侧）。**providerData**：`reasoning_end` / `tool_call` 的 `providerData` 原样进入 transcript，并原样出现在下一次 `stream()` 的 `messages` 里 |
 | `tools` | `read` 行号/offset/limit/二进制/目录；`write` 覆盖未读文件被拒；`edit` 唯一匹配/不唯一/未找到/文件已变；`bash` 超时/退出码/实时输出/截断与 `outputs/` 文件；`glob` 排序；`grep` 有/无 `rg` 两条路径（注入 runner 或 PATH 桩）；路径沙箱越界被拒 |
 | `pricing` | 未配置模型返回 `0`；标准 `inputPerM` + `outputPerM` 计算；`cachedPerM` / `cacheWritePerM` 从 `inputTokens` 扣除并在缺省时回退 `inputPerM`；缓存读/写超过 `inputTokens` 时夹取不为负；部分字段配置与 schema 拒绝负数/非有限数/未知键/原型键；`resolveModelPrice` 忽略原型属性；`maxCostUsd` 只接受正数（`config.json` 校验拒绝 0、负数与非数值） |
 | `context` | 截断边界；`estimateTokens`；压缩触发阈值、`compaction` 记录；缓存断点位置（Anthropic 适配器）。**切点**：`compactionCut` 只返回 step 边界（assistant 消息，或不含 tool_result 的 user 消息）、保留最近 4 条、取最大合法切点、无切点返回 `null`；当前 turn 首条 user 消息被摘要时摘要里原文附上；压缩后的 transcript 仍满足配对不变式、保留段的 `providerData` 原样 |
@@ -1661,6 +1674,7 @@ const fake = scriptedProvider([
 | SSE 心跳 `PING_MS` | 15000 | sse |
 | SSE 重连退避 | 500ms 起，×2，上限 10s | stream.ts |
 | 步数上限 | 无（引擎不限步数，仅在 `done` / `interrupted` / `error` 结束） | loop |
+| 单 turn 期限 / 失败 / 重复调用 | 1800 秒 / 10 / 6（各字段可调整或关闭；§7.2） | governance.ts |
 | 单 turn 费用上限 `maxCostUsd` | 未设置（不限制）；经 `shouldStop` 检查 | controller |
 | 工具输出上限 | 30,000 字符（头 20,000 + 尾 9,500 + 提示行） | context.ts |
 | 记忆笔记单条 / 单作用域上限 | 500 / 6000 字符 | agent/memory |

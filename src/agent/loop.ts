@@ -6,6 +6,7 @@ import type { TurnEndStatus } from '../shared/protocol'
 import { requiresFreshApproval } from '../shared/protocol'
 import { applyCompaction, compact, compactionCut, estimateTokens, OUTPUT_LIMIT, truncateToolOutput } from './context'
 import { openExtensions } from './extensions'
+import { RunGovernance, StopError } from './governance'
 import { memoryPrompt, memoryTargets } from './memory'
 import { buildContextBlock, buildSystemPrompt } from './prompt'
 import { toolJsonSchemas } from './tools/registry'
@@ -67,9 +68,6 @@ function errorText(err: unknown) {
   return err instanceof Error ? err.message : 'Unexpected error'
 }
 
-// Carries the host's stop reason through the catch block so it ends the turn as `error` + code `stopped`.
-class StopError extends Error {}
-
 export function addUsage(total: Usage, usage: Usage) {
   total.inputTokens += usage.inputTokens
   total.outputTokens += usage.outputTokens
@@ -82,6 +80,8 @@ async function* modelStep(
   input: RunTurnInput,
   request: () => ModelRequest,
   total: Usage,
+  governance: RunGovernance,
+  checkModel: () => void,
 ): AsyncGenerator<LoopEvent, { calls: ToolCall[]; usedTokens: number }> {
   const { provider, signal, deps, transcript } = input
   const { now } = deps
@@ -143,7 +143,7 @@ async function* modelStep(
       } finally {
         // A provider may still be awaiting a chunk after cancellation.
         if (signal.aborted) void stream.return?.().catch(() => undefined)
-        else await stream.return?.()
+        else if (stream.return) await abortable(stream.return(), signal)
       }
     } catch (err) {
       deps.onModelCall?.(usage, signal.aborted ? 'aborted' : 'error', now() - started)
@@ -151,7 +151,10 @@ async function* modelStep(
         transcript.push({ role: 'assistant', parts, at: started })
         yield { type: 'block_end', at: now() }
       }
-      if (signal.aborted || parts.length || !(err instanceof ProviderError)) throw err
+      if (signal.aborted) throw err
+      governance.failure()
+      governance.check()
+      if (parts.length || !(err instanceof ProviderError)) throw err
       if (!stripped && err.opts.status === 400 && /reasoning|thinking|signature|encrypted/i.test(err.message)) {
         stripped = true
         for (const msg of transcript) {
@@ -159,9 +162,11 @@ async function* modelStep(
         }
         yield { type: 'error', message: 'The model rejected reasoning metadata. Retrying without it.', at: now() }
         await deps.persist?.()
+        checkModel()
         continue
       }
       if (!err.opts.retryable || attempt >= (deps.retryMax ?? 3)) throw err
+      checkModel()
       const delayMs = err.opts.retryAfterMs ?? Math.min(30000, 1000 * 2 ** attempt) + Math.floor(Math.random() * 501)
       attempt++
       yield { type: 'retry', attempt, delayMs, reason: err.message, at: now() }
@@ -267,54 +272,55 @@ async function* runBatch(
   }
   const results = new Map<ToolCall, ToolResult>()
   const pending: Promise<void>[] = []
-  for (const call of calls) {
-    if (signal.aborted) break
-    const { name, callId } = call
-    const tool = tools.find((t) => t.name === name)
-    const parsed = tool?.schema.safeParse(call.input)
-    if (!tool || !parsed?.success) {
-      const reason = parsed?.error?.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join(', ') ?? 'Unknown tool'
-      results.set(call, { output: `Invalid input: ${reason}`, isError: true, status: 'invalid_input' })
-      continue
-    }
-    const value = parsed.data
-    const description =
-      value && typeof value === 'object' && 'description' in value && typeof value.description === 'string'
-        ? value.description
-        : tool.displayName
-    const req = { name, callId, input: value, description }
-    if (
-      approvalMode === 'ask' &&
-      !tool.readOnly &&
-      (requiresFreshApproval(name) || !input.deps.allowedTools?.has(name))
-    ) {
-      yield { type: 'approval_request', ...req, at: now() }
-      signal.throwIfAborted()
-      const allowed = await abortable(requestApproval(req), signal)
-      yield { type: 'approval_result', callId, decision: allowed ? 'allow' : 'deny', at: now() }
-      if (!allowed) {
-        results.set(call, { output: 'Error: the user denied this action.', isError: true, status: 'denied' })
+  try {
+    for (const call of calls) {
+      if (signal.aborted) break
+      const { name, callId } = call
+      const tool = tools.find((t) => t.name === name)
+      const parsed = tool?.schema.safeParse(call.input)
+      if (!tool || !parsed?.success) {
+        const reason =
+          parsed?.error?.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join(', ') ?? 'Unknown tool'
+        results.set(call, { output: `Invalid input: ${reason}`, isError: true, status: 'invalid_input' })
         continue
       }
+      const value = parsed.data
+      const description =
+        value && typeof value === 'object' && 'description' in value && typeof value.description === 'string'
+          ? value.description
+          : tool.displayName
+      const req = { name, callId, input: value, description }
+      if (
+        approvalMode === 'ask' &&
+        !tool.readOnly &&
+        (requiresFreshApproval(name) || !input.deps.allowedTools?.has(name))
+      ) {
+        yield { type: 'approval_request', ...req, at: now() }
+        signal.throwIfAborted()
+        const allowed = await abortable(requestApproval(req, signal), signal)
+        yield { type: 'approval_result', callId, decision: allowed ? 'allow' : 'deny', at: now() }
+        if (!allowed) {
+          results.set(call, { output: 'Error: the user denied this action.', isError: true, status: 'denied' })
+          continue
+        }
+      }
+      const editsContext =
+        name === 'bash' &&
+        value &&
+        typeof value === 'object' &&
+        'command' in value &&
+        typeof value.command === 'string' &&
+        /transcript\.json|\.state\//.test(value.command)
+      yield { type: 'tool_start', ...req, editsContext: editsContext ? true : undefined, at: now() }
+      if (signal.aborted) break
+      pending.push(
+        execute({ call, tool, value }, input, readRegistry, emit).then((result) => {
+          if (!signal.aborted) results.set(call, result)
+          wake.resolve()
+        }),
+      )
     }
-    const editsContext =
-      name === 'bash' &&
-      value &&
-      typeof value === 'object' &&
-      'command' in value &&
-      typeof value.command === 'string' &&
-      /transcript\.json|\.state\//.test(value.command)
-    yield { type: 'tool_start', ...req, editsContext: editsContext ? true : undefined, at: now() }
-    if (signal.aborted) break
-    pending.push(
-      execute({ call, tool, value }, input, readRegistry, emit).then((result) => {
-        if (!signal.aborted) results.set(call, result)
-        wake.resolve()
-      }),
-    )
-  }
-  // A cancelled sibling must not discard a result that already finished.
-  try {
+    // A cancelled sibling must not discard a result that already finished.
     while (results.size < calls.length || events.length) {
       await abortable(wake.promise, signal)
       wake = Promise.withResolvers<void>()
@@ -333,6 +339,25 @@ async function* runBatch(
 }
 
 export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
+  const governance = new RunGovernance(input.deps.runLimits)
+  const seconds = governance.limits.maxDurationSec
+  const deadline = new AbortController()
+  const signal = AbortSignal.any([input.signal, deadline.signal])
+  const timer =
+    seconds === null
+      ? undefined
+      : setTimeout(
+          () => deadline.abort(new StopError(`Stopped: reached maxDurationSec=${seconds} seconds in this turn.`)),
+          seconds * 1000,
+        )
+  try {
+    yield* runGovernedTurn({ ...input, signal }, governance)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function* runGovernedTurn(input: RunTurnInput, governance: RunGovernance): AsyncGenerator<LoopEvent> {
   const { deps, transcript, signal, cwd } = input
   const { now } = deps
   const start = now()
@@ -340,6 +365,7 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
   const readRegistry = deps.readRegistry ?? new Map<string, string>()
   let status: TurnEndStatus = 'done'
   let error: string | undefined
+  let stopReason: string | undefined
   let commands = 0
   let failures = 0
   function user(text: string, images: RunTurnInput['images'], at: number, queueId?: string): LoopEvent {
@@ -377,10 +403,14 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
       return { system, messages, tools: schemas, signal, cacheHints }
     }
     for (let step = 1; ; step++) {
-      signal.throwIfAborted()
-      // Before spending on another call: the host may cap cost or steps, and steers must stay unconsumed.
-      const stop = deps.shouldStop?.({ steps: step - 1, commands, failures, usage: { ...usage } })
-      if (stop) throw new StopError(stop)
+      const checkModel = () => {
+        signal.throwIfAborted()
+        governance.check()
+        const stop = deps.shouldStop?.({ steps: step - 1, commands, failures, usage: { ...usage } })
+        if (stop) throw new StopError(stop)
+      }
+      // Check before spending or consuming another steer.
+      checkModel()
       if (step > 1) await deps.beforeModel?.()
       for (const steer of input.takeSteers()) yield user(steer.text, steer.images, steer.at, steer.queueId)
       await deps.persist?.()
@@ -409,6 +439,7 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
           signal.throwIfAborted()
           await deps.beforeModel?.()
           if (!result?.summary) {
+            governance.failure()
             compactionFailed = true
             yield {
               type: 'error',
@@ -425,40 +456,60 @@ export async function* runTurn(input: RunTurnInput): AsyncGenerator<LoopEvent> {
             yield { type: 'compaction', beforeTokens, afterTokens, at }
             yield { type: 'context', usedTokens: afterTokens, windowTokens: deps.contextWindow, at }
           }
+          checkModel()
         }
       }
-      const { calls, usedTokens } = yield* modelStep(input, request, usage)
+      const { calls, usedTokens } = yield* modelStep(input, request, usage, governance, checkModel)
       lastUsed = usedTokens
       signal.throwIfAborted()
       if (!calls.length) break
       const results: Message = { role: 'user', parts: [], at: now() }
       transcript.push(results)
       for (let i = 0; i < calls.length; ) {
+        signal.throwIfAborted()
+        governance.check()
         const begin = i
         const readOnly = (index: number) => tools.some((tool) => tool.name === calls[index]?.name && tool.readOnly)
-        i++
-        if (readOnly(begin)) while (i < calls.length && i < begin + 4 && readOnly(i)) i++
+        const batchSize = readOnly(begin) ? Math.min(4, governance.remainingFailures) : 1
+        let stop: StopError | undefined
+        for (; i < calls.length && i < begin + batchSize && (i === begin || readOnly(i)); i++) {
+          try {
+            const call = calls[i]
+            if (call) governance.admit(call)
+          } catch (err) {
+            if (!(err instanceof StopError)) throw err
+            stop = err
+            break
+          }
+        }
         for await (const event of runBatch(calls.slice(begin, i), { ...input, tools }, readRegistry)) {
           if (event.type === 'tool_end') {
             const { name, callId, output, status, isError } = event
             results.parts.push({ type: 'tool_result', name, callId, output, status, isError })
             commands++
-            if (isError) failures++
+            if (isError) {
+              failures++
+              governance.failure()
+            }
           }
           yield event
         }
+        if (stop) throw stop
+        governance.check()
       }
       await deps.persist?.()
     }
   } catch (err) {
-    if (signal.aborted) status = 'interrupted'
+    const reason = signal.aborted ? signal.reason : err
+    if (signal.aborted && !(reason instanceof StopError)) status = 'interrupted'
     else {
       status = 'error'
-      error = errorText(err)
-      yield { type: 'error', message: error, code: err instanceof StopError ? 'stopped' : undefined, at: now() }
+      error = errorText(reason)
+      if (reason instanceof StopError) stopReason = error
+      yield { type: 'error', message: error, code: reason instanceof StopError ? 'stopped' : undefined, at: now() }
     }
   }
-  for (const result of closeOpenToolCalls(transcript, 'interrupted', 'Tool call interrupted.')) {
+  for (const result of closeOpenToolCalls(transcript, 'interrupted', stopReason ?? 'Tool call interrupted.')) {
     commands++
     failures++
     yield toolEnd(result, result, now())

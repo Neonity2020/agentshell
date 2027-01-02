@@ -340,6 +340,7 @@ export class SettingsStore {
       compactionProvider: summary && providerFor(summary),
       pricing: this.config.pricing,
       maxCostUsd: this.config.maxCostUsd,
+      runLimits: this.config.runLimits,
       shellAccess: this.config.workspaceShell?.[store.meta.cwd] ?? ('workspace' as const),
     }
   }
