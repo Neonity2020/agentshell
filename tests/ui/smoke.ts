@@ -56,7 +56,12 @@ using f = fixture([
   { text: 'Found in Atlas.' },
   { text: 'Checked again.', wait: finishFollowUp.promise },
 ])
-writeFileSync(join(f.home, 'config.json'), JSON.stringify({ approvalMode: 'ask', defaultModel: f.input.model }))
+const alternate = 'alternate-with-a-long-model-identifier'
+const models = [
+  { provider: 'fake', id: alternate, contextWindow: 100000 },
+  ...Array.from({ length: 12 }, (_, i) => ({ provider: 'fake', id: `extra-${i}` })),
+]
+writeFileSync(join(f.home, 'config.json'), JSON.stringify({ approvalMode: 'ask', defaultModel: f.input.model, models }))
 const longLine = 'abcdef'.repeat(5500)
 writeFileSync(join(f.cwd, 'long.txt'), longLine)
 writeFileSync(join(f.cwd, 'safe & readable.html'), '<script>throw new Error("unexpected execution")</script>')
@@ -92,6 +97,9 @@ try {
   let errors = 0
   page.on('pageerror', () => errors++)
   const message = page.getByRole('textbox', { name: 'Message' })
+  const modelPicker = page
+    .getByRole('group', { name: 'Message composer' })
+    .getByRole('button', { name: 'Switch model' })
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   const log = page.getByRole('log')
   const connected = () => page.getByText('Connected', { exact: true }).waitFor()
@@ -122,9 +130,13 @@ try {
     page.evaluate(() =>
       Array.from(
         document.querySelectorAll(
-          'main, .sidebar, .topbar, .welcome, .transcript, .dock, .settings-form, .panel-scroll',
+          'main, .sidebar, .topbar, .welcome, .transcript, .dock, .composer-bar, .settings-form, .panel-scroll',
         ),
-      ).every((el) => el.scrollWidth <= el.clientWidth),
+      ).every((el) => {
+        // The sidebar's drag handle straddles its right edge.
+        const handle = el.querySelector(':scope > .sidebar-resizer')
+        return el.scrollWidth <= el.clientWidth + (handle?.clientWidth ?? 0) / 2
+      }),
     )
   assert(await fits())
   assert.equal(await page.locator('.sidebar select').count(), 0)
@@ -240,7 +252,8 @@ try {
   finishStep.resolve()
   await log.getByText('Running… write hello.txt').waitFor()
   await button('Allow').waitFor()
-  assert(await button('Switch model').isDisabled())
+  assert.equal(await page.locator('.topbar').getByRole('button', { name: 'Switch model' }).count(), 0)
+  assert(await modelPicker.isDisabled())
   await page.setViewportSize({ width: 860, height: 620 })
   assert(await fits())
   await page.setViewportSize({ width: 1280, height: 820 })
@@ -312,16 +325,65 @@ try {
   await button('Undo').click()
   await panel.getByText(/No changes since/).waitFor()
   assert(!existsSync(join(f.cwd, 'hello.txt')))
+  const modelList = page.getByRole('listbox', { name: 'Switch model' })
+  const modelInput = page.getByRole('combobox', { name: 'Session model' })
+  await modelPicker.click()
+  await modelList.getByRole('option', { name: 'fake/scripted', selected: true }).waitFor()
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  assert(await modelInput.evaluate((input) => document.activeElement === input))
+  await page.keyboard.press('ArrowDown')
+  const otherModel = modelList.getByRole('option', { name: `fake/${alternate}` })
+  assert.equal(await modelInput.getAttribute('aria-activedescendant'), await otherModel.getAttribute('id'))
+  await page.keyboard.press('Escape')
+  await modelList.waitFor({ state: 'hidden' })
+  assert(await panel.isVisible())
   await page.keyboard.press('Escape')
   await panel.waitFor({ state: 'hidden' })
-  await button('Switch model').click()
-  await page.getByLabel('Session model').fill('fake/alternate')
-  await button('Switch').click()
-  await button('Switch model').getByText('alternate').waitFor()
+  await message.fill('Unsent draft')
+  await modelPicker.click()
+  await modelInput.drop({ files: join(f.cwd, 'image.gif') })
+  await page.route(
+    '**/model',
+    (route) => route.fulfill({ status: 409, json: { error: { code: 'conflict', message: 'Model unavailable.' } } }),
+    { times: 1 },
+  )
+  await modelInput.fill('fake/script')
+  const switching = page.waitForRequest('**/model')
+  await modelInput.press('Enter')
+  assert.deepEqual((await switching).postDataJSON(), { model: { provider: 'fake', id: 'script' } })
+  await page.getByText('Model unavailable.').waitFor()
+  assert.equal(await modelPicker.getAttribute('title'), 'fake/scripted')
+  await modelInput.fill('ALTERNATE')
+  assert.equal(await modelList.getByRole('option').count(), 1)
+  await otherModel.click()
+  await modelList.waitFor({ state: 'hidden' })
+  await modelPicker.getByText(alternate).waitFor()
+  assert.equal(await message.inputValue(), 'Unsent draft')
+  assert.equal(await page.locator('.composer .attachment').count(), 0)
+  await page.setViewportSize({ width: 560, height: 680 })
+  assert(await fits())
+  const modelBox = await modelPicker.boundingBox()
+  const sendBox = await button('Send').boundingBox()
+  assert(modelBox && sendBox && modelBox.x + modelBox.width <= sendBox.x)
+  assert(Math.abs(modelBox.y + modelBox.height / 2 - (sendBox.y + sendBox.height / 2)) < 1)
+  await modelPicker.click()
+  await modelList.getByRole('option', { name: `fake/${alternate}`, selected: true }).waitFor()
+  const menuBox = await page.locator('.model-popover').boundingBox()
+  assert(menuBox && menuBox.y >= 0 && menuBox.y + menuBox.height <= modelBox.y)
+  assert(menuBox.x >= 0 && menuBox.x + menuBox.width <= 560)
+  assert(await modelList.evaluate((list) => list.scrollHeight > list.clientHeight))
+  await modelInput.press('ArrowUp')
+  await page.waitForFunction(() => {
+    const list = document.querySelector('.model-popover [role="listbox"]')
+    return list && list.scrollTop > 0 && list.lastElementChild?.getAttribute('data-active') === 'true'
+  })
+  await page.locator('.topbar strong').click()
+  await modelList.waitFor({ state: 'hidden' })
+  await page.setViewportSize({ width: 1280, height: 820 })
   await page.reload()
   await connected()
   assert.equal(await log.locator('.user-message').count(), 1)
-  assert.equal(await button('Switch model').getAttribute('title'), 'fake/alternate')
+  assert.equal(await modelPicker.getAttribute('title'), `fake/${alternate}`)
   await checkMagpieRoute(page)
   await message.fill('Try another file')
   await button('Send').click()
@@ -425,7 +487,7 @@ try {
   assert.equal(await page.getByLabel('Compaction threshold').inputValue(), '0.8')
   await page.getByRole('link', { name: 'Start a separate session' }).click()
   await connected()
-  assert.equal(await button('Switch model').getAttribute('title'), 'fake/scripted')
+  assert.equal(await modelPicker.getAttribute('title'), 'fake/scripted')
   await message.fill('Use more context')
   await message.press('Enter')
   await log.getByText('Ready to summarize.').waitFor()
@@ -453,7 +515,7 @@ try {
   await message.fill('Show the long file')
   await message.press('Enter')
   await log.getByText('Read long.txt.').waitFor()
-  assert.equal(await button('Switch model').getAttribute('title'), 'fake/future')
+  assert.equal(await modelPicker.getAttribute('title'), 'fake/future')
   await log.getByText('Ran 1 command').click()
   await button('View full output').click()
   const contents = panel.locator('pre')

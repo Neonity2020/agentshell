@@ -1495,7 +1495,7 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 
 | 组件 | 行为 |
 |---|---|
-| `AppShell` | 左：`Sidebar`（新建、搜索、Bot 合集和项目）；中：`<Transcript>` + `<Composer>`；顶部 `Header`（标题、模型、`ContextMeter`、连接状态） |
+| `AppShell` | 左：`Sidebar`（新建、搜索、Bot 合集和项目）；中：`<Transcript>` + `<Composer>`；顶部 `Header`（标题、`ContextMeter`、变更面板开关、连接状态） |
 | `SidebarResizer` | 侧栏右边界手柄（`role="separator"`，带 `aria-valuenow/min/max`）：按住拖动调宽，双击重置；聚焦后 `←`/`→` 每次 16px（`Shift` 48px）、`Home` 重置；宽度保存在 `localStorage`（`agentshell.sidebar-width`），无记录时用响应式默认宽度 |
 | `Transcript` | 渲染 `items`；`role="log"` `aria-live="polite"`；自动滚动逻辑（§11.5） |
 | `UserMessage` | 气泡，右对齐；显示 `queued` 标记；图片缩略图 |
@@ -1505,6 +1505,7 @@ export function applySnapshot(snapshot: SessionOpen): UiState
 | `ToolCard` | 标题 = `title`（`bash` 的 `description`；其他工具 = `read path` 等一行摘要）；运行中显示耗时计时；失败显示 exit code；输出等宽字体、可折叠（超过 20 行默认收起）、`tool_output` 实时追加 |
 | `ApprovalBar` | `state.approval` 非空时出现在输入框上方：工具名 + `title` + 参数摘要（命令全文/路径/oldText→newText 摘要）+ Allow / Deny + "Always allow this tool in this session" 勾选 |
 | `Composer` | 自适应高度 textarea（最多 12 行）；`Enter` 发送（忙时 = steer）；`Mod+Enter` 排队（忙时 = follow-up，空闲 = 发送）；`Shift+Enter` 换行；忙时发送按钮变 Stop（`interrupt`）；显示 `queued` / `followups` 为输入框上方的小条（× 撤回 → `queue/:id/remove`）；`giveBack` 的消息（文本与图片引用）追加回输入框；I/O 图片粘贴/拖拽（M5） |
+| `SessionModel` | 会话页在 `Composer` 底栏的发送或停止按钮左侧显示当前模型。点击后从按钮上方向上展开非模态列表，勾选当前模型，点选即切换本会话模型。支持搜索、手填 `provider/model`、方向键选择和回车确认。点击外部或按 Esc 收起。未连接、发送中、运行中、正在停止或已归档时禁用。 |
 | `ActivityLine` | 输入框上方一行：`state.phase`（Thinking / Running a command / Waiting for approval / Retrying in 3s / Stopping…）+ 当前工具 `title` + 已耗时；`state.retry` 时显示倒计时 |
 | `ContextMeter` | `usedTokens / windowTokens` 进度条 + 百分比；`compaction` 事件触发时短暂高亮提示（`120K → 18K`） |
 | `ConnectionBanner` | `reconnecting` 时顶部一条「Connection interrupted — reconnecting…」；恢复后消失 |

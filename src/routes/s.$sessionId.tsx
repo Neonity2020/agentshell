@@ -48,7 +48,8 @@ function Chat({ id }: { id: string }) {
   }
   useEffect(() => {
     function handleEscape(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || event.repeat || event.isComposing || document.querySelector('dialog[open]')) return
+      if (event.key !== 'Escape' || event.repeat || event.isComposing) return
+      if (document.querySelector('dialog[open], :popover-open')) return
       if (panel) setPanel(undefined)
       else stop()
     }
@@ -62,7 +63,6 @@ function Chat({ id }: { id: string }) {
       <Header title={state?.title || t.newSession} connection={connection}>
         {state && (
           <>
-            <SessionModel model={state.model} path={path} disabled={disabled || state.busy || sending} />
             <ContextMeter state={state} compaction={compaction} />
             <button
               type="button"
@@ -164,6 +164,9 @@ function Chat({ id }: { id: string }) {
                 sending={sending}
                 disabled={disabled}
                 onStop={state?.busy ? stop : undefined}
+                modelPicker={
+                  state && <SessionModel model={state.model} path={path} disabled={disabled || state.busy || sending} />
+                }
               >
                 {state && (
                   <>

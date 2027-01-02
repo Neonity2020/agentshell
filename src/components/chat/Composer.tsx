@@ -13,6 +13,7 @@ interface Props {
   onStop?(): void
   disabled: boolean
   sending: boolean
+  modelPicker?: ReactNode
   children: ReactNode
 }
 
@@ -22,7 +23,7 @@ export function sendMode(event: Shortcut): SendMode | undefined {
   return event.metaKey || event.ctrlKey ? 'queue' : 'steer'
 }
 
-export function Composer({ draft, onChange, onSend, onStop, disabled, sending, children }: Props) {
+export function Composer({ draft, onChange, onSend, onStop, disabled, sending, modelPicker, children }: Props) {
   const t = useMessages()
   const input = useRef<HTMLTextAreaElement>(null)
   const [error, setError] = useState<Notice>('')
@@ -128,29 +129,32 @@ export function Composer({ draft, onChange, onSend, onStop, disabled, sending, c
       />
       <div className="composer-bar">
         {children}
-        {onStop ? (
-          <button
-            type="button"
-            className="send stop"
-            disabled={disabled}
-            onClick={onStop}
-            aria-label={t.stop}
-            title={t.stop}
-          >
-            <Icon name="stop" size={20} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="send"
-            disabled={!canSend}
-            onClick={() => submit('steer')}
-            aria-label={t.send}
-            title={`${t.send} (Enter)`}
-          >
-            <Icon name="send" size={20} />
-          </button>
-        )}
+        <div className="composer-actions">
+          {modelPicker}
+          {onStop ? (
+            <button
+              type="button"
+              className="send stop"
+              disabled={disabled}
+              onClick={onStop}
+              aria-label={t.stop}
+              title={t.stop}
+            >
+              <Icon name="stop" size={20} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="send"
+              disabled={!canSend}
+              onClick={() => submit('steer')}
+              aria-label={t.send}
+              title={`${t.send} (Enter)`}
+            >
+              <Icon name="send" size={20} />
+            </button>
+          )}
+        </div>
       </div>
     </fieldset>
   )

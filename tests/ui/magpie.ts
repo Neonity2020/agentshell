@@ -135,7 +135,7 @@ export async function checkMagpieRoute(page: Page) {
     const firstResponse = page.waitForResponse((res) => res.url().includes('/magpie/route'))
     await switchButton.click()
     await page.getByLabel('Session model').fill('magpie/auto/team')
-    await page.getByRole('button', { name: 'Switch', exact: true }).click()
+    await page.getByLabel('Session model').press('Enter')
     await page.getByRole('button', { name: 'Switch model' }).getByText('auto/team').waitFor()
     assert.equal((await firstResponse).status(), 200)
     await page.waitForFunction(() => !document.querySelector('.magpie-route'))
@@ -167,9 +167,8 @@ export async function checkMagpieRoute(page: Page) {
       assert.equal(new URLSearchParams(call.search).get('session'), sessionId)
     }
 
-    await page.getByRole('button', { name: 'Switch model' }).click()
-    await page.getByLabel('Session model').fill(original)
-    await page.getByRole('button', { name: 'Switch', exact: true }).click()
+    await switchButton.click()
+    await page.getByRole('option', { name: original, exact: true }).click()
     await band.waitFor({ state: 'hidden' })
     await putSettings({ providers: { magpie: { baseURL: null, compatible: 'anthropic' } } })
   } finally {

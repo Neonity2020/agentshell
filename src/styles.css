@@ -369,8 +369,14 @@ main {
   vertical-align: text-bottom;
   margin-right: 6px;
 }
-.composer-bar .send {
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
   margin-left: auto;
+  max-width: 100%;
+}
+.composer-bar .send {
   padding: 0;
   display: grid;
   place-items: center;

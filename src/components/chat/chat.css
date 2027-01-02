@@ -207,6 +207,10 @@ pre {
 .dock .composer {
   box-shadow: none;
 }
+.dock .composer-bar {
+  flex-wrap: wrap;
+  row-gap: var(--gap);
+}
 .magpie-route {
   display: flex;
   flex-direction: column;

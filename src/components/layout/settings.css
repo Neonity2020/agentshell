@@ -333,14 +333,84 @@
   margin-right: auto;
 }
 .model-button {
-  min-width: 32px;
-  max-width: min(26%, 230px);
-  font-size: 13px;
+  anchor-name: --session-model;
+  min-width: 0;
+  max-width: 230px;
+  gap: 4px;
 }
-.model-button span {
+.model-button[aria-expanded="true"] {
+  background: var(--raised);
+  color: var(--fg);
+}
+.model-button[aria-expanded="false"] svg {
+  transform: rotate(180deg);
+}
+.model-button span,
+.model-popover button > span {
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
+}
+.model-popover {
+  --menu-width: min(320px, 100vw - 2 * var(--gap));
+  position: fixed;
+  position-anchor: --session-model;
+  inset: auto;
+  bottom: calc(anchor(top) + 6px);
+  right: clamp(var(--gap), anchor(right), 100vw - var(--menu-width) - var(--gap));
+  width: var(--menu-width);
+  max-height: min(360px, 50dvh);
+  margin: 0;
+  padding: 5px;
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 13px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--shadow) 28%, transparent);
+}
+.model-popover:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+.model-search {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  padding: 6px 10px 9px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.model-search input {
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  color: var(--fg);
+}
+.model-search input::placeholder {
+  color: var(--muted);
+}
+.model-popover [role="listbox"] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.model-popover [role="option"] {
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 10px;
+  color: var(--fg);
+  font-weight: 400;
+}
+.model-popover button[aria-selected="true"] svg {
+  color: var(--accent);
+}
+.model-popover button[data-active="true"] {
+  background: var(--raised);
+}
+.model-popover p {
+  margin: var(--gap) 10px;
+  overflow-wrap: anywhere;
 }
 .topbar strong {
   flex: 1;
