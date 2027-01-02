@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createApp } from './app'
 import { loadConfig } from './config'
-import { launchBackground, watchIdle } from './daemon'
+import { launchBackground, watchIdle, watchSuperseded } from './daemon'
 import { writeFileAtomic } from './fs'
 import { formatReady, serverOrigin } from './ready'
 
@@ -70,6 +70,8 @@ process.on('SIGTERM', shutdown)
 const line = formatReady({ ...info, origin })
 if (config.background) {
   activity = watchIdle(() => server.pendingRequests > 0 || app.busy(), shutdown)
+  // An old window's connections must not pin a superseded version; only a running turn delays retirement.
+  watchSuperseded(config.home, config.version, process.pid, () => app.busy(), shutdown)
   process.send?.(line)
 } else {
   console.log(line)

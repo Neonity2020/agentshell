@@ -235,6 +235,8 @@
   启动方有可用的 SPA 入口时，还须以相同限制探测 `HEAD /`，仅复用可直接返回 HTML 首页的服务。
   仅 API 模式仍只探测 ping。无法提供首页的旧服务保留原有进程和会话锁，新服务使用自己的监听端口。
   非默认监听地址额外写入 `host`，旧记录默认为 `127.0.0.1`。失效记录由新服务就绪后原子替换，不终止旧 PID。
+  被替换版本的后台服务每秒检查 `server.json`：若记录已属于另一版本且其 PID 存活、`GET /api/ping` 返回记录的版本，
+  在没有运行中的 turn 时自行优雅退出并释放会话锁（不打断进行中的 turn）；同版本实例不受影响。
 - 关闭页面后继续当前 turn。后台服务连续 30 分钟没有请求、SSE 连接或运行中的 turn 时退出，
   重新收到请求或工作结束后重新计时。退出与前台使用相同的关停流程，释放会话锁。
 - **dev 模式**（`bun run dev` = `scripts/dev.ts`）：启动器同时拉起**两个子进程**——Bun 跑 `src/server/main.ts`（固定端口 `AGENTSHELL_DEV_PORT`，默认 7317），Vite 跑 `vite dev`（默认 5173）并把 `/api` 代理到它（`changeOrigin`，让 API 看到 `Host: 127.0.0.1:<apiPort>`；启动器把 Vite 的 origin 写进 `AGENTSHELL_EXTRA_ORIGINS`）。启动器读 API 的 READY 行，打印 `http://localhost:<webPort>/?token=<token>`。两个进程分离是有意的：Vite 的 HMR 和配置重启永远不会重置 agent 进程里的 `Hub`。也可分开跑 `bun run dev:api` 和 `bun run dev:web`。
@@ -1552,7 +1554,7 @@ const fake = scriptedProvider([
 | UI 组件 | `Composer` 的 Enter/Mod+Enter/Shift+Enter 与 Stop；`ToolGroup` 折叠摘要文案；`ApprovalBar` 出现与操作；`ConnectionBanner` |
 | UI hooks（`src/lib/session.ts`） | 在注册了 DOM 的测试里挂载 hooks，`fetch` 全部由离线替身接管：新建对话把首条消息发出并在 `live` 时清空草稿；`hello` 后的 `text`/`approval_request`/`compaction`/`turn_end` 进入界面；发送失败进 toast、`interrupted` 的 `giveBack` 回到草稿、桌面桥收到 `notify`/`attention`；`deleted` 设置提示且 `reconnect()` 重开连接；工作空间选择与焦点、桌面命令回调、桌面草稿读写、`POST /api/projects`、PATCH 线程、设置与列表查询 |
 | 双语文案 | 五份文案目录（`messages`、`extensionMessages`、`personaMessages`、`projectMessages`、`providerMessages`）逐键比较 en 与 zh-CN：键、类型与函数参数个数一致，没有空串，只有白名单里的词允许两种语言同形 |
-| 后台服务 | 临时 home 启动、并发复用、首页不可用时跳过复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁。另在进程内直接验证 `daemon.ts`：有效记录复用（不启动子进程）、版本/死 PID/短 token/损坏记录/ping 不一致/非 HTML 首页各自回落到启动新服务、子进程不报 READY 或报别家 PID 时失败、启动锁被占时等待持有者、空闲计时在活动时重置并可由 `resume()` 重新开始 |
+| 后台服务 | 临时 home 启动、并发复用、首页不可用时跳过复用、陈旧记录、启动失败、SSE 和进行中的 turn 阻止空闲退出、释放写锁、旧版本服务被新版本接管后自行退出并释放会话锁。另在进程内直接验证 `daemon.ts`：有效记录复用（不启动子进程）、版本/死 PID/短 token/损坏记录/ping 不一致/非 HTML 首页各自回落到启动新服务、子进程不报 READY 或报别家 PID 时失败、启动锁被占时等待持有者、空闲计时在活动时重置并可由 `resume()` 重新开始、版本接管只在空闲且 ping 与记录一致时触发 |
 | 桌面壳 | `bun run smoke:desktop` 使用临时 home 和 Electron 用户目录，验证启动、选目录、发送期间切换会话、版本变化等到空闲再重连、换端口后恢复草稿、关闭窗口后服务仍可用 |
 | 桌面客户端升级 | 离线验证版本和平台选择、异常响应与下载校验、稍后与确认、忙碌保护、替换和失败恢复；打包冒烟禁止请求在线更新源；侧栏更新按钮在无桥接/无更新时隐藏，收到版本后按语言显示并触发安装；Electron 冒烟断言桥接方法存在且无更新时不显示按钮 |
 | 独立客户端 | `smoke:desktop:mac` / `smoke:desktop:win` 用临时 home 和用户目录启动实际产物，检查内嵌运行时和静态资源、回环模型工具回合、关闭隐藏、普通退出后复用服务、展开 Default 合集恢复会话和彻底退出。支持指定 `AGENTSHELL_PACKAGE_DIR` 验证解压目录。另测试资源目录移动后的首页、路由回退与延迟加载。 |
@@ -1604,6 +1606,7 @@ const fake = scriptedProvider([
 | token 估算 | chars/4，图片 +1500 | context.ts |
 | ticket TTL | 300s | auth |
 | 无操作空闲退出（daemon） | 30 分钟且 0 个 SSE 连接 | daemon |
+| 版本接管回收（daemon） | 每秒检查 `server.json`；无运行中的 turn 且新版本 ping 一致即退出 | daemon |
 | pacer | MIN_CPS 45，CATCHUP 1.5s，冷却 3× | pacer.ts |
 | 贴底阈值 | 48px | transcript |
 | `file` 预览上限 | 文本 2MB / 图片 4MB | routes |

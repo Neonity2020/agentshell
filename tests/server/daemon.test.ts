@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { chmod, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { ServerConfig } from '../../src/server/config'
-import { launchBackground, watchIdle } from '../../src/server/daemon'
+import { launchBackground, watchIdle, watchSuperseded } from '../../src/server/daemon'
 import { acquireLock, releaseLock } from '../../src/server/fs'
 import { parseReady } from '../../src/server/ready'
 import { fixture } from '../agent/fixture'
@@ -222,4 +222,81 @@ test('idle shutdown waits out the timeout, resets on activity and restarts on re
   clock = 10_000
   await Bun.sleep(40)
   expect(shutdowns).toBe(1)
+})
+
+test('a superseded version retires only once idle and only when the new record really serves', async () => {
+  using f = fixture()
+  let version = '0.0.1'
+  const live = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: () => Response.json({ ok: true, version }),
+  })
+  const record = (overrides: Record<string, unknown> = {}) =>
+    JSON.stringify({ pid: process.pid, port: live.port, version: '0.0.1', token, startedAt: 1, ...overrides })
+  const waitFor = async (predicate: () => boolean) => {
+    for (let i = 0; i < 100 && !predicate(); i++) await Bun.sleep(10)
+  }
+  try {
+    // Same version (the API-only twin) and our own record never trigger retirement.
+    await writeRecord(f.home, record({ version: '9.9.9' }))
+    let shutdowns = 0
+    const sameVersion = watchSuperseded(
+      f.home,
+      '9.9.9',
+      deadPid,
+      () => false,
+      () => shutdowns++,
+      10,
+    )
+    const ownRecord = watchSuperseded(
+      f.home,
+      '9.9.9',
+      process.pid,
+      () => false,
+      () => shutdowns++,
+      10,
+    )
+    await Bun.sleep(60)
+    expect(shutdowns).toBe(0)
+    sameVersion()
+    ownRecord()
+
+    // A ping that disagrees with the record does not prove another server took over.
+    await writeRecord(f.home, record())
+    version = '0.0.2'
+    const disagreeing = watchSuperseded(
+      f.home,
+      '9.9.9',
+      deadPid,
+      () => false,
+      () => shutdowns++,
+      10,
+    )
+    await Bun.sleep(60)
+    expect(shutdowns).toBe(0)
+    disagreeing()
+
+    // A running turn delays retirement until it finishes.
+    version = '0.0.1'
+    let active = true
+    const retiring = watchSuperseded(
+      f.home,
+      '9.9.9',
+      deadPid,
+      () => active,
+      () => shutdowns++,
+      10,
+    )
+    await Bun.sleep(60)
+    expect(shutdowns).toBe(0)
+    active = false
+    await waitFor(() => shutdowns === 1)
+    expect(shutdowns).toBe(1)
+    retiring()
+    await Bun.sleep(40)
+    expect(shutdowns).toBe(1)
+  } finally {
+    await live.stop(true)
+  }
 })

@@ -151,6 +151,62 @@ test('a desktop launch skips an API-only server and then reuses the server with 
   }
 }, 30_000)
 
+test('an older background server retires and releases its session locks when a newer version takes over', async () => {
+  using f = fixture()
+  const servers = new Set<number>()
+  let newer: ReturnType<typeof Bun.serve> | undefined
+  try {
+    const launcher = background(f.home)
+    const ready = parseReady((await new Response(launcher.stdout).text()).trim())
+    if (!ready) throw new Error('Missing READY line.')
+    servers.add(ready.pid)
+    expect(await launcher.exited).toBe(0)
+    const { origin, searchParams } = new URL(ready.url)
+    const headers = { authorization: `Bearer ${searchParams.get('token')}`, 'content-type': 'application/json' }
+    const created = await fetch(`${origin}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: f.cwd }),
+    })
+    expect(created.status).toBe(201)
+    const { session } = JSON.parse(await created.text())
+    const sessionLock = join(f.home, 'sessions', session.id, '.state', 'server.lock')
+
+    // No upgrade has ever shipped 999.0.0; the old server only trusts the published record after a matching ping.
+    newer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: (request) =>
+        new URL(request.url).pathname === '/api/ping'
+          ? Response.json({ ok: true, version: '999.0.0' })
+          : new Response('', { status: 404 }),
+    })
+    const record = join(f.home, 'server.json')
+    await writeFile(
+      record,
+      JSON.stringify({ pid: process.pid, port: newer.port, version: '999.0.0', token: 'b'.repeat(32), startedAt: 1 }),
+      { mode: 0o600 },
+    )
+    await chmod(record, 0o600)
+
+    const alive = () => {
+      try {
+        process.kill(ready.pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    for (let i = 0; i < 200 && alive(); i++) await Bun.sleep(25)
+    expect(alive()).toBe(false)
+    servers.delete(ready.pid)
+    if (process.platform !== 'win32') expect(existsSync(sessionLock)).toBe(false)
+  } finally {
+    await newer?.stop(true)
+    for (const pid of servers) process.kill(pid, 'SIGTERM')
+  }
+}, 30_000)
+
 test('failed background bind exits without a READY line or startup lock', async () => {
   using f = fixture()
   const busy = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() })
